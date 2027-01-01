@@ -125,7 +125,10 @@ where the saved one of the same title was, else the app's first.
   started. The list holds window titles, unlike the window-session store.
 
 Proven nested (`scripts/tuna-session-restore-proof`, G-WINDOW-MEMORY*) in both
-floating and scroll mode; an installed logout and reboot are not.
+floating and scroll mode. The installed journey
+(`scripts/tuna-corral-journey --session-restore`, steps `sr-memory-*`,
+[corral-journey.md](../corral-journey.md)) now has steps for a real logout and
+reboot in floating mode, but no run has passed them yet.
 
 Not proven: real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).

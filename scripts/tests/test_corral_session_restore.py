@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import struct
 import subprocess
@@ -24,6 +25,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS / "lib"))
 import corral_session_restore as sr  # noqa: E402
 import corral_session_restore_client as client  # noqa: E402
+import corral_session_restore_summary  # noqa: E402
 
 IMAGE = "ghcr.io/tuna-os/marlin@sha256:" + "a" * 64
 
@@ -87,6 +89,57 @@ class LogicTests(unittest.TestCase):
         self.assertIn("--session abc", launch)
         with self.assertRaises(ValueError):
             sr.launch_client_command("u", "/c", "/r", "wayland-0", session_id="a", no_session=True)
+
+    def test_memory_app_desktop_entry_can_be_reopened_at_any_login(self):
+        entry = sr.memory_desktop_entry("/home/u/payload/client.py", "/home/u/payload/memory.json")
+        lines = entry.splitlines()
+        self.assertEqual(lines[0], "[Desktop Entry]")
+        self.assertIn("Type=Application", lines)
+        self.assertIn("Exec=/usr/bin/python3 /home/u/payload/client.py --no-session "
+                      "--app-id org.tuna.WindowMemoryJourney --report /home/u/payload/memory.json", lines)
+        # Hidden entries are never reopened, and the display is the compositor's to set.
+        for absent in ("NoDisplay", "Hidden", "WAYLAND_DISPLAY"):
+            self.assertNotIn(absent, entry)
+        for script, report in (("client.py", "/r"), ("/c.py", "r.json"), ("/a b/c.py", "/r")):
+            with self.subTest(script=script, report=report), self.assertRaises(ValueError):
+                sr.memory_desktop_entry(script, report)
+
+    def test_memory_app_install_and_window_list_reset(self):
+        with tempfile.TemporaryDirectory() as home:
+            subprocess.run(["sh", "-c", sr.install_memory_app_script(home, "[Desktop Entry]\nName=x\n")], check=True)
+            installed = Path(home) / ".local/share/applications/org.tuna.WindowMemoryJourney.desktop"
+            self.assertEqual(installed.read_text(), "[Desktop Entry]\nName=x\n")
+            self.assertEqual(sr.memory_desktop_path(home), str(installed))
+            state = Path(home) / ".local/state/tuna"
+            state.mkdir(parents=True)
+            for name in ("windows.json", "windows.opening", "window-sessions.json"):
+                (state / name).write_text("x")
+            subprocess.run(["sh", "-c", sr.reset_window_list_script(home)], check=True)
+            self.assertEqual([p.name for p in state.iterdir()], ["window-sessions.json"])
+        launch = sr.memory_launch_command("tuna-sr-memory", "/h/a.desktop", "/h/memory.log", "wayland-1")
+        self.assertIn("--unit=tuna-sr-memory", launch)
+        self.assertIn("--setenv=WAYLAND_DISPLAY=wayland-1 -- gio launch /h/a.desktop", launch)
+
+    def test_memory_process_pattern_matches_the_client_and_not_the_shell_asking(self):
+        script = sr.memory_process_count_script()
+        pattern = shlex.split(script)[-3]
+        entry = sr.memory_desktop_entry("/h/corral_session_restore_client.py", "/h/memory.json")
+        command = next(line for line in entry.splitlines() if line.startswith("Exec=")).removeprefix("Exec=")
+        self.assertRegex(command, pattern)
+        self.assertNotRegex(script, pattern)
+        self.assertNotRegex(command.replace("WindowMemoryJourney", "SessionRestoreJourney"), pattern)
+
+    def test_memory_windows_must_come_back_exactly(self):
+        before = [{"id": 1, "title": "Session main", "rect": [260, 180, 420, 300], "layout": "Floating"},
+                  {"id": 2, "title": "Session aux", "rect": [0, 32, 1280, 768], "layout": "Maximized"}]
+        # New ids, in either order.
+        after = [{**before[1], "id": 7}, {**before[0], "id": 8}]
+        self.assertEqual(sr.compare_memory_windows(before, after), [])
+        for label, actual in (("none", []), ("one", after[:1]), ("twice", after + after),
+                              ("moved", [after[0], {**after[1], "rect": [1, 2, 420, 300]}]),
+                              ("state", [{**after[0], "layout": "Floating"}, after[1]])):
+            with self.subTest(label):
+                self.assertTrue(sr.compare_memory_windows(before, actual))
 
     def test_grip_avoids_occluders_and_resize_hits_corner(self):
         main_rect = [100, 100, 420, 300]
@@ -446,7 +499,8 @@ class WireClientTests(unittest.TestCase):
 # Named keys of Playwright's keyboard layout. It has no "Up" or "Down".
 PLAYWRIGHT_KEYS = {"Alt", "ArrowDown", "ArrowUp", "Enter", "Escape", "Meta", "Tab"}
 DEPENDANTS = ("sr-logout-power-menu", "sr-login-after-logout", "sr-move-before-reboot",
-              "sr-reboot-power-menu", "sr-login-after-reboot", "sr-compositor-crash", "sr-login-after-crash")
+              "sr-reboot-power-menu", "sr-login-after-reboot", "sr-compositor-crash", "sr-login-after-crash",
+              "sr-memory-enable", "sr-memory-arrange", "sr-memory-logout", "sr-memory-reboot")
 
 
 class JourneyFlowTests(unittest.TestCase):
@@ -454,7 +508,7 @@ class JourneyFlowTests(unittest.TestCase):
         "1700000100.200000 arch tuna-session[910]: tuna-compositor: window sessions saved at exit: 2 open windows\n"
     ) + LogicTests.SCOPE
 
-    def run_journey(self, *, broken_key=None, lost_report=None, run=None):
+    def run_journey(self, *, broken_key=None, lost_report=None, run=None, memory_processes=1):
         """Walk the journey against a mocked guest and console.
 
         `broken_key` is a chord the console refuses, `lost_report` a client
@@ -482,6 +536,18 @@ class JourneyFlowTests(unittest.TestCase):
             {"id": 3, "app_id": sr.APP_ID, "rect": [60, 60, 420, 300]},
             {"id": 4, "app_id": sr.APP_ID, "rect": [90, 90, 420, 300]},
         ]
+        def memory(main, aux, aux_layout="Floating"):
+            return [{"id": 5, "app_id": sr.MEMORY_APP_ID, "title": "Session main", "rect": main,
+                     "layout": "Floating"},
+                    {"id": 6, "app_id": sr.MEMORY_APP_ID, "title": "Session aux", "rect": aux,
+                     "layout": aux_layout}]
+        memory_tables = {
+            "memory_initial": memory([100, 100, 420, 300], [150, 150, 420, 300]),
+            "memory_moved": memory([260, 180, 420, 300], [150, 150, 420, 300]),
+            "memory_arranged": memory([260, 180, 420, 300], [0, 32, 1280, 768], "Maximized"),
+            "memory_unmaximized": memory([260, 180, 420, 300], [150, 150, 420, 300]),
+            "memory_changed": memory([120, 110, 420, 300], [150, 150, 420, 300]),
+        }
         phase = {"stage": "initial", "logged_in": False, "boot_id": "boot-1", "centre": 0}
         store_state = {"exists": False}
         kills = []
@@ -502,6 +568,8 @@ class JourneyFlowTests(unittest.TestCase):
         def sh(cmd, user=False, timeout=120):
             if lost_report and lost_report in cmd and "cat " in cmd:
                 return 1, "", "No such file or directory"
+            if "pgrep" in cmd and "WindowMemoryJourney" in cmd:
+                return 0, str(memory_processes), ""
             if "id -u" in cmd:
                 return 0, "1000", ""
             if "pgrep -u tuna-test -x tuna-shell-gtk" in cmd:
@@ -529,6 +597,7 @@ class JourneyFlowTests(unittest.TestCase):
                     "plain": reboot_arranged + plain,
                     "after_crash": reboot_arranged,
                 }
+                table.update(memory_tables)
                 return 0, json.dumps({"windows": table[phase["stage"]]}), ""
             if "window-sessions.json" in cmd:
                 return 0, json.dumps(store_state), ""
@@ -567,6 +636,8 @@ class JourneyFlowTests(unittest.TestCase):
                 phase["stage"] = "plain"
             elif "tuna-sr-session-4" in cmd:
                 phase["stage"] = "after_crash"
+            elif "tuna-sr-memory" in cmd:
+                phase["stage"] = "memory_initial"
             elif cmd.startswith("kill "):
                 kills.append(cmd)
                 phase["logged_in"] = False
@@ -591,9 +662,9 @@ class JourneyFlowTests(unittest.TestCase):
             if chord == "Enter" and not phase["logged_in"]:
                 phase["logged_in"] = True
             elif chord == "Meta+ArrowUp":
-                phase["stage"] = "arranged"
+                phase["stage"] = "memory_arranged" if phase["stage"] == "memory_moved" else "arranged"
             elif chord == "Meta+ArrowDown":
-                phase["stage"] = "unmaximized"
+                phase["stage"] = "memory_unmaximized" if phase["stage"] == "memory_arranged" else "unmaximized"
         console.key.side_effect = key
 
         def click(name):
@@ -608,7 +679,7 @@ class JourneyFlowTests(unittest.TestCase):
                 })
             elif name == "dialog-restart":
                 phase["logged_in"] = False
-                phase["boot_id"] = "boot-2"
+                phase["boot_id"] += "+"
                 store_state.update({
                     "exists": True, "mtime_ns": 1700000100_900000000, "size": 120,
                     "doc": {"sessions": {"sid-1": {"toplevels": {
@@ -627,6 +698,10 @@ class JourneyFlowTests(unittest.TestCase):
                 self.fail("the maximized window still covers main")
             elif phase["stage"] == "unmaximized":
                 phase["stage"] = "reboot_arranged"
+            elif phase["stage"] == "memory_initial":
+                phase["stage"] = "memory_moved"
+            elif phase["stage"] == "memory_unmaximized":
+                phase["stage"] = "memory_changed"
         console.drag.side_effect = drag
 
         receipt = {
@@ -650,10 +725,23 @@ class JourneyFlowTests(unittest.TestCase):
                                commands=[call.args[0] for call in guest.out.call_args_list + guest.sh.call_args_list],
                                clicks=[call.args[0] for call in console.click.call_args_list])
 
-    def test_session_restore_journey_passes_all_twelve_steps_under_mocks(self):
+    def test_session_restore_journey_passes_every_step_under_mocks(self):
         walk = self.run_journey()
         receipt, kills = walk.receipt, walk.kills
-        self.assertEqual([s["result"] for s in receipt["steps"]], ["pass"] * 12)
+        self.assertEqual({s["id"]: s["result"] for s in receipt["steps"] if s["result"] != "pass"}, {})
+        self.assertEqual([s["id"] for s in receipt["steps"]][-5:],
+                         ["sr-login-after-crash", *DEPENDANTS[-4:]])
+        self.assertEqual(len(receipt["steps"]), 16)
+        memory = receipt["session_restore"]["window_memory"]
+        self.assertEqual([memory[key]["processes"] for key in ("after_logout", "after_reboot")], [1, 1])
+        # The switch goes on only after the protocol steps, which need it off.
+        switches = [c for c in walk.commands if "restore-windows" in c]
+        self.assertEqual([c.split()[-1] for c in switches], ["false", "true"])
+        summary = corral_session_restore_summary.render(receipt)
+        self.assertIn("| after_logout | 1 | 2 |", summary)
+        self.assertIn("| after_reboot | 1 | 2 |", summary)
+        # Only the journey's first start of the app is its own.
+        self.assertEqual(sum("gio launch" in c for c in walk.commands), 1)
         crash = receipt["session_restore"]["compositor_crash"]
         self.assertEqual((crash["killed"], crash["signal"]), ("300", "KILL"))
         self.assertEqual(kills, ["kill -KILL 300"])
@@ -671,6 +759,11 @@ class JourneyFlowTests(unittest.TestCase):
         mains = [restore[key]["doc"]["sessions"]["sid-1"]["toplevels"]["main"]["floating-rect"]
                  for key in ("store_before_reboot", "store_after_reboot")]
         self.assertEqual(mains, [[260, 180, 540, 390], [120, 110, 540, 390]])
+
+    def test_an_app_reopened_twice_fails_both_logins(self):
+        walk = self.run_journey(memory_processes=2)
+        self.assertEqual(walk.steps["sr-memory-logout"]["result"], "fail")
+        self.assertEqual(walk.steps["sr-memory-reboot"]["result"], "fail")
 
     def test_every_chord_the_journeys_press_names_a_playwright_key(self):
         source = (SCRIPTS / "tuna-corral-journey").read_text()
@@ -719,7 +812,8 @@ class JourneyFlowTests(unittest.TestCase):
         with patch.object(sr, "parse_shutdown_ordering", side_effect=RuntimeError("no journal")):
             walk = self.run_journey()
         self.assertEqual(walk.steps["sr-reboot-power-menu"]["result"], "fail")
-        self.assertEqual(sum("90-tuna-session-restore.conf" in command for command in walk.commands), 2)
+        # At first boot, after the protocol reboot and after the restore-windows one.
+        self.assertEqual(sum("90-tuna-session-restore.conf" in command for command in walk.commands), 3)
         self.assertEqual(walk.steps["sr-login-after-reboot"]["result"], "pass")
 
     def test_run_with_a_failed_move_exits_nonzero(self):
