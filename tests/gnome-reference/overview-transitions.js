@@ -26,6 +26,11 @@
 // workspace (app-grid-show-windows, app-grid-hide-windows), sampling each
 // preview's window too, with the pointer off the previews so none is hovered.
 //
+// Last, a third window is opened on the second workspace, the first staying
+// active, and the grid is shown and hidden once more (app-grid-show-neighbour,
+// app-grid-hide-neighbour), also sampling the second workspace's card and its
+// window preview.
+//
 // After the window picker is back and before the windows open, a held
 // three-finger touchpad swipe up from the window picker towards the app grid is
 // recorded (app_grid_swipe, "app-grid-swipe-return"). THE INPUT IS SYNTHETIC, as
@@ -55,7 +60,10 @@
 //   searchController.js: SearchController is created with visible: false and no
 //     opacity.
 //   workspacesView.js: WorkspacesDisplay._workspacesViews, one per monitor, and
-//     WorkspacesView._workspaces, one per workspace.
+//     WorkspacesView._workspaces, one per workspace; _updateVisibility shows
+//     the neighbours of the active one in the window picker.
+//   workspace.js: Workspace holds its WorkspaceBackground (the card) and the
+//     container of its WindowPreviews.
 //   search.js:_updateSearchProgress: _scrollView shows once there are results.
 //   windowPreview.js: WindowPreview.metaWindow, and window_container, the
 //     window without the hover chrome.
@@ -92,8 +100,10 @@ const SWIPE = {
 // The swipe's first timestamp; the recorded times count from it.
 const EPOCH_MS = 1000;
 const SWIPE_INPUT = 'synthetic events passed to GNOME\'s TouchpadSwipeGesture._handleEvent; not libinput, not a physical touchpad';
-// Frame sizes of the windowed directions' two windows.
+// Frame sizes of the windowed directions' two windows, and of the one on the
+// second workspace.
 const WINDOW_SIZES = [[640, 360], [360, 560]];
+const NEIGHBOUR_SIZE = [480, 320];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',
     'autoReverse', 'animationRequired', 'onComplete', 'onStopped']);
 const MODES = Object.fromEntries(Object.entries(Clutter.AnimationMode)
@@ -197,12 +207,15 @@ function find(actor, test) {
     return null;
 }
 
-function activeWorkspace() {
+function workspaceAt(index) {
     const view = controls()._workspacesDisplay?._workspacesViews?.[Main.layoutManager.primaryIndex];
-    return view?._workspaces?.[global.workspace_manager.get_active_workspace_index()];
+    return view?._workspaces?.[index];
 }
 
-const activeCard = () => find(activeWorkspace(),
+const activeWorkspace = () => workspaceAt(global.workspace_manager.get_active_workspace_index());
+const neighbourWorkspace = () => workspaceAt(global.workspace_manager.get_active_workspace_index() + 1);
+
+const cardOf = workspace => find(workspace,
     a => a instanceof St.Widget && a.has_style_class_name('workspace-background'));
 
 function findPreviews(actor, found = []) {
@@ -230,7 +243,7 @@ function measure(actor) {
 
 const record = () => ({
     state: controls()._stateAdjustment?.value ?? null,
-    card: measure(activeCard()),
+    card: measure(cardOf(activeWorkspace())),
     app_display: measure(controls()._appDisplay),
     thumbnails: measure(controls()._thumbnailsBox),
     // The search controller is what GNOME fades; the results fill it.
@@ -244,8 +257,8 @@ const swipeRecord = () => ({
     dash: measure(Main.overview.dash),
 });
 
-// Each window's preview on the active workspace, in a stable order.
-const previews = () => findPreviews(activeWorkspace())
+// Each window's preview on a workspace, in a stable order.
+const previews = (workspace = activeWorkspace()) => findPreviews(workspace)
     .map(p => ({id: p.metaWindow.get_stable_sequence(), ...measure(p.window_container)}))
     .sort((a, b) => a.id - b.id);
 
@@ -311,6 +324,11 @@ const DIRECTIONS = [
 const WINDOW_DIRECTIONS = [
     {name: 'app-grid-show-windows', times: GRID_TIMES, trigger: showApps(true), windowed: true},
     {name: 'app-grid-hide-windows', times: GRID_TIMES, trigger: showApps(false), windowed: true},
+];
+
+const NEIGHBOUR_DIRECTIONS = [
+    {name: 'app-grid-show-neighbour', times: GRID_TIMES, trigger: showApps(true), windowed: true, neighbouring: true},
+    {name: 'app-grid-hide-neighbour', times: GRID_TIMES, trigger: showApps(false), windowed: true, neighbouring: true},
 ];
 
 // ---- Held swipe ------------------------------------------------------------
@@ -421,14 +439,15 @@ const windows = () => global.get_window_actors().map(a => a.meta_window)
     .filter(w => w.get_title()?.startsWith('Lifecycle'));
 
 // Opens one more window at the given frame size and returns it.
-async function openWindow([width, height]) {
+// `column` places it, 500 px a step from the left; by default after the others.
+async function openWindow([width, height], column = windows().length) {
     const before = windows();
     spawnClient(before.length);
     await waitFor(`window ${before.length + 1}`, () => windows().length > before.length);
     await Scripting.sleep(500);
     const window = windows().find(w => !before.includes(w));
     // The client opens every window at one size.
-    window.move_resize_frame(false, 40 + 500 * before.length, 80, width, height);
+    window.move_resize_frame(false, 40 + 500 * column, 80, width, height);
     await waitFor(`window ${before.length + 1} at ${width}x${height}`, () => {
         const frame = window.get_frame_rect();
         return frame.width === width && frame.height === height;
@@ -456,17 +475,44 @@ async function windowFixture() {
     pointer.notify_absolute_motion(GLib.get_monotonic_time(), ...AWAY);
     await Scripting.sleep(500);
     await openOverview();
+    await settledPreviews(() => [previews()], [opened.length]);
+    return opened.map(windowRecord);
+}
+
+const windowRecord = window => {
+    const {x, y, width, height} = window.get_frame_rect();
+    return {id: window.get_stable_sequence(), frame: [x, y, width, height]};
+};
+
+// Waits until the lists of previews have the given lengths and stop moving.
+async function settledPreviews(lists, lengths) {
     let last = null;
     await waitFor('the previews to settle', () => {
-        const now = JSON.stringify(previews());
-        const settled = now === last && previews().length === opened.length;
+        const found = lists();
+        const now = JSON.stringify(found);
+        const settled = now === last && found.every((list, i) => list.length === lengths[i]);
         last = now;
         return settled;
     });
-    return opened.map(w => {
-        const {x, y, width, height} = w.get_frame_rect();
-        return {id: w.get_stable_sequence(), frame: [x, y, width, height]};
-    });
+}
+
+// One more window, on the second workspace, beside the two of windowFixture()
+// and with the first workspace still active; back in the window picker, where
+// the pointer has not moved. Returns its identifier, frame and workspace.
+async function neighbourFixture() {
+    Main.overview.hide();
+    await waitFor('the overview to close', () => !Main.overview.visible);
+    // Alone on its workspace, so at the left: a third column is off the monitor.
+    const window = await openWindow(NEIGHBOUR_SIZE, 0);
+    window.change_workspace_by_index(1, false);
+    await waitFor('the window on the second workspace', () => window.get_workspace().index() === 1);
+    const active = global.workspace_manager.get_active_workspace_index();
+    if (active !== 0)
+        throw new Error(`workspace ${active} is active, not the first`);
+    await Scripting.sleep(500);
+    await openOverview();
+    await settledPreviews(() => [previews(), previews(neighbourWorkspace())], [WINDOW_SIZES.length, 1]);
+    return {...windowRecord(window), workspace: window.get_workspace().index()};
 }
 
 // The session's first search, which does not fade in (see above), unsampled.
@@ -482,8 +528,16 @@ async function firstSearch() {
 }
 
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample({name, times, trigger, prepare, ready, windowed}, result) {
-    const measured = () => ({...record(), ...(windowed && {previews: previews()})});
+async function sample({name, times, trigger, prepare, ready, windowed, neighbouring}, result) {
+    const neighbour = () => ({
+        card: measure(cardOf(neighbourWorkspace())),
+        previews: previews(neighbourWorkspace()),
+    });
+    const measured = () => ({
+        ...record(),
+        ...(windowed && {previews: previews()}),
+        ...(neighbouring && {neighbour: neighbour()}),
+    });
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
     await prepare?.();
     armed = {held: [], ms: 0};
@@ -545,6 +599,14 @@ export async function run() {
         for (const direction of WINDOW_DIRECTIONS) {
             enter(direction.name);
             const result = {windows: fixtureWindows};
+            reference.directions.push(result);
+            await sample(direction, result);
+        }
+        enter('neighbour fixture');
+        const neighbourWindow = await neighbourFixture();
+        for (const direction of NEIGHBOUR_DIRECTIONS) {
+            enter(direction.name);
+            const result = {windows: fixtureWindows, neighbour_window: neighbourWindow};
             reference.directions.push(result);
             await sample(direction, result);
         }
