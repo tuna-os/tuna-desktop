@@ -6,6 +6,7 @@
   decided. Step 2's library is built, and step 3's is being built to get its
   measurements ([step 3a](#step-3a-what-is-built)), and has an agent's
   [security review](#security-review-of-step-3); internet use is not
+  built
 - Date: 2026-12-30
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
