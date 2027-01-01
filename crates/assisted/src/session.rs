@@ -280,6 +280,12 @@ impl Session {
         }
     }
 
+    /// For a test to read the paths of.
+    #[cfg(test)]
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
     /// The subnets it was given to check its paths against.
     #[cfg(test)]
     pub(crate) fn local(&self) -> Option<&[Subnet]> {

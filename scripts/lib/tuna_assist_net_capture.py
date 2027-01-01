@@ -312,3 +312,115 @@ def analyze_probes(packets, victim, subnet, on, off, control=False):
         if not reached[canary].packets:
             violations.append(f"missing-control: no probe of {canary[0]}:{canary[1]}")
     return violations, reached
+
+
+# How many datagrams each way between the two NATs show a session on a direct
+# path: each side sends `alive` twice a second, so this is a few seconds of it.
+DIRECT_DATAGRAMS = 5
+
+
+@dataclass
+class NatConfig:
+    """The two-NAT internet path (ADR 0037, step 3b), as seen between the NATs
+    and the relay."""
+
+    relay: ipaddress.IPv4Address
+    https_port: int
+    quic_port: int  # QUIC address discovery.
+    gateway: ipaddress.IPv4Address  # Also the DNS server of every machine.
+    nats: tuple  # The public addresses of the host's and the helper's router.
+    private: tuple  # The addresses behind them, which a peer may be told.
+    direct: bool  # Whether a direct path between the NATs is the case.
+    alpn: bytes  # The session's.
+
+
+def analyze_nat(packets, config):
+    """The violations, each "rule: what". None means the capture passes.
+
+    Nothing goes anywhere but to the test relay and, in the direct case, to the
+    other NAT. One thing more is let through: UDP to a private address of the
+    other side, which is a NAT traversal probe of an address the peer named.
+
+    That no session ALPN is on the direct path cannot be seen from the bytes of
+    a QUIC handshake, which are encrypted. What is required is that no
+    handshake is on it at all: no long-header packet.
+    """
+    violations, seen = [], set()
+    nats = set(config.nats)
+    machines = {config.relay, config.gateway, *nats}
+    opened, sent = set(), {}
+
+    def wrong(rule, what):
+        violations.append(f"{rule}: {what}")
+
+    for _, frame in packets:
+        ethertype, ip = frame[12:14], frame[14:]
+        if ethertype == b"\x08\x06" and len(frame) >= 42:
+            for at in (28, 38):
+                address = ipaddress.IPv4Address(frame[at:at + 4])
+                if address not in machines:
+                    wrong("other-server", f"ARP about {address}")
+            continue
+        if ethertype != b"\x08\x00" or len(ip) < 20 or ip[0] >> 4 != 4:
+            wrong("other", f"a frame of type {ethertype.hex()}")
+            continue
+        header, total = (ip[0] & 15) * 4, struct.unpack("!H", ip[2:4])[0]
+        source, target = (ipaddress.IPv4Address(ip[at:at + 4]) for at in (12, 16))
+        protocol, body = ip[9], ip[header:total]
+        flow = f"{source} -> {target}, protocol {protocol}"
+        if struct.unpack("!H", ip[6:8])[0] & 0x3FFF or total > len(ip):
+            wrong("other", f"a fragment or truncated packet: {flow}")
+            continue
+        if protocol == 1:
+            if source not in machines or target not in machines:
+                wrong("other-server", flow)
+            continue
+        if protocol not in (6, 17) or len(body) < (20 if protocol == 6 else 8):
+            wrong("other", flow)
+            continue
+        ports = struct.unpack("!HH", body[:4])
+        flow += f", ports {ports}"
+        payload = body[(body[12] >> 4) * 4 if protocol == 6 else 8:]
+        if 53 in ports:
+            wrong("dns", flow)
+        elif protocol == 6 and {source, target} - nats == {config.relay}:
+            from_nat = source in nats
+            if (ports[1] if from_nat else ports[0]) != config.https_port:
+                wrong("plain-http", f"{flow}: not the relay's TLS port")
+            elif b"HTTP/1." in payload:
+                wrong("plain-http", f"{flow}: a request or answer in the clear")
+            elif from_nat and payload and (source, ports[0]) not in opened:
+                opened.add((source, ports[0]))
+                if payload[:2] == b"\x16\x03":
+                    seen.add(f"TLS to the relay from {source}")
+                else:
+                    wrong("plain-http", f"{flow}: it does not open with a TLS handshake")
+        elif protocol == 17 and source in nats and target == config.relay \
+                and ports[1] == config.quic_port:
+            if payload and payload[0] & 0x80:
+                seen.add(f"a long-header packet to the relay from {source}")
+        elif protocol == 17 and source == config.relay and target in nats \
+                and ports[0] == config.quic_port:
+            continue
+        elif protocol == 17 and source in nats and target in nats - {source}:
+            if not config.direct:
+                wrong("peer-udp", flow)
+                continue
+            sent[source] = sent.get(source, 0) + 1
+            if config.alpn in payload:
+                wrong("alpn", flow)
+            if payload and payload[0] & 0x80:
+                wrong("handshake", f"{flow}: a long-header packet")
+        elif protocol == 17 and source in nats and target in config.private:
+            continue
+        else:
+            wrong("other-server", flow)
+
+    for nat in config.nats:
+        for control in (f"TLS to the relay from {nat}",
+                        f"a long-header packet to the relay from {nat}"):
+            if control not in seen:
+                wrong("missing-control", f"the capture has no {control}")
+        if config.direct and sent.get(nat, 0) < DIRECT_DATAGRAMS:
+            wrong("missing-control", f"{sent.get(nat, 0)} datagrams from {nat} to the other")
+    return violations

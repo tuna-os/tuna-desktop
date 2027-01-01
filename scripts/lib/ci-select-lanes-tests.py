@@ -1127,6 +1127,15 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("desktop-proofs", pr(path, run=run))
 
+    def test_the_two_nat_attended_help_proof_runs_desktop_proofs(self):
+        # #1825: G-ASSIST-INTERNET-NAT runs in desktop-proofs, and needs no
+        # other lane.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertEqual(
+                    pr("scripts/tuna-assist-internet-nat-proof", run=run),
+                    ["desktop-proofs"])
+
     def test_the_joined_attended_help_proof_runs_desktop_proofs(self):
         # #1825: G-ASSIST-APPS-JOINED runs in desktop-proofs, and loads the
         # viewer proof.

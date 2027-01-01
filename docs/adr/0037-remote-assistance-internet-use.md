@@ -196,9 +196,41 @@ test relay's root is made in the test and only test code trusts it. Verification
 is never turned off. The tests do not observe that the captive portal check or
 the DNS fallback is off.
 
-Not done: the two-NAT namespace proof (`G-ASSIST-INTERNET-NAT`), a direct path,
-the packet capture, the probe count, the delay measurements and step 3's
-security review. Internet use is not built.
+Not covered by these tests: NAT traversal, which step 3b does.
+
+### Step 3b: the two-NAT proof
+
+`G-ASSIST-INTERNET-NAT`
+([`scripts/tuna-assist-internet-nat-proof`](../../scripts/tuna-assist-internet-nat-proof))
+runs the
+[role tests](../../crates/assisted/src/internet_path/tests/nat.rs), which do
+nothing unless the script sets their environment: a host and
+a helper, each on a private subnet behind a router namespace that masquerades
+and takes nothing unasked in, and a relay with QUIC address discovery on a
+bridge that both routers reach. No namespace links to the machine's network.
+The relay's certificate is from a root made for the run, which only the test
+code trusts. It passed in the checkout of the worker that wrote it; it has not
+yet run in CI (`desktop-proofs` is skipped on pull requests).
+
+- With UDP between the two NATs dropped at each router: a wrong code is
+  refused, a pairing and session work, and after 5 s both sides have only the
+  relay path. Each router counted dropped packets.
+- Without the drop: both sides' selected path becomes one to the other NAT's
+  address, and the session goes on over it.
+
+The captures are taken between the routers and the relay. They show no traffic
+to a server other than the test relay, no unicast DNS, no TCP to the relay but
+TLS on its `https` port, and on the direct path no QUIC long-header packet. A
+handshake needs one, and the ALPN in it is encrypted, so that absence is what
+is shown, not a search for the ALPN's bytes alone. Each router also sends UDP
+to the other side's private address, which the peer named: traversal probes
+that leave the local network, as question 5 describes. The script prints how
+many datagrams; it does not judge them. Simulated masquerading NATs do not show
+how often hole punching works on real routers.
+
+Not done: the hostile peer's probe count and the silence-limit and send-window
+measurements with added delay (both left for a later slice), and step 3's
+security review. Questions 4 to 7 are not decided. Internet use is not built.
 
 A run over real home networks with a relay someone set up is manual evidence for the same dated
 directory. The simulated NATs do not show how often hole punching works.
