@@ -2647,11 +2647,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/assist/internet-nat"
           scripts/ci-apt-get install -y tcpdump iproute2 nftables
-          # netem adds the delay. A hosted kernel may ship it apart.
+          # netem adds the delay. Loading it is best effort: a runner pod cannot
+          # load a module, and may not need to. The proof's own `tc` call fails
+          # if netem is missing. Only a hosted kernel has an Ubuntu package.
           sudo modprobe sch_netem || {
-            scripts/ci-apt-get install -y "linux-modules-extra-$(uname -r)"
-            sudo modprobe sch_netem
-          }
+            [ "$RUNNER_ENVIRONMENT" = github-hosted ] &&
+              scripts/ci-apt-get install -y "linux-modules-extra-$(uname -r)" &&
+              sudo modprobe sch_netem
+          } || echo 'sch_netem was not loaded here'
           cargo test --locked -p tuna-assisted --lib --no-run --message-format=json \
             > "$RUNNER_TEMP/assist/internet-nat-build.json"
           binary="$(python3 -c 'import json, sys

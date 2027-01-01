@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """The capture rules of the attended-help network proof, on synthetic packets,
-and how the proof gets the privileges it needs."""
+how the proof gets the privileges it needs, and how CI loads netem."""
 
 import importlib.machinery
 import importlib.util
 import ipaddress
+import os
 import struct
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -379,6 +383,47 @@ class Privileges(unittest.TestCase):
     def test_root_without_a_caller_stays_root_in_a_user_namespace(self):
         for environ in ({}, {"SUDO_UID": "0", "SUDO_GID": "0"}):
             self.assertEqual(self.plan(0, self.POD, environ), (None, True))
+
+
+class NetemInCi(unittest.TestCase):
+    """desktop-proofs runs on hosted runners and on pods that cannot load a
+    module. Loading netem must not stop the step before the proof."""
+
+    def load_netem(self, environment, loads_after_install=False):
+        """The step's module commands, under `bash -e` as Actions runs them."""
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
+        step = workflow.read_text().split(
+            "- name: Verify the attended-help internet path across two NATs\n")[1]
+        block = step[step.index("          sudo modprobe"):step.index("          cargo test")]
+        with tempfile.TemporaryDirectory() as work:
+            apt = Path(work, "scripts/ci-apt-get")
+            apt.parent.mkdir()
+            apt.write_text('#!/bin/sh\necho "$*" >> apt.log\n'
+                           + ("touch installed\n" if loads_after_install else "exit 100\n"))
+            apt.chmod(0o755)
+            stubs = 'sudo() { "$@"; }\nmodprobe() { test -e installed; }\n'
+            done = subprocess.run(
+                ["bash", "-ec", stubs + textwrap.dedent(block) + "echo reached the proof\n"],
+                cwd=work, capture_output=True, text=True, timeout=30,
+                env={"PATH": os.environ["PATH"], "RUNNER_ENVIRONMENT": environment})
+            log = Path(work, "apt.log")
+            return done, log.read_text() if log.exists() else ""
+
+    def test_a_pod_goes_on_without_the_module_and_installs_nothing(self):
+        done, installed = self.load_netem("self-hosted")
+        self.assertIn("reached the proof", done.stdout, done.stderr)
+        self.assertEqual(installed, "")
+
+    def test_a_hosted_runner_installs_the_module_package(self):
+        done, installed = self.load_netem("github-hosted", loads_after_install=True)
+        self.assertIn("reached the proof", done.stdout, done.stderr)
+        self.assertIn("linux-modules-extra-", installed)
+        self.assertNotIn("was not loaded", done.stdout)
+
+    def test_a_missing_package_leaves_the_verdict_to_the_proof(self):
+        done, _ = self.load_netem("github-hosted")
+        self.assertIn("reached the proof", done.stdout, done.stderr)
+        self.assertIn("was not loaded", done.stdout)
 
 
 if __name__ == "__main__":
