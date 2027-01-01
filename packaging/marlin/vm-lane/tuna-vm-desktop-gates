@@ -4318,7 +4318,14 @@ def bluetooth_release(key):
     if not loaded or loaded != (0, "not-found"):
         run("systemctl", "stop", bluetooth_unit(key))
     if not state["service"]:
-        run("systemctl", "stop", "bluetooth.service")
+        # A client's D-Bus call can start BlueZ again under the stop, and
+        # systemd then cancels the stop's job: one more stop, which must work.
+        stop = ("systemctl", "stop", "bluetooth.service")
+        stopped = attempt(lambda: bt_command(*stop))
+        if stopped and stopped[0] and "canceled" in stopped[1]:
+            run(*stop)
+        elif stopped and stopped[0]:
+            errors.append(f"{' '.join(stop)} exited {stopped[0]}: {stopped[1]}"[:200])
     attempt(lambda: wait_for(lambda: not bt_adapters(), 8, "the emulated adapter stayed"))
     for name in BT_MODULES:
         if name not in state["modules"] and (SYS_MODULE / name).is_dir():

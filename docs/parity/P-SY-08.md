@@ -63,6 +63,10 @@
 - proof:G-RESTORE-SLOW-SAVE
 - cargo:a_confirmed_logout_waits_for_apps_to_save_but_not_for_ones_that_left_or_never_answer
 - cargo:sleep_and_an_outside_reboot_wait_for_apps_to_save
+- proof:G-RESTORE-EXTENSIONS
+- cargo:state_saved_through_the_interface_comes_back_after_a_logout_or_crash
+- cargo:an_ordinary_launch_restores_nothing
+- cargo:stock_gtk_has_no_api_so_the_helper_is_inactive
 - proof:G-RESTORE-FLATPAK-PORTAL
 - proof:G-RESTORE-FLATPAK-LOGOUT
 - proof:G-RESTORE-FLATPAK-CRASH
@@ -110,3 +114,4 @@ Tuna's own `restore-windows` (#4012), for apps with no session support: G-WINDOW
 Beyond GNOME 51 (docs/design/session-restore.md, full session restore): scroll mode puts a window back into its strip column, and the compositor serves the SaveRestore portal backend. G-RESTORE-* (`scripts/tuna-session-restore-full-proof`, session-restore-gtk job) builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with `patches/`, and restores a real app with its windows, columns and text after logout and login, and after a kill.
 G-RESTORE-FLATPAK-* run the same journey with that app as a Flatpak that bundles the patched GTK, on a runtime with no patches: it registers through the portal from the sandbox, its stored window session is bound to `org.flatpak` and its app ID, and a second Flatpak given the session id and state file path gets a new, empty session and cannot read the file.
 That runtime is made from the proof container's own libraries, so that CI does not wait for Flathub; with `--gnome-runtime` the script does the same with the app built on Flathub's GNOME 51 runtime with `packaging/flatpak/gtk-session-restore.json`, and it passed by hand on 2026-12-31 ([run 53046325728](https://github.com/tuna-os/tuna-desktop/actions/runs/53046325728), all five gates); no installed image or multi-output hardware is covered.
+G-RESTORE-EXTENSIONS, in the run without a Flatpak, gets the packaged `tuna-extensions` back at the same size on the same page, leaves its search service unregistered, and recovers the page in a window a search opens after a crash; it finds the API at run time (`crates/restorable`).

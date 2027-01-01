@@ -3421,6 +3421,7 @@ jobs:
           schemas="$(mktemp -d)"
           glib-compile-schemas --strict --targetdir="$schemas" share/glib-2.0/schemas
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR="$schemas" TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-extensions-app --bin tuna-extensions tests::actual_gtk_window_scrollbar_follows_overlay_scrolling -- --exact --test-threads=1 --nocapture
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR="$schemas" TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-extensions-app --bin tuna-extensions tests::actual_gtk_a_saved_page_reopens -- --exact --test-threads=1 --nocapture
       # High Contrast (P-A11Y-05, #351): its stylesheet parses, and turning
       # the key on and off changes and restores the pixels of real GTK
       # widgets without moving them. G-A11Y-HIGH-CONTRAST reads the shell's.
@@ -4746,6 +4747,7 @@ jobs:
             --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
           shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/*.sh
           scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
+            --extensions "$RUNNER_TEMP/candidate/usr/bin/tuna-extensions" \
             --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full
           podman rmi --force localhost/tuna-session-restore-full || true
           rm -rf session-restore-gtk-artifacts/full/home session-restore-gtk-artifacts/full/schemas

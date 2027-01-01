@@ -418,16 +418,21 @@ pub fn park_hidden_toplevels() {
         window.connect_visible_notify(place.clone());
     };
     let windows = gtk::Window::toplevels();
-    let park_added = move |windows: &gio::ListModel, position: u32, added: u32| {
-        for i in position..position + added {
-            if let Some(window) = windows.item(i).and_downcast::<gtk::Window>() {
+    // The whole list, not the positions the signal names: by the time this
+    // hears of a new window, `keep_last_toplevel` has moved the panel behind
+    // it, and the window is no longer where it was added (#3898).
+    let park_all = move |windows: &gio::ListModel| {
+        for window in windows.iter::<glib::Object>().flatten() {
+            if let Ok(window) = window.downcast::<gtk::Window>() {
                 park(window);
             }
         }
     };
-    park_added(&windows, 0, windows.n_items());
-    windows.connect_items_changed(move |windows, position, _, added| {
-        park_added(windows, position, added);
+    park_all(&windows);
+    windows.connect_items_changed(move |windows, _, _, added| {
+        if added > 0 {
+            park_all(windows);
+        }
     });
 }
 
@@ -561,9 +566,11 @@ mod tests {
             button.set_focusable(true);
         };
         let (before, before_button) = window();
-        park_hidden_toplevels();
+        // In main.rs's order: the reordering first, so each later window's
+        // own signal reaches the parking after the panel has moved.
         let panel = gtk::Window::builder().title("Top Bar").build();
         keep_last_toplevel(&panel);
+        park_hidden_toplevels();
         panel.present();
         let (never, never_button) = window();
         let (closed, closed_button) = window();

@@ -133,9 +133,15 @@ open, in its place, after logout and on the next launch after a kill
 (`runa/restore`, nested, through the session manager's `RegisterRestore`
 and not yet through the patched portal). Its half is in
 hanthor/rune-adwaita, whose README says how another Rune app opts in.
-Tuna's GTK apps do not save state yet. A GTK app keeps only what it
-implements `GtkRestorable` for; other GTK apps are relaunched with their
-windows at most.
+A GTK app keeps only what it implements `GtkRestorable` for; other GTK
+apps are relaunched with their windows at most. Of Tuna's GTK apps, only
+Extensions saves state: its open page, beside its window
+(G-RESTORE-EXTENSIONS). It finds the API at run time (`crates/restorable`),
+so the same binary runs on stock GTK and saves nothing there. GTK registers
+an app for restore as it starts, so the run D-Bus starts for the overview's
+search does not turn saving on: asked for a window, it leaves and starts an
+ordinary run, which restores as any launch does. The transfer
+and remote help apps do not use it yet (#4014).
 
 ## Where upstream is
 
@@ -569,6 +575,20 @@ GTK is pinned once in the module, so a GTK security release is one change
 there and a rebuild of each app. Drop the module when the app moves to a
 runtime with GTK 4.26. The module builds no introspection data, so an app in
 Python or JavaScript has to turn that on.
+
+Neither of them uses the module so far (#4016):
+
+- **Letters, Tables and Decks** bring their own documents back on the plain
+  GNOME runtime
+  ([gtk-office-suite#3607](https://github.com/tuna-os/gtk-office-suite/pull/3607)).
+  Each keeps a record of its open documents and the place in each.
+  `restore-windows` starts the app again, and the app reads the record.
+  Unsaved work comes back from the app's autosave copy, never over the file.
+  The app only learns of a logout through GTK's existing session inhibit
+  portal. Not proven on an installed Ohio yet.
+- **Compass** needs nothing. It is not a GTK app, it starts at login by
+  itself, its settings and history are in its database, and it holds no
+  unsaved documents.
 
 Look again if GTK 4.26 ships without the API.
 
