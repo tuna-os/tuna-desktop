@@ -19,13 +19,16 @@ TITLE = "GNOME 51 overview transitions"
 GRID = [0, 50, 100, 150, 200, 250, 300, 400, 500]
 SEARCH = [0, 50, 100, 150, 200, 250]
 NAMES = ["app-grid-show", "app-grid-hide", "search-show", "search-clear",
-         "search-show-app-grid", "search-clear-app-grid", "app-grid-show-windows", "app-grid-hide-windows"]
+         "search-show-app-grid", "search-clear-app-grid", "app-grid-show-windows", "app-grid-hide-windows",
+         "app-grid-show-neighbour", "app-grid-hide-neighbour"]
 # A landscape and a portrait window: id and frame.
 SWIPE = "app-grid-swipe-return"
 SWIPE_TIMES = [0, 100, 200, 300, 400, 500, 600, 616]
 SWIPE_DELTAS = [-8, -12, -24, -24, -30, -30]
 RELEASE = [0, 50, 100, 150, 200, 250, 300, 350, 400]
 WINDOWS = [{"id": 11, "frame": [10, 40, 640, 360]}, {"id": 12, "frame": [700, 40, 360, 560]}]
+# On the second workspace.
+NEIGHBOUR = {"id": 13, "frame": [40, 80, 480, 320], "workspace": 1}
 
 
 def synthetic_capture():
@@ -62,6 +65,15 @@ def synthetic_capture():
                  "rect": [w["frame"][0] + 100 * progress, 200, 300, 200]} for w in WINDOWS]
         return result | {"windows": json.loads(json.dumps(WINDOWS))}
 
+    def neighbouring(name, state):
+        result = windowed(name, state)
+        for record in (*result["samples"], result["settled"]):
+            record["neighbour"] = {
+                "card": {"visible": True, "opacity": 255, "paint_opacity": 255, "rect": [1300, 100, 900, 500]},
+                "previews": [{"id": NEIGHBOUR["id"], "visible": True, "opacity": 255, "paint_opacity": 255,
+                              "rect": [1400, 200, 300, 200]}]}
+        return result | {"neighbour_window": dict(NEIGHBOUR)}
+
     return {
         "gnome_shell": "synthetic, not GNOME output", "monitor": "1280x800", "search_query": "made up",
         "directions": [direction("app-grid-show", GRID, (1, 2), (0, 0)),
@@ -71,7 +83,9 @@ def synthetic_capture():
                        direction("search-show-app-grid", SEARCH, (2, 2), (0, 255)),
                        direction("search-clear-app-grid", SEARCH, (2, 2), (255, 0)),
                        windowed("app-grid-show-windows", (1, 2)),
-                       windowed("app-grid-hide-windows", (2, 1))],
+                       windowed("app-grid-hide-windows", (2, 1)),
+                       neighbouring("app-grid-show-neighbour", (1, 2)),
+                       neighbouring("app-grid-hide-neighbour", (2, 1))],
         "app_grid_swipe": synthetic_swipe(),
     }
 
@@ -174,6 +188,15 @@ class OverviewTransitionsReference(unittest.TestCase):
         # The committed reference's directions gain no fields.
         self.assertNotIn("previews", directions["app-grid-show"])
         self.assertNotIn("previews", directions["app-grid-show"]["settled"])
+        neighbour = directions["app-grid-show-neighbour"]
+        self.assertEqual(neighbour["windows"], WINDOWS)
+        self.assertEqual([p["id"] for p in neighbour["previews"]], [11, 12])
+        self.assertEqual(neighbour["neighbour"]["window"], NEIGHBOUR)
+        self.assertEqual(neighbour["neighbour"]["card"]["rect"], [[1300, 100, 900, 500]] * 9)
+        self.assertEqual([p["id"] for p in neighbour["neighbour"]["previews"]], [13])
+        self.assertEqual(neighbour["neighbour"]["previews"][0]["paint_opacity"], [255] * 9)
+        self.assertEqual(neighbour["settled"]["neighbour"]["previews"][0]["rect"], [1400, 200, 300, 200])
+        self.assertNotIn("neighbour", windowed)
         show = directions["app-grid-show"]
         self.assertEqual(show["transitions"], synthetic_capture()["directions"][0]["transitions"])
         self.assertEqual((show["t_ms"], show["state"][:3]), (GRID, [1, 1.1, 1.2]))
@@ -214,13 +237,17 @@ class OverviewTransitionsReference(unittest.TestCase):
         self.assertEqual(json.loads(last.removeprefix(REFERENCE)), reference)
         self.assertEqual(json.loads(fenced), reference)
         (title, identity), *rest = self.notices(done)
+        # GitHub keeps ten notices of a step: the swipe comes first, then the
+        # neighbouring window's directions, which are long enough to be split.
+        order = [*NAMES[8:], *NAMES[:8]]
         self.assertEqual([title, *(t for t, _ in rest)],
                          [TITLE, f"{TITLE}: {SWIPE} (1 of 2)", f"{TITLE}: {SWIPE} (2 of 2)",
-                          *(f"{TITLE}: {name}" for name in directions)])
-        # The swipe comes before the directions: GitHub keeps ten notices of a step.
+                          *(f"{TITLE}: {name} ({i} of 2)" for name in NAMES[8:] for i in (1, 2)),
+                          *(f"{TITLE}: {name}" for name in NAMES[:8])])
         swipe_notice = "".join(text for _, text in rest[:2])
-        direction_notices = rest[2:]
-        self.assertEqual(json.loads(identity) | {"directions": [json.loads(text) for _, text in direction_notices],
+        texts = ["".join(text for t, text in rest[2:] if t.split(" (")[0] == f"{TITLE}: {name}") for name in order]
+        published = {d["name"]: d for d in map(json.loads, texts)}
+        self.assertEqual(json.loads(identity) | {"directions": [published[name] for name in NAMES],
                                                  "app_grid_swipe": json.loads(swipe_notice)}, reference)
         self.assertNotIn("app_grid_swipe", json.loads(identity))
 
@@ -313,6 +340,33 @@ class OverviewTransitionsReference(unittest.TestCase):
                 (f"{show} at 0 ms: preview 11: missing rect",
                  lambda d: d[6]["samples"][0]["previews"][0].update(visible=False, rect=[None] * 4)),
                 (f"{show}: preview 12 never moves", still)):
+            with self.subTest(message=message):
+                capture = synthetic_capture()
+                change(capture["directions"])
+                self.assert_rejected(capture, message)
+
+    def test_a_missing_neighbour_card_or_preview_is_rejected(self):
+        show, hide = "app-grid-show-neighbour", "app-grid-hide-neighbour"
+
+        def sample(d, i=0):
+            return d[8]["samples"][i]["neighbour"]
+
+        for message, change in (
+                (f"{show}: missing neighbour_window", lambda d: d[8].pop("neighbour_window")),
+                (f"{show}: neighbour: window 13: missing frame", lambda d: d[8]["neighbour_window"].pop("frame")),
+                (f"{show}: neighbour: window 13: on workspace 0, not 1",
+                 lambda d: d[8]["neighbour_window"].update(workspace=0)),
+                (f"{show}: neighbour: window 11: also on the active workspace",
+                 lambda d: d[8]["neighbour_window"].update(id=11)),
+                (f"{show} at 0 ms: missing neighbour", lambda d: d[8]["samples"][0].pop("neighbour")),
+                (f"{show} at 50 ms: neighbour: missing card", lambda d: sample(d, 1).update(card=None)),
+                (f"{show} at 0 ms: neighbour: card: missing rect",
+                 lambda d: sample(d)["card"].update(visible=False, rect=[None] * 4)),
+                (f"{show} at 0 ms: neighbour: previews of [], expected [13]",
+                 lambda d: sample(d)["previews"].clear()),
+                (f"{show} at 0 ms: neighbour: preview 13: missing rect",
+                 lambda d: sample(d)["previews"][0].update(visible=False, rect=[None] * 4)),
+                (f"{hide} settled: missing neighbour", lambda d: d[9]["settled"].pop("neighbour"))):
             with self.subTest(message=message):
                 capture = synthetic_capture()
                 change(capture["directions"])

@@ -455,7 +455,8 @@ Needs a new GNOME 51 capture:
 - a thumbnail change together with an arrival, with a switch of the active workspace, or adding and removing at once;
 - the other interruptions held by unit tests only, among them a drag back to a dash slot whose room is closing;
 - the dash's 300 ms hover timeout and the preview overlay's 750 ms idle timeout;
-- the icon of a dragged preview.
+- the icon of a dragged preview;
+- the picker/app-grid morph of a neighbouring card's windows: the capture mode `overview-transitions` now samples it (`app-grid-show-neighbour`, `app-grid-hide-neighbour`), but it has not been run or compared.
 
 Recorded deviations (described above):
 

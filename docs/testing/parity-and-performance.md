@@ -215,6 +215,10 @@ The grid is then shown and hidden again with a landscape and a portrait window
 open (`app-grid-show-windows`, `app-grid-hide-windows`), which also record each
 window's frame and, at each sample, its preview's window rectangle and opacity.
 These two directions have not been captured yet.
+A third window on the second workspace is then added and the grid shown and hidden
+once more (`app-grid-show-neighbour`, `app-grid-hide-neighbour`), which also
+record that window and, at each sample, the second workspace's card and its
+preview. These have not been captured either.
 It also holds a three-finger touchpad swipe from the window picker towards the app
 grid (`app_grid_swipe`, `app-grid-swipe-return`), which `swipe-motion.js` does not.
 The input is synthetic, as there: events handed to the overview's own swipe tracker
