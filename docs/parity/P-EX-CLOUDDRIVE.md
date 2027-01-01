@@ -19,6 +19,14 @@
 - cargo:a_held_file_in_a_pinned_folder_is_left_alone
 - cargo:a_folder_pin_goes_once_the_folder_is_neither_on_the_server_nor_on_disk
 - cargo:a_store_without_folder_pins_loads_and_is_not_set_aside
+- cargo:free_of_a_folder_refuses_a_local_file_that_became_web_only
+- cargo:a_folder_pin_goes_when_a_server_file_takes_its_place
+- cargo:a_folder_pin_goes_when_a_local_file_takes_its_place
+- cargo:a_closed_drive_stops_keeping_a_folder
+- cargo:a_closed_drive_frees_nothing_of_a_folder
+- cargo:a_drive_closed_while_freeing_a_folder_keeps_the_rest
+- cargo:a_web_only_item_skipped_by_a_folder_pin_is_kept_once_it_has_bytes
+- cargo:a_freed_file_stays_freed_after_it_is_opened
 - proof:G-CLOUDDRIVE-CONFLICT
 - proof:G-CLOUDDRIVE-RESTART
 - proof:G-CLOUDDRIVE-NEWFILE

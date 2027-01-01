@@ -627,8 +627,9 @@ impl Service {
     }
 
     /// Stops serving a folder: it is not listed any more, and no signal about
-    /// its files follows. A sync that is running ends after its current file.
-    /// Leaves everything on disk. Blocks, so not for a D-Bus thread.
+    /// its files follows. A sync, and keeping or freeing a folder, end after
+    /// their current file. Leaves everything on disk. Blocks, so not for a
+    /// D-Bus thread.
     pub(crate) fn remove(&self, served: &Arc<Served>) {
         {
             let mut state = lock(&self.shared.state);
@@ -642,6 +643,7 @@ impl Service {
             // No longer in the list, so the end of a pause cannot undo it.
             served.folder.drive.set_paused(true);
         }
+        served.folder.drive.close();
         served.closed.set();
         // The drive is closed: its mount goes with it.
         drop(lock(&served.folder.mounted).take());

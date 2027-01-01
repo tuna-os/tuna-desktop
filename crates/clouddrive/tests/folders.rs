@@ -227,6 +227,13 @@ fn a_held_file_in_a_pinned_folder_is_left_alone() {
     assert_eq!(remote.read("d/only.txt"), None);
     assert_eq!(drive.pinned(), ["d", "d/e/b.txt"]);
     assert_eq!(fs::read_dir(root.join("d")).unwrap().count(), 3);
+    // A later listing does not pin a held file either.
+    drive.refresh(&|_| {}).unwrap();
+    assert_eq!(drive.pinned(), ["d", "d/e/b.txt"]);
+    // Once the hold is lifted, the file is kept like the others.
+    drive.accept_local_files().unwrap();
+    assert!(drive.sync(&|_| {}).unwrap().failed.is_empty());
+    assert!(drive.pinned().contains(&"d/a.txt".to_owned()));
 }
 
 #[test]
@@ -238,6 +245,107 @@ fn a_web_only_item_in_a_pinned_folder_is_skipped() {
     assert_eq!(f.remote.read("d/a.txt").unwrap(), "one");
     f.free("d").unwrap();
     assert!(f.pinned().is_empty());
+}
+
+#[test]
+fn free_of_a_folder_refuses_a_local_file_that_became_web_only() {
+    let f = Fixture::new(FILES);
+    f.pin("d").unwrap();
+    f.remote.set_web_only("d/a.txt");
+    assert!(matches!(f.free("d"), Err(DriveError::WebOnly)));
+    assert_eq!(f.read("d/a.txt"), "one");
+    assert!(!f.local("d/e/b.txt").exists());
+}
+
+#[test]
+fn a_folder_pin_goes_when_a_server_file_takes_its_place() {
+    let f = Fixture::new(FILES);
+    f.pin("d").unwrap();
+    f.remote.remove("d/a.txt");
+    f.remote.remove("d/e/b.txt");
+    f.remote.write("d", "file");
+    // The empty local folder is in the file's way.
+    let _ = f.drive().sync(&|_| {}).unwrap();
+    assert!(f.local("d").is_dir());
+    f.free("d").unwrap();
+    assert!(f.pinned().is_empty(), "{:?}", f.pinned());
+}
+
+#[test]
+fn a_folder_pin_goes_when_a_local_file_takes_its_place() {
+    let f = Fixture::new(FILES);
+    f.pin("d").unwrap();
+    fs::remove_dir_all(f.local("d")).unwrap();
+    f.write("d", "mine");
+    assert!(matches!(f.free("d"), Err(DriveError::Unsynced)));
+    assert_eq!(f.read("d"), "mine");
+    assert!(f.pinned().is_empty(), "{:?}", f.pinned());
+    fs::remove_file(f.local("d")).unwrap();
+    f.sync();
+    assert!(!f.local("d/a.txt").exists());
+}
+
+#[test]
+fn a_closed_drive_stops_keeping_a_folder() {
+    let f = Arc::new(Fixture::new(FILES));
+    let closer = Arc::downgrade(&f);
+    f.remote
+        .during_next_fetch(move || closer.upgrade().unwrap().drive().close());
+    assert!(f.pin("d").is_err());
+    assert_eq!(f.remote.fetches(), 1);
+    assert!(!f.local("d/e/b.txt").exists());
+    // Nor does a call that waited for the drive change anything.
+    let stored = f.stored();
+    assert!(f.pin("d/e").is_err());
+    assert_eq!(f.stored(), stored);
+}
+
+#[test]
+fn a_closed_drive_frees_nothing_of_a_folder() {
+    let f = Fixture::new(FILES);
+    f.pin("d").unwrap();
+    f.drive().close();
+    assert!(f.free("d").is_err());
+    assert_eq!(f.read("d/a.txt"), "one");
+    assert_eq!(f.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
+}
+
+#[test]
+fn a_drive_closed_while_freeing_a_folder_keeps_the_rest() {
+    let f = Arc::new(Fixture::new(FILES));
+    f.pin("d").unwrap();
+    let closer = Arc::downgrade(&f);
+    f.remote
+        .during_next_revision(move || closer.upgrade().unwrap().drive().close());
+    assert!(f.free("d").is_err());
+    assert!(!f.local("d/a.txt").exists());
+    assert_eq!(f.read("d/e/b.txt"), "two");
+}
+
+#[test]
+fn a_web_only_item_skipped_by_a_folder_pin_is_kept_once_it_has_bytes() {
+    let mut f = Fixture::new(FILES);
+    f.remote.set_web_only("d/a.txt");
+    f.pin("d").unwrap();
+    f.restart();
+    f.remote.write("d/a.txt", "real");
+    f.sync();
+    assert_eq!(f.read("d/a.txt"), "real");
+    assert_eq!(f.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
+}
+
+#[test]
+fn a_freed_file_stays_freed_after_it_is_opened() {
+    let mut f = Fixture::new(FILES);
+    f.pin("d").unwrap();
+    f.free("d/a.txt").unwrap();
+    f.drive().open("d/a.txt", &|_| {}).unwrap();
+    f.restart();
+    f.sync();
+    assert_eq!(f.pinned(), ["d", "d/e/b.txt"]);
+    // Pinning the folder again keeps it.
+    f.pin("d").unwrap();
+    assert_eq!(f.pinned(), ["d", "d/a.txt", "d/e/b.txt"]);
 }
 
 #[test]

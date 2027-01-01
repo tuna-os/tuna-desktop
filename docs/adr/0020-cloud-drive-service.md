@@ -111,13 +111,21 @@ is `syncing`.
   the first error. If none failed but a held file was left out, it returns the
   error that `Pin` of a held file gives.
 - A file that first gets a record below a pinned folder, new on the server or
-  a new local file that is not held, is pinned. A record's own flag decides
-  after that, so a file freed on its own stays freed.
+  a new local file that is not held, is pinned. A file freed on its own stays
+  freed, also when it is opened later, until it or its folder is pinned again.
+  One that was left out as web-only or held is pinned once it is a normal file
+  that is not held.
 - `FreeUpSpace` of a folder removes the folder pins on it, below it and above
   it, so that nothing is downloaded again unasked. It then frees each file
   below with the checks of a single file. Unsynced, changed and open files are
-  kept, the rest are still freed, and the call returns the first refusal.
-  Files elsewhere below a former parent pin keep their own flags.
+  kept, the rest are still freed, and the call returns the first refusal,
+  also that of a local file that became web-only on the server. Files
+  elsewhere below a former parent pin keep their own flags. A path with a
+  folder pin on or below it is freed as a folder whatever is there now, so the
+  pin also goes if a file took the folder's place.
+- A drive that closes, because its account was removed or has Files switched
+  off, ends a running `Pin` or `FreeUpSpace` of a folder after its current
+  file. It fails, as does one that starts later. What was pinned stays so.
 - A folder pin is dropped only after a sync that completed, was not paused and
   had a whole listing found the folder neither on the server nor on disk. So a
   renamed folder loses its pin. Files removed on the server leave their local
