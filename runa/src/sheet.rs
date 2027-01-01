@@ -460,14 +460,18 @@ fn menu_height(rows: &[Row]) -> f32 {
     rows.iter().map(height).sum::<f32>() + 2.0 * MENU_AROUND
 }
 
-/// About as wide as its longest row.
+/// About as wide as its longest row, and wider as the text grows.
 fn menu_width(rows: &[Row]) -> f32 {
     let letters = rows.iter().map(|row| match row {
         Row::Item(label, _) => label.chars().count(),
         _ => 0,
     });
     let longest = letters.max().unwrap_or(0) as f32;
-    (longest * 8.0 + 2.0 * (MENU_AROUND + 12.0)).clamp(MENU_WIDTH, MENU_MAX)
+    let scale = shell::look().text_scale.max(1.0);
+    let text = |wide: f32| (wide * scale).round();
+    let wide = longest * 8.0;
+    let around = 2.0 * (MENU_AROUND + 12.0);
+    (text(wide) + around).clamp(text(MENU_WIDTH), text(MENU_MAX))
 }
 
 /// Where the menu goes: over the icon or after it, or before it when there is no room.
