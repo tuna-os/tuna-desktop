@@ -632,6 +632,17 @@ fn what_programs_find_comes_after_the_apps() {
 }
 
 #[test]
+fn long_results_end_above_the_dash() {
+    let mut s = found();
+    s.screen = (1366.0, 768.0);
+    let section = s.launcher.results[0].clone();
+    s.launcher.results = Same::new(vec![section; 12]);
+    let top = crate::dash::layout(&s, false).at[1];
+    let bottom = crate::panel::panel_height() + overview::search_size(&s).1;
+    assert!(bottom <= top, "{bottom} is past {top}");
+}
+
+#[test]
 fn the_dash_is_put_in_another_order() {
     let mut s = session();
     s.favorites = vec!["calc".into(), "editor".into()];

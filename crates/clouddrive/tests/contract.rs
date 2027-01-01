@@ -304,6 +304,33 @@ fn pin_keeps_content_offline_and_free_up_space_drops_it_over_the_bus() {
     assert_eq!(pinned(&session), std::slice::from_ref(&file));
     assert_eq!(pinned_signals(&mut changed), []);
 
+    // A whole folder is kept and freed, and listed and signalled itself.
+    session.call::<_, ()>("FreeUpSpace", &(&file,)).unwrap();
+    pinned_signals(&mut changed);
+    let folder = session.path("docs");
+    session.call::<_, ()>("Pin", &(&folder,)).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    assert_eq!(pinned(&session), [folder.clone(), file.clone()]);
+    assert_eq!(
+        pinned_signals(&mut changed),
+        [(folder.clone(), true), (file.clone(), true)]
+    );
+    session.call::<_, ()>("FreeUpSpace", &(&folder,)).unwrap();
+    assert!(pinned(&session).is_empty());
+    assert!(!std::path::Path::new(&file).exists());
+    assert_eq!(
+        pinned_signals(&mut changed),
+        [(folder.clone(), false), (file.clone(), false)]
+    );
+    let root = session.root.clone();
+    let refused = session.call::<_, ()>("Pin", &(&root,)).unwrap_err();
+    assert!(
+        refused.starts_with("org.tuna.CloudDrive.Error.InvalidPath"),
+        "{refused}"
+    );
+    session.pin("docs/a.txt").unwrap();
+    pinned_signals(&mut changed);
+
     // The sync that finds it deleted on the server drops the pin.
     session.remote.remove("docs/a.txt");
     let _syncing = session.start_syncing(ONCE);

@@ -54,9 +54,9 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListLocations` | `() → as` | The GVfs URI of each drive's account, ending in `/` (GVFS locations, below) |
 | `GetLocationWebUrl` | `s → s` | `GetWebUrl` of the file at a GVfs URI below one of them |
 | `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
-| `Pin` | `s → ()` | Sync the file now and keep it on this device |
-| `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
-| `ListPinned` | `() → as` | The pinned files of the open drives, sorted. Reads only the records, so it answers during a transfer |
+| `Pin` | `s → ()` | Sync the file or folder now and keep it on this device (Pinned folders, below) |
+| `FreeUpSpace` | `s → ()` | Drop the pin and the local content, of a file or of each file below a folder |
+| `ListPinned` | `() → as` | The pinned files and folders of the open drives, sorted. Reads only the records, so it answers during a transfer |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
@@ -77,7 +77,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
-| `PinnedChanged` (signal) | `sb` | A file was pinned or unpinned: path, whether it is pinned now. Sent when the operation that changed it ends, or the next call on the drive if the mount did; `false` for the pinned files of a folder that closes |
+| `PinnedChanged` (signal) | `sb` | A file or folder was pinned or unpinned: path, whether it is pinned now. Sent when the operation that changed it ends, or the next call on the drive if the mount did; `false` for the pinned files and folders of a drive that closes |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 | `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
@@ -92,11 +92,36 @@ returns; any other, such as that of a closed drive, is `InvalidPath`.
 paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
 root of a folder that can be removed; any other is `InvalidPath`.
 `UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
-files, and nothing was moved. `Pin`,
-`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds`,
+files, and nothing was moved. `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds`,
 `FindRecipients`, the three `Request…` members and `ListShares`
-take files, not folders (`ListShares` has one exception, under Share). A file
-changed on one side and waiting for a sync is `syncing`.
+take files, not folders (`ListShares` has one exception, under Share). `Pin`
+and `FreeUpSpace` take both. A file changed on one side and waiting for a sync
+is `syncing`.
+
+**Pinned folders.**
+
+- `Pin` takes a folder strictly below a drive's root that is on disk or in the
+  last listing; the root is `InvalidPath`. It lists the remote first. If that
+  fails, or the folder is then neither on the server nor on disk, nothing
+  changes.
+- It saves a folder pin, then pins and downloads every file below, also those
+  with a record that is not pinned. Held and web-only files are left out, and
+  nothing of theirs is uploaded or replaced. If a download fails, the folder
+  pin and the files' flags stay, so a later sync retries, and the call returns
+  the first error. If none failed but a held file was left out, it returns the
+  error that `Pin` of a held file gives.
+- A file that first gets a record below a pinned folder, new on the server or
+  a new local file that is not held, is pinned. A record's own flag decides
+  after that, so a file freed on its own stays freed.
+- `FreeUpSpace` of a folder removes the folder pins on it, below it and above
+  it, so that nothing is downloaded again unasked. It then frees each file
+  below with the checks of a single file. Unsynced, changed and open files are
+  kept, the rest are still freed, and the call returns the first refusal.
+  Files elsewhere below a former parent pin keep their own flags.
+- A folder pin is dropped only after a sync that completed, was not paused and
+  had a whole listing found the folder neither on the server nor on disk. So a
+  renamed folder loses its pin. Files removed on the server leave their local
+  folders behind, and the pin stays as long as those do.
 
 **Data safety in the sync core.**
 
@@ -211,6 +236,12 @@ and remote that is not a secret.
   whether local files are held and, for each path, the pin and the base: the
   revision and SHA-256 digest both sides last agreed on. A conflict copy not uploaded
   yet is listed without a base. Credentials and error texts are never stored.
+- Folder pins are in the optional field `folder_pins`, left out when empty, so
+  the format version stays 2 and older stores load unchanged. It also lists
+  the files below a pinned folder that were freed, which would otherwise be
+  pinned again after a restart, and the pinned conflict copies not uploaded
+  yet. Its paths are checked like those of the items. An older build does not
+  know the field: it sets such a store aside, and so holds local files.
 - The file must be outside the drive, with symlinks in its folder resolved.
   It has mode 0600 and is replaced in one rename, with the file and its folder
   synced to disk.
@@ -627,7 +658,8 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 
 **Keep offline and free up space in Files.** The same menu has Always Keep on
 This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
-`FreeUpSpace`.
+`FreeUpSpace`. The menu offers them for files only, although the service also
+takes folders.
 
 - They show only if every selected item is a local regular file strictly below
   a root that the plugin finds in `/proc/self/mountinfo` with a
@@ -1655,8 +1687,9 @@ open call, not a file on disk.
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
    the shell's notifications of conflicts. Always Keep on This Device and Free
    Up Space are in the Files menu of mounted drives only, untested in a running
-   Nautilus (above), also for several files, without Keep for pinned ones;
-   folders remain.
+   Nautilus (above), also for several files, without Keep for pinned ones.
+   The service keeps and frees whole folders (Pinned folders, above); the
+   folder menu in Files remains.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
@@ -2464,6 +2497,7 @@ For the service itself:
   earlier versions and restoring them, shares, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
+- `crates/clouddrive/tests/folders.rs`: keeping and freeing whole folders.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
   stores, held local files and when they are downloaded, and failed saves.
 - `crates/clouddrive/src/schedule.rs`: the delays and their limits.

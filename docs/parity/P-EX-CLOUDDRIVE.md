@@ -10,6 +10,15 @@
 
 - proof:G-CLOUDDRIVE-PLACEHOLDER
 - proof:G-CLOUDDRIVE-PIN
+- cargo:pin_of_a_folder_downloads_every_file_below_it
+- cargo:a_file_added_later_under_a_pinned_folder_is_kept
+- cargo:a_single_file_freed_under_a_pinned_folder_stays_freed
+- cargo:free_of_a_folder_keeps_an_unsynced_file_and_frees_the_rest
+- cargo:a_folder_pin_survives_a_restart_and_works_offline
+- cargo:a_failed_download_keeps_the_pins_for_a_later_sync
+- cargo:a_held_file_in_a_pinned_folder_is_left_alone
+- cargo:a_folder_pin_goes_once_the_folder_is_neither_on_the_server_nor_on_disk
+- cargo:a_store_without_folder_pins_loads_and_is_not_set_aside
 - proof:G-CLOUDDRIVE-CONFLICT
 - proof:G-CLOUDDRIVE-RESTART
 - proof:G-CLOUDDRIVE-NEWFILE
