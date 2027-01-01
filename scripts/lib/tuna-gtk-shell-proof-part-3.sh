@@ -2275,6 +2275,13 @@ EOF
         fail G-INPUT-SOURCE-IBUS-PASSWORD "the source list did not become one"
     tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('ibus', 'tuna-test')]"
     ibus_source_wait xkb:us::eng "$ibus_mru_before" "with English (US) current"
+    # Nothing above changes when the second source is added: the keymap and
+    # the engine stay as they are. The shell lists the source only once IBus
+    # has described its engine, and ignores Super+Space until it has two
+    # (run 53090666986 tapped 0.5 s after the setting and nothing switched).
+    # The panel's keyboard button shows exactly while there are two.
+    a11y_until "$ARTIFACTS/a11y-ibus-password-sources.json" 'any(.[]; .name == "Keyboard" and .showing)' ||
+        fail G-INPUT-SOURCE-IBUS-PASSWORD "the shell did not list the IBus source"
     ibus_password_click "IME Field"
     ibus_source_field "clicking the field"
     xdotool key super+space
