@@ -1293,7 +1293,8 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
 }
 
 /// [`blend`] with the thumbnails and their miniatures left out, for
-/// [`draw_strip`] to add.
+/// [`draw_strip`] or [`blend_strip_shown`] to add. A miniature is known
+/// by its clip: an off-edge window's centre lies outside its thumbnail.
 fn blend_beside_strip(
     from: &OverviewLayout,
     to: &OverviewLayout,
@@ -1347,7 +1348,7 @@ fn blend_strip_shown(from: &OverviewLayout, to: &OverviewLayout, ms: f64) -> Ove
         let stays = |t: &Preview| t.id == p.id && (t.active || t.clip.is_none());
         !p.active || to.previews.iter().any(stays)
     });
-    let mut out = blend_arriving(&kept, to, c, c);
+    let mut out = blend_beside_strip(&kept, to, c, c);
 
     // The previews.
     let active = |l: &OverviewLayout| l.cards.iter().find(|c| c.active).map(|c| c.rect);
@@ -1420,8 +1421,6 @@ fn blend_strip_shown(from: &OverviewLayout, to: &OverviewLayout, ms: f64) -> Ove
     } else {
         start + (1.0 - start) * eased
     };
-    out.thumbnails.clear();
-    out.previews.retain(|p| !in_thumbnail(strip, p));
     let mut miniatures = Vec::new();
     for card in &strip.thumbnails {
         let mut rect = card.rect;
@@ -8427,6 +8426,57 @@ mod tests {
                 }
             }
             assert_eq!(drawn(&motion, to), *to, "{name} settled");
+        }
+    }
+
+    /// A window more than half off its workspace has its miniature's
+    /// centre outside the thumbnail: it is still the strip's.
+    #[test]
+    fn an_off_edge_window_keeps_one_preview_as_the_strip_comes_and_goes() {
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        let windows = [
+            win(1, 0, 320, 182, 640, 420),
+            win(2, 0, 1200, 182, 400, 420),
+            win(3, 1, 320, 182, 640, 420),
+        ];
+        for arrangement in [Arrangement::default(), column] {
+            let scene = |n| {
+                let shown = &windows[..n];
+                layout_directed(output(), 32, &[0, 1], 0, shown, true, arrangement)
+            };
+            let (bare, full) = (scene(2), scene(3));
+            assert!(bare.thumbnails.is_empty() && full.thumbnails.len() == 3);
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &bare, cues(false, false), None, AWAY);
+            // Both ways, then turned back part way.
+            for (to, frames) in [(&full, 30), (&bare, 30), (&full, 5), (&bare, 30)] {
+                motion.step_scene(0.0, to, cues(false, false), None, AWAY);
+                for frame in 0..frames {
+                    if frame > 0 {
+                        motion.step_scene(10.0, to, cues(false, false), None, AWAY);
+                    }
+                    let scene = drawn(&motion, to);
+                    let at = format!(
+                        "{:?}, {} thumbnails, frame {frame}",
+                        arrangement.axis,
+                        to.thumbnails.len()
+                    );
+                    let of_two = || scene.previews.iter().filter(|p| p.id == 2);
+                    let active: Vec<_> = of_two().filter(|p| p.active).collect();
+                    assert_eq!(active.len(), 1, "{at}: {active:?}");
+                    assert_eq!(active[0].clip, None, "{at}");
+                    // Its only other copy is on the first thumbnail.
+                    let small: Vec<_> = of_two().filter(|p| !p.active).collect();
+                    assert!(small.len() <= 1, "{at}: {small:?}");
+                    for p in small {
+                        assert_eq!(p.clip, Some(scene.thumbnails[0].rect), "{at}");
+                    }
+                }
+            }
         }
     }
 
