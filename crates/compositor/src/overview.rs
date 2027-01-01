@@ -362,28 +362,40 @@ impl OverviewLayout {
             .map(|(_, work_area)| work_area.loc.y)
     }
 
+    /// Whether `clip` is a neighbouring card.
+    fn is_neighbor_card(&self, clip: Rectangle<i32, Logical>) -> bool {
+        self.cards.iter().any(|c| !c.active && c.rect == clip)
+    }
+
+    /// `clip` as drawn: a picker slot may reach into the margin round a
+    /// neighbouring card, which GNOME does not clip. The margin shrinks
+    /// away on the way to the app grid, as the slots close in on their
+    /// places. Any other clip is as it is.
+    fn margined(&self, clip: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        if self.axis != WorkspaceAxis::Row || !self.is_neighbor_card(clip) {
+            return clip;
+        }
+        let picker = (1.0 - self.look.grid).clamp(0.0, 1.0);
+        let pad = |full: i32| (f64::from(full) * picker).ceil() as i32;
+        let margin = Point::from((pad(PICKER_PAD_X), pad(PICKER_PAD_Y)));
+        Rectangle::new(clip.loc - margin, clip.size + (margin + margin).to_size())
+    }
+
     /// The previews as drawn: miniatures are cut at the [`Self::ceiling`],
     /// and those wholly above it left out.
     pub fn drawn_previews(&self) -> Vec<Preview> {
         let ceiling = self.ceiling();
-        // A picker slot may reach into the margin round a neighbouring
-        // card, which GNOME does not clip.
-        let picker = self.axis == WorkspaceAxis::Row && self.look.grid <= 0.0;
-        let margin = Point::from((PICKER_PAD_X, PICKER_PAD_Y));
         self.previews
             .iter()
-            .map(|preview| {
-                let beside = |clip| self.cards.iter().any(|c| !c.active && c.rect == clip);
-                match preview.clip {
-                    Some(clip) if picker && !preview.active && beside(clip) => Preview {
-                        clip: Some(Rectangle::new(
-                            clip.loc - margin,
-                            clip.size + (margin + margin).to_size(),
-                        )),
-                        ..*preview
-                    },
-                    _ => *preview,
-                }
+            .map(|preview| Preview {
+                clip: preview.clip.map(|clip| {
+                    if preview.active {
+                        clip
+                    } else {
+                        self.margined(clip)
+                    }
+                }),
+                ..*preview
             })
             .filter_map(|preview| {
                 let (Some(top), Some(mut clip)) = (ceiling, preview.clip) else {
@@ -1360,6 +1372,10 @@ fn beside_slots(
     let side =
         f64::from((2 * card.loc.x + card.size.w - 2 * active.loc.x - active.size.w).signum());
     let pitch = row_pitch(active.size.h, output.size.w, work_area.size.h);
+    // GNOME's stable sequence, as on the active card: it breaks the ties
+    // between windows with one centre, whatever their stacking.
+    let mut windows = windows.to_vec();
+    windows.sort_by_key(|w| w.0);
     let full = active.size.to_f64();
     let active = active.to_f64();
     let centre =
@@ -1371,7 +1387,7 @@ fn beside_slots(
         work_area,
         output.size.h,
         picker,
-        windows,
+        &windows,
         PREVIEW_SPACING,
         WorkspaceAxis::Row,
     )
@@ -1913,16 +1929,31 @@ fn blend_arriving(
                     *t = arriving(t);
                 }
             }
+            for t in out.previews.iter_mut().filter(|t| !t.active) {
+                if joins_beside(from, to, t) && !from.previews.iter().any(|o| o.id == t.id) {
+                    *t = arriving(t);
+                }
+            }
         }
         return out;
     }
     let p = p.max(0.0);
     let a = p as f32;
+    // A clip running from a neighbouring card to another shape takes that
+    // card's margin with it; between two such cards it stays on the card.
+    let run = |a, b| {
+        if from.is_neighbor_card(a) && to.is_neighbor_card(b) {
+            lerp_rect(a, b, p)
+        } else {
+            lerp_rect(from.margined(a), to.margined(b), p)
+        }
+    };
     let mix = |x: f32, y: f32| x + (y - x) * a;
     let mut out = OverviewLayout {
         output_width: to.output_width,
         area: to.area,
         windows: to.windows.clone(),
+        beside: to.beside.clone(),
         hovered: to.hovered,
         placeholder: to.placeholder,
         allow_workspace_insertion: to.allow_workspace_insertion,
@@ -2012,22 +2043,22 @@ fn blend_arriving(
                 scale: o.scale + (t.scale - o.scale) * p,
                 alpha: mix(o.alpha, t.alpha),
                 clip: match (o.clip, t.clip) {
-                    (Some(a), Some(b)) => Some(lerp_rect(a, b, p)),
+                    (Some(a), Some(b)) => Some(run(a, b)),
                     // A swap turned back or replaced part way, on to the
                     // picker: what was cut comes into view, not at once.
-                    (Some(a), None) if t.active => {
-                        to.area.map(|(output, _)| lerp_rect(a, output, p))
-                    }
+                    (Some(a), None) if t.active => to
+                        .area
+                        .map(|(output, _)| lerp_rect(from.margined(a), output, p)),
                     // A workspace swipe taking the active card away:
                     // its card closes in on the window as it goes.
-                    (None, Some(b)) if o.active && !strip => {
-                        to.area.map(|(output, _)| lerp_rect(output, b, p))
-                    }
+                    (None, Some(b)) if o.active && !strip => to
+                        .area
+                        .map(|(output, _)| lerp_rect(output, to.margined(b), p)),
                     _ => t.clip,
                 },
                 ..*t
             },
-            None if t.active => arriving(t),
+            None if t.active || joins_beside(from, to, t) => arriving(t),
             None => Preview {
                 alpha: t.alpha * a,
                 ..*t
@@ -2035,6 +2066,22 @@ fn blend_arriving(
         });
     }
     out
+}
+
+/// Whether `to`'s preview `t` is on a window picker card that is a
+/// neighbour in both scenes: one new there is a new window, which scales
+/// in as on the active card. A card a workspace switch brings in is not.
+fn joins_beside(from: &OverviewLayout, to: &OverviewLayout, t: &Preview) -> bool {
+    to.axis == WorkspaceAxis::Row
+        && to.look.grid <= 0.0
+        && to.cards.iter().any(|c| {
+            !c.active
+                && t.clip == Some(c.rect)
+                && from
+                    .cards
+                    .iter()
+                    .any(|o| !o.active && o.workspace == c.workspace)
+        })
 }
 
 /// Why the settled overview scene changed shape, which decides how
@@ -2118,6 +2165,9 @@ struct SceneShape {
     active: Option<u32>,
     thumbnails: Vec<u32>,
     previews: Vec<u64>,
+    /// The neighbouring cards' windows, which are spread too: in a window
+    /// picker row only, so a change of layout is not one of windows.
+    beside: Option<Vec<(u32, u64)>>,
 }
 
 impl SceneShape {
@@ -2129,11 +2179,15 @@ impl SceneShape {
             .map(|p| p.id)
             .collect();
         previews.sort_unstable();
+        let mut beside: Vec<_> = layout.beside.iter().map(|(ws, w)| (*ws, w.id)).collect();
+        beside.sort_unstable();
+        let spread = layout.axis == WorkspaceAxis::Row && layout.look.grid <= 0.0;
         Self {
             app_grid,
             active: layout.cards.iter().find(|c| c.active).map(|c| c.workspace),
             thumbnails: layout.thumbnails.iter().map(|t| t.workspace).collect(),
             previews,
+            beside: spread.then_some(beside),
         }
     }
 
@@ -2150,7 +2204,9 @@ impl SceneShape {
                     MorphCause::ThumbnailChange
                 },
             )
-        } else if self.previews != next.previews {
+        } else if self.previews != next.previews
+            || matches!((&self.beside, &next.beside), (Some(a), Some(b)) if a != b)
+        {
             Some(MorphCause::Windows)
         } else {
             None
@@ -3494,6 +3550,7 @@ pub fn transition(
         output_width: layout.output_width,
         area: layout.area,
         windows: layout.windows.clone(),
+        beside: layout.beside.clone(),
         allow_workspace_insertion: layout.allow_workspace_insertion,
         axis: layout.axis,
         look: CardLook {
@@ -6699,6 +6756,132 @@ mod tests {
                         p.exact
                     );
                 }
+            }
+        }
+    }
+
+    /// The preview of `id` and the clip it is drawn with.
+    fn drawn_cut(scene: &OverviewLayout, id: u64) -> [f64; 4] {
+        let drawn = scene.drawn_previews();
+        let p = drawn.iter().rfind(|p| p.id == id).unwrap();
+        let Some(clip) = p.clip.map(|c| c.to_f64()) else {
+            return [0.0; 4];
+        };
+        let (a, b) = (p.exact.loc, p.exact.loc + p.exact.size.to_point());
+        let end = clip.loc + clip.size.to_point();
+        [clip.loc.x - a.x, clip.loc.y - a.y, b.x - end.x, b.y - end.y].map(|d| d.max(0.0))
+    }
+
+    /// Windows whose slots reach into the margin round a neighbouring
+    /// card: one maximized, and a tiled pair.
+    fn margin_windows(workspace: u32, first: u64) -> [Vec<OverviewWindow>; 2] {
+        [
+            vec![win(first, workspace, 0, 32, 1280, 768)],
+            vec![
+                win(first, workspace, 0, 32, 640, 768),
+                win(first + 1, workspace, 640, 32, 640, 768),
+            ],
+        ]
+    }
+
+    #[test]
+    fn a_swipe_does_not_cut_a_slot_reaching_into_the_margin() {
+        for (zero, one) in margin_windows(0, 1).into_iter().zip(margin_windows(1, 11)) {
+            let windows = [zero, one].concat();
+            let at = |active| layout(output(), 32, &[0, 1], active, &windows);
+            let (a, b) = (at(0), at(1));
+            for (from, to) in [(&a, &b), (&b, &a)] {
+                // Held, and turned back part way.
+                let turned = blend(from, to, 0.6);
+                for t in [0.001, 0.05, 0.5, 0.95, 0.999] {
+                    for (scene, what) in [
+                        (blend(from, to, t), "held"),
+                        (blend(&turned, from, t), "back"),
+                    ] {
+                        for w in &windows {
+                            let cut = drawn_cut(&scene, w.id);
+                            assert!(
+                                cut.iter().all(|c| *c <= 1.0),
+                                "{what} {t} {}: {cut:?}",
+                                w.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_app_grid_morph_does_not_cut_a_slot_reaching_into_the_margin() {
+        for windows in margin_windows(1, 1) {
+            for rtl in [false, true] {
+                let arrangement = Arrangement {
+                    rtl,
+                    ..Default::default()
+                };
+                let picker = layout_directed(output(), 32, &[0, 1], 0, &windows, true, arrangement);
+                let grid = app_grid_layout_directed(output(), 32, &[0, 1], 0, &windows, true, rtl);
+                for (from, to) in [(&picker, &grid), (&grid, &picker)] {
+                    for p in [0.001, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999] {
+                        let mut scene = blend(from, to, p);
+                        shape_app_grid(&mut scene, from, to, p);
+                        for w in &windows {
+                            let cut = drawn_cut(&scene, w.id);
+                            assert!(
+                                cut.iter().all(|c| *c <= 1.0),
+                                "rtl {rtl} {p} {}: {cut:?}",
+                                w.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_centred_windows_keep_their_order_when_their_workspace_becomes_active() {
+        // Stacked 3 under 2: not their id order.
+        let windows = [win(3, 1, 0, 32, 1280, 768), win(2, 1, 0, 32, 1280, 768)];
+        let left = |active| {
+            let l = layout(output(), 32, &[0, 1], active, &windows);
+            let x = |id| l.previews.iter().rfind(|p| p.id == id).unwrap().exact.loc.x;
+            x(2) < x(3)
+        };
+        assert_eq!(left(0), left(1));
+    }
+
+    #[test]
+    fn a_neighbouring_cards_previews_move_when_a_window_there_comes_or_goes() {
+        let both = [win(1, 1, 0, 32, 640, 768), win(2, 1, 640, 32, 640, 768)];
+        let at = |windows: &[OverviewWindow]| layout(output(), 32, &[0, 1], 0, windows);
+        // The preview on the neighbouring card, not the one on the strip.
+        let of = |l: &OverviewLayout, id| {
+            let on_card = |p: &&Preview| p.id == id && !in_thumbnail(l, p);
+            *l.previews.iter().find(on_card).unwrap()
+        };
+        for (before, after) in [(&both[..], &both[..1]), (&both[..1], &both[..])] {
+            let (before, after) = (at(before), at(after));
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            let step = |motion: &mut OverviewMotion, ms, base: &OverviewLayout| {
+                motion.step_scene(ms, base, cues(false, false), None, AWAY);
+                motion.settled_scene(base, None, AWAY)
+            };
+            step(&mut motion, 0.0, &before);
+            let first = step(&mut motion, 0.0, &after);
+            assert_eq!(motion.diagnostics()["morph"]["cause"], "windows");
+            assert_eq!(of(&first, 1).exact, of(&before, 1).exact);
+            if after.previews.len() > before.previews.len() {
+                assert_eq!(of(&first, 2).exact.size.w, 0.0, "the new one scales in");
+            }
+            let half = step(&mut motion, NEW_PREVIEW_MS / 2.0, &after);
+            assert_ne!(of(&half, 1).exact, of(&before, 1).exact);
+            assert_ne!(of(&half, 1).exact, of(&after, 1).exact);
+            let last = step(&mut motion, NEW_PREVIEW_MS, &after);
+            for (_, w) in &after.beside {
+                assert_eq!(of(&last, w.id).exact, of(&after, w.id).exact);
             }
         }
     }

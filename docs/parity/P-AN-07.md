@@ -59,6 +59,10 @@
 - cargo:preview_chrome::tests::the_surface_drawn_at_the_drop_holds_the_whole_glide
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_neighbouring_cards_window_is_spread_in_a_picker_slot
+- cargo:same_centred_windows_keep_their_order_when_their_workspace_becomes_active
+- cargo:a_swipe_does_not_cut_a_slot_reaching_into_the_margin
+- cargo:the_app_grid_morph_does_not_cut_a_slot_reaching_into_the_margin
+- cargo:a_neighbouring_cards_previews_move_when_a_window_there_comes_or_goes
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
@@ -195,6 +199,10 @@ In the window picker's row its windows are spread into picker slots on it, as th
 each glides from its desktop place to its slot as the overview opens and closes, and gets no title, close button, hover growth or drag (a click on the card switches workspace, as before).
 A held or released workspace swipe carries it between its two slots.
 `a_neighbouring_cards_window_is_spread_in_a_picker_slot` checks the slot, the glide half way and the swipe.
+Windows with one centre take their slots in creation order, as on the active card (`same_centred_windows_keep_their_order_when_their_workspace_becomes_active`).
+A slot may reach into the card's picker margin and is not cut there, during a swipe or the morph to the app grid, where the margin shrinks away with the morph (`a_swipe_does_not_cut_a_slot_reaching_into_the_margin`, `the_app_grid_morph_does_not_cut_a_slot_reaching_into_the_margin`).
+When a window there comes or goes, the rest glide to their new slots over 250 ms and a new one scales in (`a_neighbouring_cards_previews_move_when_a_window_there_comes_or_goes`).
+These four have no GNOME capture behind them.
 The app grid and the scroll-mode column leave a neighbouring card's windows in place on it;
 the morph between the picker and the grid blends them in a straight line, not along GNOME's boxes as the active card's.
 The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): GNOME's `rounded_clip_radius` is 30 px x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2) scales with the output, never with the card.
