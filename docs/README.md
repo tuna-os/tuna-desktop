@@ -70,6 +70,8 @@ and plans under `.spektacular/` are historical records, not current state
   suspend/resume and locked-on-resume check for the daily-driver beta.
 - [dictation.md](dictation.md) — the opt-in "Dictation (Tuna)" input
   source: speech to text with the built-in recogniser or a local server.
+- [speaker-compression.md](speaker-compression.md) — louder built-in laptop
+  speakers without clipping: which speakers, what it does, how it runs.
 - [keymap.md](keymap.md) — every keyboard chord in the session.
 - [keybinding-parity.md](keybinding-parity.md) — every GNOME 51 and Dakota
   shortcut and what Tuna Desktop does with it.

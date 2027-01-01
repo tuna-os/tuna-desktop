@@ -32,6 +32,7 @@ members = [
     "crates/shell-control-schema",
     "crates/shell-host",
     "crates/shell-gtk",
+    "crates/speaker-dsp",
     "crates/wallpaper",
     "crates/magnifier",
     "crates/mcp",

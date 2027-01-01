@@ -78,7 +78,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 export TUNA_VERSION="$VERSION"
-cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app
+cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp
 # The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
 runa/setup
 cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
@@ -190,6 +190,10 @@ install -Dm0644 packaging/marlin/tuna-portals.conf \
 # trigger on /usr/share/glib-2.0/schemas compiles them.
 install -Dm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     "$STAGE/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+# The compressor for built-in speakers (docs/speaker-compression.md), a plugin
+# that Runa has PipeWire load. It needs libc only.
+install -Dm0755 target/release/libtuna_speaker_dsp.so \
+    "$STAGE/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
 # The opt-in dictation input method (#1915, docs/dictation.md): ibus-daemon
 # starts the engine only when "Dictation (Tuna)" is the input source.
 install -Dm0755 target/release/tuna-dictation-engine "$STAGE/usr/libexec/tuna-dictation-engine"

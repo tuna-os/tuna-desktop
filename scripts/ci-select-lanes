@@ -996,6 +996,8 @@ OWNED = [
     ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell",
                              "session-restore-gtk"]),
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
+    # runa/speakers plays through it in the merge queue (runa-gpu.yml), not in a lane.
+    ("crates/speaker-dsp/*", ["arch-package"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
     # G-TRANSFER-APP. Nothing packages them yet.
     # Apps' saved state: only session-restore-gtk has a GTK that saves it

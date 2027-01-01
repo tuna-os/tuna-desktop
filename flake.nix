@@ -58,7 +58,11 @@
             src = self;
             cargoRoot = "runa";
             buildAndTestSubdir = "runa";
-            cargoLock.lockFile = ./runa/Cargo.lock;
+            cargoLock = {
+              lockFile = ./runa/Cargo.lock;
+              # rune-desktop, at a full revision: no hash, as for the pins above.
+              allowBuiltinFetchGit = true;
+            };
             postPatch = ''
               patchShebangs runa/setup
               runa/setup ${fetchPin runaPins.rune} ${fetchPin runaPins.adw}
@@ -112,7 +116,7 @@
             cargoBuildFlags = [
               "-p" "tuna-compositor" "-p" "tuna-shell-host" "-p" "tuna-shell-gtk"
               "-p" "tuna-wallpaper-svg" "-p" "tuna-x11-frames" "-p" "tuna-greeter"
-              "-p" "tuna-clouddrive" "-p" "tuna-extensions-app"
+              "-p" "tuna-clouddrive" "-p" "tuna-extensions-app" "-p" "tuna-speaker-dsp"
             ];
             # The workspace suite needs a seat, GPU and session buses.
             doCheck = false;
@@ -124,6 +128,9 @@
               # Copies, not links: the compositor starts the shell beside its own
               # program, and Runa falls back to the GTK shell beside its own.
               install -Dm0755 -t $out/bin ${runa}/bin/runa-tuna ${runa}/bin/tuna-settings
+              # Where Runa looks for it, beside its own folder. A library to load, not to link.
+              mkdir -p $out/libexec/tuna-audio
+              mv $out/lib/libtuna_speaker_dsp.so $out/libexec/tuna-audio/
               install -Dm0644 -t $out/share/applications ${runa}/share/applications/*.desktop
             '';
             # Runa opens tuna-settings by name, and no profile has it in a

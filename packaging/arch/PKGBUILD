@@ -145,7 +145,7 @@ build() {
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp \
         -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
-        -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+        -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud -p tuna-speaker-dsp
     # The default shell and its settings app. Beside the GTK shell's build, so
     # that neither rebuilds what the other made with other features.
     cargo build --frozen --release --manifest-path runa/Cargo.toml --target-dir "$CARGO_TARGET_DIR/runa"
@@ -327,6 +327,10 @@ package() {
     # install, upgrade and removal.
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    # The compressor for built-in speakers (docs/speaker-compression.md), a
+    # plugin that Runa has PipeWire load.
+    install -Dm0755 "$target/libtuna_speaker_dsp.so" \
+        "$pkgdir/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
     # The opt-in dictation input method (#1915, docs/dictation.md): the
     # engine ibus-daemon starts when "Dictation (Tuna)" is selected, its
     # IBus component file and its settings. Nothing runs until the person
