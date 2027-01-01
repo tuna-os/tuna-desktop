@@ -16,7 +16,8 @@
 // overview closed and opened again, so no thumbnail is left over), strip-appear
 // moves a window onto the empty workspace and strip-disappear moves it back.
 // The sampler holds every ease(), ease_property() and adjustment ease the move
-// starts, not only the strip's.
+// starts, not only the strip's, and in those two directions the implicit
+// 'allocation' transitions that move the window previews.
 //
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
 //   workspaceThumbnail.js:_updateShouldShow: with dynamic workspaces the strip
@@ -41,6 +42,12 @@
 //   workspacesView.js: WorkspacesDisplay._workspacesViews, one per monitor, and
 //     WorkspacesView._workspaces, one per workspace.
 //   windowPreview.js: WindowPreview.metaWindow, and window_container.
+//   workspace.js:animateAllocation: a changed window layout allocates a preview
+//     between save_easing_state() and restore_easing_state() (200 ms), so the
+//     'allocation' transition goes through no ease(). WorkspaceLayout.
+//     vfunc_allocate only retargets it while it runs (set_final).
+//   workspace.js:Workspace._doRemoveWindow: freezes the layout until the card
+//     changes size or 750 ms pass.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -108,6 +115,13 @@ Clutter.Actor.prototype.ease_property = function (name, target, params) {
         hold(this, [name]);
     return result;
 };
+// An implicit transition exists once the easing state is restored.
+const restoreEasingState = Clutter.Actor.prototype.restore_easing_state;
+Clutter.Actor.prototype.restore_easing_state = function () {
+    restoreEasingState.call(this);
+    if (armed?.layout)
+        hold(this, ['allocation']);
+};
 const adjustmentEase = St.Adjustment.prototype.ease;
 St.Adjustment.prototype.ease = function (value, params) {
     const result = adjustmentEase.call(this, value, params);
@@ -149,15 +163,22 @@ async function finishUpTo(ms) {
     }
 }
 
-async function seek(ms) {
-    await finishUpTo(ms);
-    armed.ms = ms;
+async function apply(ms) {
     for (const h of armed.held.filter(running)) {
         const at = Math.min(Math.max(ms - h.since - h.delay, 0), h.duration);
         h.transition.advance(at);
         h.transition.emit('new-frame', at);
     }
     await paintTwice();
+}
+
+async function seek(ms) {
+    await finishUpTo(ms);
+    armed.ms = ms;
+    await apply(ms);
+    // That layout retargeted the previews' moves to this sample's card size.
+    if (armed.layout)
+        await apply(ms);
 }
 
 async function release() {
@@ -322,9 +343,10 @@ const isThumbnailStep = h => THUMBNAIL_PROPERTIES.includes(h.name) && h.type.end
 const isStripStep = h => h.name === 'expand-fraction' && h.type.endsWith('ThumbnailsBox');
 
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample({name, trigger, step = isThumbnailStep, what = 'a thumbnail transition', state = record}, result) {
+async function sample({name, trigger, step = isThumbnailStep, what = 'a thumbnail transition', state = record,
+    layout = false}, result) {
     Object.assign(result, {name, transitions: [], samples: [], settled: null});
-    armed = {held: [], ms: 0};
+    armed = {held: [], ms: 0, layout};
     trigger();
     await waitFor(`${name}: ${what}`, () => armed.held.some(step));
     await Scripting.sleep(150); // companions GNOME issues a moment later
@@ -378,11 +400,18 @@ export async function run() {
             {name: 'thumbnail-add', trigger: () => opened[0].change_workspace_by_index(2, false)},
             {name: 'thumbnail-collapse', trigger: () => opened[2].change_workspace_by_index(0, false)},
         ];
-        const strip = {step: isStripStep, what: 'the strip\'s expand-fraction transition', state: stripRecord};
+        const strip = {step: isStripStep, what: 'the strip\'s expand-fraction transition', state: stripRecord,
+            layout: true};
         directions.push(
             {name: 'strip-appear', ...strip, before: {workspaces: 2, visible: false},
                 setup: () => stripFixture(opened),
-                trigger: () => opened[0].change_workspace_by_index(1, false)},
+                trigger: () => {
+                    opened[0].change_workspace_by_index(1, false);
+                    // GNOME unfreezes the first workspace on the strip's first
+                    // frame. Here that is the first seek that resizes the card,
+                    // so unfreeze at 0 ms instead.
+                    workspaceActors()[0]._container.layout_manager.layout_frozen = false;
+                }},
             {name: 'strip-disappear', ...strip, before: {workspaces: 3, visible: true},
                 trigger: () => opened[0].change_workspace_by_index(0, false)});
         for (const direction of directions) {

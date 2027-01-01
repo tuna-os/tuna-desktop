@@ -64,6 +64,8 @@ def synthetic_capture():
         return {
             "name": name,
             "transitions": [{"target": "Synthetic", "property": "expand-fraction", "duration_ms": 123,
+                             "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0},
+                            {"target": "Synthetic", "property": "allocation", "duration_ms": 123,
                              "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}],
             "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **record(min(t / 250, 1))} for t in TIMES],
             "settled": {"png": f"{name}-settled.png", **record(1)},
@@ -174,6 +176,8 @@ class OverviewThumbnailsReference(unittest.TestCase):
                 ("strip-appear: GNOME ran no transition", lambda d: d[2]["transitions"].clear()),
                 ("strip-appear: GNOME ran no expand-fraction transition",
                  lambda d: d[2]["transitions"][0].update(property="opacity")),
+                ("strip-disappear: GNOME ran no allocation transition",
+                 lambda d: d[3]["transitions"].pop(1)),
                 ("strip-disappear: samples at", lambda d: d[3]["samples"].pop(3)),
                 ("strip-disappear: missing settled", lambda d: d[3].update(settled=None)),
                 ("strip-appear at 50 ms: missing png", lambda d: d[2]["samples"][1].pop("png")),

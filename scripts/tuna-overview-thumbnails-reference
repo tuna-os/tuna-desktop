@@ -17,7 +17,8 @@ partial capture cannot become the measured reference.
 For the strip appearing and going (strip-appear, strip-disappear) it also keeps
 the active workspace's card and each window's preview, by its id. Only there
 may the strip be hidden or absent, with no rectangle, and have no thumbnails.
-Such a direction is rejected without an expand-fraction transition, if the strip
+Such a direction is rejected without an expand-fraction transition or the
+previews' allocation transition, if the strip
 never changes, or if a transition or what was measured is unfinished at the last
 sample.
 
@@ -156,7 +157,6 @@ def columns(records):
 
 def distil_transitions(direction):
     name = direction["name"]
-    name = direction["name"]
     if not direction["transitions"]:
         fail(f"{name}: GNOME ran no transition")
     transitions = []
@@ -199,8 +199,10 @@ def close(a, b):
 def distil_strip_direction(direction, directory):
     name = direction["name"]
     transitions = distil_transitions(direction)
-    if not any(t["property"] == "expand-fraction" for t in transitions):
-        fail(f"{name}: GNOME ran no expand-fraction transition")
+    # The strip's own, and the move of the previews beside the moved window.
+    for prop in ("expand-fraction", "allocation"):
+        if not any(t["property"] == prop for t in transitions):
+            fail(f"{name}: GNOME ran no {prop} transition")
     if any(ends(t) > TIMES[-1] for t in transitions):
         fail(f"{name}: a transition ends after the last sample")
     samples, settled = distil_samples(direction, directory, distil_strip_record)
