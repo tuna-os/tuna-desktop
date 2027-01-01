@@ -25,13 +25,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use rustix::io::Errno;
 use url::Url;
 
+use crate::catalogue::NumberKind;
 use crate::catalogue::{catalogue_file, is_below, Catalogue, Listed, Numbered};
 pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
     Engine, EngineError, ItemKind, ListedShare, Recipient, Revision, Share, ShareKind, Version,
 };
 use crate::mount::shown_kind;
-use crate::store::{Base, Entries, Entry, Store};
+use crate::store::{Base, Entries, Entry, FolderPins, Store};
 use crate::tree::{
     stand_in_digest, Digest, Exactly, Hashing, Held, Installed, RelPath, Removal, Tree, MAX_DEPTH,
 };
@@ -349,6 +350,9 @@ pub struct Drive {
     operation: Mutex<Option<Store>>,
     /// Never held during a transfer, so states can be read meanwhile.
     records: Mutex<Records>,
+    /// The folders kept on this device. Never held during a transfer, and
+    /// `records` is never locked while it is held.
+    folder_pins: Mutex<BTreeSet<RelPath>>,
     /// The folders of the last listing, none before the first.
     remote_folders: Mutex<BTreeSet<RelPath>>,
     /// The files of the last listing, none before the first.
@@ -440,6 +444,7 @@ impl Drive {
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
+            folder_pins: Mutex::default(),
             remote_folders: Mutex::default(),
             remote_files: Mutex::default(),
             catalogue: Mutex::default(),
@@ -489,6 +494,11 @@ impl Drive {
             identity,
             drive.local_files_held(),
         )?;
+        let FolderPins {
+            folders,
+            freed,
+            copies,
+        } = opened.folder_pins;
         let records = opened.entries.into_iter().map(|(path, entry)| {
             let record = Record {
                 pinned: entry.pinned,
@@ -499,7 +509,17 @@ impl Drive {
             };
             (path, record)
         });
-        drive.records = Mutex::new(records.collect());
+        let mut records: Records = records.collect();
+        for path in freed {
+            records.entry(path).or_default();
+        }
+        for path in copies {
+            if let Some(record) = records.get_mut(&path) {
+                record.copy = true;
+            }
+        }
+        drive.records = Mutex::new(records);
+        drive.folder_pins = Mutex::new(folders);
         drive.operation = Mutex::new(Some(opened.store));
         if drive.content != drive.root {
             let file = catalogue_file(store_file);
@@ -1067,6 +1087,9 @@ impl Drive {
                 self.untold_failure.store(untold, Ordering::Relaxed);
             }
             report.held.sort();
+            if !report.paused && !listing.partial {
+                self.drop_gone_folder_pins(&listing);
+            }
             if !report.paused {
                 self.note_held(&report, &scan.files);
             }
@@ -1307,12 +1330,33 @@ impl Drive {
         pinned.map(|(path, _)| path.as_str().to_owned()).collect()
     }
 
+    /// The pinned files and folders, sorted. As
+    /// [`pinned_files`](Self::pinned_files), does not wait.
+    pub fn pinned(&self) -> Vec<String> {
+        let mut pinned = self.pinned_files();
+        let folders = lock(&self.folder_pins);
+        pinned.extend(folders.iter().map(|folder| folder.as_str().to_owned()));
+        pinned.sort();
+        pinned.dedup();
+        pinned
+    }
+
     /// Always keep on this device: syncs the file now, downloading it if
     /// needed, and keeps it downloaded. On failure the pin stays as it was.
     /// A [held](Self::local_files_held) file is refused.
+    ///
+    /// A folder below the root, on disk or in the last listing, is pinned with
+    /// every file below it, also those that come later. The remote is listed
+    /// first: if that fails, nothing changes. Held and web-only files are
+    /// left alone. The other pins stay if a file fails, so a later sync
+    /// retries it, and the first error is returned; [`DriveError::Held`] if
+    /// none failed and a held file was left out.
     pub fn pin(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
         let mut store = lock(&self.operation);
+        if self.is_folder(&path) {
+            return self.pin_folder(&mut store, &path, sink);
+        }
         let set = |pinned| {
             let mut records = lock(&self.records);
             let record = records.get_mut(&path)?;
@@ -1336,13 +1380,185 @@ impl Drive {
         result
     }
 
+    /// Whether `path` names a folder: one on disk, or one of the last listing
+    /// with nothing local in its place.
+    fn is_folder(&self, path: &RelPath) -> bool {
+        match self.tree.stat(path) {
+            Ok(Some(stat)) => {
+                matches!(shown_kind(&stat), Some(NumberKind::Folder))
+                    && !lock(&self.remote_files).contains(path)
+            }
+            Ok(None) => {
+                lock(&self.remote_folders).contains(path) || lock(&self.catalogue).has_folder(path)
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The files below `folder` that have a record or are on disk.
+    fn files_below(&self, folder: &RelPath) -> BTreeSet<RelPath> {
+        let mut files: BTreeSet<_> = self.tree.scan().files.into_iter().collect();
+        files.extend(lock(&self.records).keys().cloned());
+        files.retain(|path| is_below(path, folder));
+        files
+    }
+
+    fn pin_folder(
+        &self,
+        store: &mut Option<Store>,
+        folder: &RelPath,
+        sink: Sink,
+    ) -> Result<(), DriveError> {
+        let listing = self.list_remote(sink)?;
+        let on_disk = matches!(
+            self.tree.stat(folder)?.as_ref().and_then(shown_kind),
+            Some(NumberKind::Folder)
+        );
+        if !listing.folders.contains(folder) && (!on_disk || listing.files.contains(folder)) {
+            return Err(DriveError::NotFound);
+        }
+        let mut files = self.files_below(folder);
+        files.retain(|path| {
+            let web_only = lock(&self.records)
+                .get(path)
+                .is_some_and(|record| record.web_only);
+            !web_only && !self.is_stand_in(path)
+        });
+        // A held file gets its pin only once it is known to be the remote's.
+        let held: BTreeSet<_> = files
+            .iter()
+            .filter(|path| self.holds(path) && !matches!(self.tree.digest(path), Ok(None)))
+            .cloned()
+            .collect();
+        let added = lock(&self.folder_pins).insert(folder.clone());
+        let mut before = Vec::new();
+        {
+            let mut records = lock(&self.records);
+            for path in files.difference(&held) {
+                let old = records.get(path).map(|record| record.pinned);
+                before.push((path.clone(), old));
+                records.entry(path.clone()).or_default().pinned = true;
+            }
+        }
+        // Saved before the transfers, which may take long.
+        if let Err(error) = self.saving(store, || Ok(())) {
+            let mut records = lock(&self.records);
+            for (path, old) in before {
+                match old {
+                    Some(old) => {
+                        if let Some(record) = records.get_mut(&path) {
+                            record.pinned = old;
+                        }
+                    }
+                    None => {
+                        records.remove(&path);
+                    }
+                }
+            }
+            if added {
+                lock(&self.folder_pins).remove(folder);
+            }
+            return Err(error);
+        }
+        self.saving(store, || {
+            let (mut failed, mut skipped) = (None, false);
+            for path in files {
+                let clash = clash(&listing.folders, &listing.files, &path);
+                let result = match clash.filter(|_| self.would_upload(&path)) {
+                    Some(text) => Err(io::Error::other(text).into()),
+                    None => self.sync_item(&path, true, sink),
+                };
+                match result {
+                    Ok(()) => {
+                        if let Some(record) = lock(&self.records).get_mut(&path) {
+                            record.pinned = true;
+                        }
+                        self.unhide(&path);
+                    }
+                    // Deleted on both sides.
+                    Err(DriveError::NotFound) => {}
+                    Err(DriveError::Held) => skipped = true,
+                    Err(DriveError::WebOnly) => {
+                        if let Some(record) = lock(&self.records).get_mut(&path) {
+                            record.pinned = false;
+                        }
+                    }
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
+                }
+            }
+            self.save_numbers();
+            match failed {
+                Some(error) => Err(error),
+                None if skipped => Err(DriveError::Held),
+                None => Ok(()),
+            }
+        })
+    }
+
+    /// Drops the pins of folders that the completed `listing` and the disk
+    /// both no longer have.
+    fn drop_gone_folder_pins(&self, listing: &Listing) {
+        lock(&self.folder_pins).retain(|folder| {
+            listing.folders.contains(folder)
+                || !matches!(
+                    self.tree
+                        .stat(folder)
+                        .map(|stat| stat.as_ref().and_then(shown_kind)),
+                    Ok(None | Some(NumberKind::File | NumberKind::Symlink))
+                )
+        });
+    }
+
+    fn under_folder_pin(&self, path: &RelPath) -> bool {
+        let folders = lock(&self.folder_pins);
+        !folders.is_empty() && path.parents().any(|parent| folders.contains(&parent))
+    }
+
+    /// The record of `path`. A new one below a pinned folder is pinned.
+    fn record_of<'a>(&self, records: &'a mut Records, path: &RelPath) -> &'a mut Record {
+        records.entry(path.clone()).or_insert_with(|| Record {
+            pinned: self.under_folder_pin(path),
+            ..Record::default()
+        })
+    }
+
     /// Unpins a file and drops its local content, once the remote confirms
     /// that it has exactly this content. Refused while a mount has the file
     /// open.
+    ///
+    /// For a folder, removes the folder pins on, below and above it, and does
+    /// this for each file below it. The first refusal is returned, after the
+    /// others were freed.
     pub fn free_up_space(&self, path: &str, sink: Sink) -> Result<(), DriveError> {
         let path = parse(path)?;
         let mut store = lock(&self.operation);
+        let pinned_here = lock(&self.folder_pins)
+            .iter()
+            .any(|pin| *pin == path || is_below(pin, &path));
+        // A pinned folder may be neither on disk nor listed since a restart.
+        if self.is_folder(&path) || (pinned_here && matches!(self.tree.stat(&path), Ok(None))) {
+            return self.saving(&mut store, || self.free_folder(&path, sink));
+        }
         self.saving(&mut store, || self.drop_content(&path, sink))
+    }
+
+    fn free_folder(&self, folder: &RelPath, sink: Sink) -> Result<(), DriveError> {
+        // First, so that nothing below is downloaded again.
+        lock(&self.folder_pins)
+            .retain(|pin| pin != folder && !is_below(pin, folder) && !is_below(folder, pin));
+        let mut refused = None;
+        for path in self.files_below(folder) {
+            match self.drop_content(&path, sink) {
+                // A stand-in or web-only item has nothing to free.
+                Ok(()) | Err(DriveError::WebOnly | DriveError::NotFound) => {}
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+        refused.map_or(Ok(()), Err)
     }
 
     fn drop_content(&self, path: &RelPath, sink: Sink) -> Result<(), DriveError> {
@@ -1448,7 +1664,10 @@ impl Drive {
     ) -> Result<R, DriveError> {
         let result = operation();
         let saved = match store {
-            Some(store) => store.save(self.entries(), self.local_files_held()),
+            Some(store) => {
+                let (entries, folder_pins) = self.entries();
+                store.save(entries, folder_pins, self.local_files_held())
+            }
             None => Ok(()),
         };
         let value = result?;
@@ -1457,9 +1676,27 @@ impl Drive {
     }
 
     /// What the store keeps: pins, bases, and conflict copies still to be
-    /// uploaded, which are the entries with neither.
-    fn entries(&self) -> Entries {
-        lock(&self.records)
+    /// uploaded, which are the entries with neither, unless pinned. And what
+    /// [`FolderPins`] adds.
+    fn entries(&self) -> (Entries, FolderPins) {
+        let records = lock(&self.records);
+        let mut folder_pins = FolderPins {
+            folders: lock(&self.folder_pins).clone(),
+            ..FolderPins::default()
+        };
+        for (path, record) in records.iter() {
+            if record.base.is_none() {
+                if record.pinned && record.copy {
+                    folder_pins.copies.insert(path.clone());
+                } else if !record.pinned
+                    && !record.copy
+                    && path.parents().any(|p| folder_pins.folders.contains(&p))
+                {
+                    folder_pins.freed.insert(path.clone());
+                }
+            }
+        }
+        let entries = records
             .iter()
             .filter(|(_, r)| r.pinned || r.base.is_some() || r.copy)
             .map(|(path, record)| {
@@ -1469,7 +1706,8 @@ impl Drive {
                 };
                 (path.clone(), entry)
             })
-            .collect()
+            .collect();
+        (entries, folder_pins)
     }
 
     /// Whether a local file at `path` must not be uploaded or moved.
@@ -1590,7 +1828,7 @@ impl Drive {
                         }
                         {
                             let mut records = lock(&self.records);
-                            let record = records.entry(path.clone()).or_default();
+                            let record = self.record_of(&mut records, &path);
                             record.remote = Some(revision.clone());
                             record.web_only = false;
                         }
@@ -1818,7 +2056,7 @@ impl Drive {
     /// Records the file at `path` as a placeholder of the remote `revision`.
     fn leave_online_only(&self, path: &RelPath, revision: &Revision) {
         let mut records = lock(&self.records);
-        let record = records.entry(path.clone()).or_default();
+        let record = self.record_of(&mut records, path);
         record.remote = Some(revision.clone());
         record.base = None;
         record.copy = false;
@@ -1867,7 +2105,7 @@ impl Drive {
     /// Records the remote revision, and the base if both sides now have it.
     fn agree(&self, path: &RelPath, digest: Option<Digest>, revision: Option<Revision>) {
         let mut records = lock(&self.records);
-        let record = records.entry(path.clone()).or_default();
+        let record = self.record_of(&mut records, path);
         if let (Some(digest), Some(revision)) = (digest, &revision) {
             record.base = Some(Base {
                 revision: revision.clone(),
@@ -1879,10 +2117,7 @@ impl Drive {
     }
 
     fn transferring(&self, path: &RelPath, sink: Sink) {
-        lock(&self.records)
-            .entry(path.clone())
-            .or_default()
-            .activity = Activity::Transferring;
+        self.record_of(&mut lock(&self.records), path).activity = Activity::Transferring;
         self.report(path, sink);
     }
 
@@ -1940,7 +2175,15 @@ impl Drive {
     /// next sync uploads it, unless files are held and it is not `known` to be
     /// this account's.
     fn conflict(&self, path: &RelPath, copy: &RelPath, known: bool, sink: Sink) {
-        lock(&self.records).entry(copy.clone()).or_default().copy = known;
+        {
+            let mut records = lock(&self.records);
+            // One that is not known to be this account's is held, not pinned.
+            let record = match known {
+                true => self.record_of(&mut records, copy),
+                false => records.entry(copy.clone()).or_default(),
+            };
+            record.copy = known;
+        }
         sink(Event::Conflict {
             path: path.as_str().to_owned(),
             copy: copy.as_str().to_owned(),

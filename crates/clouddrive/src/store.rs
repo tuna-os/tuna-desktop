@@ -4,7 +4,7 @@
 //! A wrong base can make the drive delete a local file as remotely deleted,
 //! so a file that is not certainly this drive's supplies nothing at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -40,6 +40,28 @@ pub struct Entry {
 
 pub type Entries = BTreeMap<RelPath, Entry>;
 
+/// What folder pins add to the entries.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderPins {
+    /// The folders kept on this device.
+    #[serde(default)]
+    pub folders: BTreeSet<RelPath>,
+    /// Files below one that are not pinned and have no entry to say so.
+    #[serde(default)]
+    pub freed: BTreeSet<RelPath>,
+    /// Pinned entries without a base that are conflict copies still to be
+    /// uploaded.
+    #[serde(default)]
+    pub copies: BTreeSet<RelPath>,
+}
+
+impl FolderPins {
+    fn is_empty(&self) -> bool {
+        self.folders.is_empty() && self.freed.is_empty() && self.copies.is_empty()
+    }
+}
+
 /// The whole file. `E` is [`Entries`], or a reference to them to write.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +71,10 @@ struct Contents<E> {
     root: String,
     local_files_held: bool,
     items: E,
+    /// Left out when empty, so that a store without one stays readable by an
+    /// older build.
+    #[serde(default, skip_serializing_if = "FolderPins::is_empty")]
+    folder_pins: FolderPins,
 }
 
 pub struct Store {
@@ -58,13 +84,14 @@ pub struct Store {
     identity: String,
     root: String,
     /// What the file is known to hold; `None` after a failed save.
-    saved: Option<(Entries, bool)>,
+    saved: Option<(Entries, FolderPins, bool)>,
 }
 
 /// What [`Store::open`] found.
 pub struct Opened {
     pub store: Store,
     pub entries: Entries,
+    pub folder_pins: FolderPins,
     pub held: bool,
     /// Where a file that could not be trusted was moved.
     pub rejected: Option<PathBuf>,
@@ -105,20 +132,23 @@ impl Store {
             saved: None,
         };
         let found = read(&path)?;
-        if let Some((entries, held)) = found.as_deref().and_then(|bytes| store.parse(bytes)) {
-            store.saved = Some((entries.clone(), held));
+        if let Some(found) = found.as_deref().and_then(|bytes| store.parse(bytes)) {
+            let (entries, folder_pins, held) = found.clone();
+            store.saved = Some(found);
             return Ok(Opened {
                 store,
                 entries,
+                folder_pins,
                 held,
                 rejected: None,
             });
         }
         let rejected = found.map(|_| store.set_aside()).transpose()?;
-        store.save(Entries::new(), held)?;
+        store.save(Entries::new(), FolderPins::default(), held)?;
         Ok(Opened {
             store,
             entries: Entries::new(),
+            folder_pins: FolderPins::default(),
             held,
             rejected,
         })
@@ -126,12 +156,16 @@ impl Store {
 
     /// The records and whether local files are held; `None` unless every part
     /// is valid and this drive's.
-    fn parse(&self, bytes: &[u8]) -> Option<(Entries, bool)> {
+    fn parse(&self, bytes: &[u8]) -> Option<(Entries, FolderPins, bool)> {
         let contents: Contents<Entries> = serde_json::from_slice(bytes).ok()?;
         (contents.version == VERSION
             && contents.identity == self.identity
             && contents.root == self.root)
-            .then_some((contents.items, contents.local_files_held))
+            .then_some((
+                contents.items,
+                contents.folder_pins,
+                contents.local_files_held,
+            ))
     }
 
     /// Moves the file to an unused name beside it.
@@ -151,8 +185,13 @@ impl Store {
     }
 
     /// Replaces the file, unless it already has exactly this.
-    pub fn save(&mut self, entries: Entries, held: bool) -> io::Result<()> {
-        let new = (entries, held);
+    pub fn save(
+        &mut self,
+        entries: Entries,
+        folder_pins: FolderPins,
+        held: bool,
+    ) -> io::Result<()> {
+        let new = (entries, folder_pins, held);
         if self.saved.as_ref() == Some(&new) {
             return Ok(());
         }
@@ -164,6 +203,7 @@ impl Store {
             root: self.root.clone(),
             local_files_held: held,
             items: &new.0,
+            folder_pins: new.1.clone(),
         })?;
         replace(&self.folder, &self.name, &bytes)?;
         self.saved = Some(new);
