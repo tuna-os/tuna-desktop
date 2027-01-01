@@ -209,6 +209,7 @@ class Run(unittest.TestCase):
                     run_workspaces_settings=lambda lane: ['window not migrated'],
                     run_apps_edges_settings=lambda lane: ['no tile preview'],
                     run_settings_apps=lambda lane: ['Permissions missing'],
+                    run_default_handlers=lambda lane: ['no Photos row'],
                     run_ime=lambda lane: ['compose: no preedit'],
                     run_clouddrive_mount=lambda lane: ['defaults: active'],
                     run_shortcut_inhibit=lambda lane: ['deny: granted'],
@@ -217,28 +218,29 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-30], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-29], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-28], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-27], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-26], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
-        self.assertEqual(recorded[-25], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
-        self.assertEqual(recorded[-21], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-20], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-19], ('V-REMOTE-KEYSYM', False, 'types: failed'))
-        self.assertEqual(recorded[-18], ('V-REMOTE-TOUCH', False, 'touches: failed'))
-        self.assertEqual(recorded[-17][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-16], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-15][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-14], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-13], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-12], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-11], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
-        self.assertEqual(recorded[-10], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
-        self.assertEqual(recorded[-9], ('V-SETTINGS-APPS', False, 'Permissions missing'))
+        self.assertEqual(recorded[-31], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-30], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-29], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-28], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-27], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
+        self.assertEqual(recorded[-26], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
+        self.assertEqual(recorded[-22], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-21], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-20], ('V-REMOTE-KEYSYM', False, 'types: failed'))
+        self.assertEqual(recorded[-19], ('V-REMOTE-TOUCH', False, 'touches: failed'))
+        self.assertEqual(recorded[-18][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-17], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-16][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-15], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-14], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-13], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-12], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-11], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
+        self.assertEqual(recorded[-10], ('V-SETTINGS-APPS', False, 'Permissions missing'))
+        self.assertEqual(recorded[-9], ('V-DEFAULT-HANDLERS', False, 'no Photos row'))
         self.assertEqual(recorded[-8], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
         self.assertEqual(recorded[-7], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
         self.assertEqual(recorded[-6], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
@@ -7813,6 +7815,208 @@ class SettingsApps(unittest.TestCase):
                                      ('Lookup', '(ss)', ('notifications', 'notification')),
                                      ('Lookup', '(ss)', ('devices', 'camera')),
                                      ('Lookup', '(ss)', ('devices', 'microphone'))])
+
+
+class DefaultHandlersGuest(SettingsAppsGuest):
+    """Simulated Settings > Apps > Default Apps and the user's handlers for V-DEFAULT-HANDLERS."""
+    NAMES = {'org.tuna.VmHandlerA.desktop': 'Tuna VM handler A', 'org.tuna.VmHandlerB.desktop': 'Tuna VM handler B',
+             'org.example.Viewer.desktop': 'Image Viewer'}
+    KEYS = {'org.tuna.VmHandlerA.desktop': 'a', 'org.tuna.VmHandlerB.desktop': 'b'}
+    ORIGINAL = 'org.example.Viewer.desktop'
+
+    def __init__(self, broken=None):
+        super().__init__(start_focused=True)
+        self.broken = broken
+        self.listing, self.focus, self.cleaned = False, 0, False
+        self.defaults = {mime: self.ORIGINAL for mime in app.DEFAULT_HANDLERS_TYPES}
+        self.opened = []
+        self.keys_sent = []
+
+    def order(self):
+        first = self.defaults[app.DEFAULT_HANDLERS_TYPES[0]]
+        return [first] + [ident for ident in self.NAMES if ident != first]
+
+    def select(self, ident):
+        for mime in app.DEFAULT_HANDLERS_TYPES[:1 if self.broken == 'only jpeg' else None]:
+            self.defaults[mime] = ident
+
+    def state(self):
+        stale = self.broken == 'mimeapps stale'
+        return {'defaults': dict(self.defaults),
+                'mimeapps': {mime: None if stale else ident for mime, ident in self.defaults.items()},
+                'opened': self.opened, 'fixture': '/run/user/1000/tuna-vm-handlers/fixture.png'}
+
+    def keys(self, *names):
+        self.keys_sent.append(names)
+        if self.listing and names == ('down',):
+            self.focus = min(self.focus + 1, len(self.order()) - 1)
+        elif self.listing and names == ('ret',):
+            if self.broken != 'settings writes nothing':
+                self.select(self.order()[self.focus])
+            self.listing = False
+
+    def click(self, x, y):
+        for node in self.nodes():
+            box = node['extents']
+            left, top = self.WINDOW[0] + box[0], self.WINDOW[1] + box[1]
+            if node['role'] == 'frame' or not (left <= x < left + box[2] and top <= y < top + box[3]):
+                continue
+            if not self.page and node['role'] == 'label' and node['name'].replace('_', '') == 'Default Apps':
+                self.page = True
+            elif self.page and node['role'] == 'combo box' and not self.listing:
+                self.listing, self.focus = self.broken != 'list never opens', 0
+            return
+
+    def nodes(self):
+        def item(role, name, depth, top, **extra):
+            return {'role': role, 'name': name, 'depth': depth, 'toplevel': 'Settings', 'description': '',
+                    'checked': False, 'focused': False, 'extents': [20, top, 320, 32], **extra}
+
+        nodes = [item('frame', 'Settings', 1, 0, extents=[0, 0, *self.WINDOW[2:]])]
+        if not self.page:
+            return nodes + [item('label', '_Default Apps', 2, 60), item('label', 'Files', 2, 200)]
+        shown = self.defaults[app.DEFAULT_HANDLERS_TYPES[0]]
+        if self.broken == 'row stale' and self.opens > 1:
+            shown = 'org.tuna.VmHandlerA.desktop'
+        nodes += [item('label', 'Default Apps', 2, 30), item('combo box', '_Photos', 2, 200),
+                  item('label', '_Photos', 3, 200), item('label', self.NAMES[shown], 3, 216)]
+        if self.listing:
+            for index, ident in enumerate(self.order()):
+                top = 260 + 40 * index
+                nodes += [item('list item', '', 3, top, focused=index == self.focus),
+                          item('label', self.NAMES[ident], 4, top)]
+        return nodes
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-default-handlers':
+            if args[0] == 'prepare':
+                if self.broken == 'not offered':
+                    return {'app_error': 'RuntimeError: GIO does not offer the proof apps'}
+                original = self.state()
+                self.select('org.tuna.VmHandlerA.desktop')
+                return {'original': original, **self.state()}
+            if args[0] == 'set':
+                if self.broken != 'restore ignored':
+                    self.select('org.tuna.VmHandlerA.desktop' if args[1] == 'a' else 'org.tuna.VmHandlerB.desktop')
+                return self.state()
+            if args[0] == 'open':
+                key = 'a' if self.broken == 'wrong handler' else self.KEYS.get(self.defaults['image/png'], 'x')
+                fixture = self.state()['fixture']
+                self.opened = [[key, fixture]] * (2 if self.broken == 'double launch' else 1)
+                return self.state()
+            if args[0] == 'cleanup':
+                self.cleaned = True
+                self.defaults = {mime: self.ORIGINAL for mime in app.DEFAULT_HANDLERS_TYPES}
+                return {'cleaned': True, 'left': ['org.tuna.VmHandlerA'] if self.broken == 'left behind' else []}
+            return self.state()
+        if action == 'wm-settings':
+            if args[0] == 'open':
+                assert args[2:] == ('applications',), args
+                self.open_panel, self.page, self.listing = args[2], False, False
+                self.opens += 1
+                return {'pid': 9000 + self.opens}
+            if args[0] == 'tree':
+                return {'nodes': self.nodes()}
+            if args[0] == 'close':
+                self.open_panel = None
+                return {'closed': [9001]}
+        if action == 'app-scene':
+            return self.scene()
+        raise AssertionError(f'unexpected action {action} {args}')
+
+
+class DefaultHandlers(unittest.TestCase):
+    """V-DEFAULT-HANDLERS (#361, P-ST-09)."""
+
+    def drive(self, **options):
+        guest = DefaultHandlersGuest(**options)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_default_handlers()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/default-handlers.json').read_text())
+        self.assertIsNone(guest.open_panel, 'Settings must always be closed in finally')
+        self.assertTrue(guest.cleaned, 'the proof apps must always be removed in finally')
+        return failures, evidence, guest
+
+    def test_real_keys_switch_the_handler_and_gio_opens_the_fixture_with_it(self):
+        failures, evidence, guest = self.drive()
+        self.assertEqual(failures, [])
+        b = 'org.tuna.VmHandlerB.desktop'
+        self.assertEqual(evidence['prepare']['original']['defaults']['image/png'], guest.ORIGINAL)
+        self.assertEqual(evidence['switched']['defaults'], {'image/jpeg': b, 'image/png': b})
+        self.assertEqual(evidence['switched_open']['opened'], [['b', evidence['switched_open']['fixture']]])
+        self.assertEqual(evidence['baseline_open']['opened'][0][0], 'a')
+        self.assertEqual(evidence['restored_open']['opened'][0][0], 'a')
+        self.assertEqual(evidence['cleanup']['left'], [])
+        # The chosen app is second in the list, behind the current default.
+        self.assertEqual(guest.keys_sent, [('down',), ('ret',)])
+        self.assertIn('default-handlers.png', guest.frames)
+        self.assertIn('default-handlers-restarted.png', guest.frames)
+
+    def test_each_broken_contract_fails_and_still_cleans_up(self):
+        for broken, snippet in (
+                ('not offered', 'GIO does not offer'),
+                ('list never opens', 'list did not open'),
+                ('settings writes nothing', 'did not show'),
+                ('only jpeg', 'image/png'),
+                ('mimeapps stale', 'mimeapps says'),
+                ('wrong handler', 'launched'),
+                ('double launch', 'launched'),
+                ('row stale', 'lost'),
+                ('restore ignored', 'after restoring'),
+                ('left behind', 'still installed'),
+        ):
+            with self.subTest(broken=broken):
+                failures, _, _ = self.drive(broken=broken)
+                self.assertIn(snippet, '; '.join(failures))
+
+    def test_choice_and_row_helpers_read_only_the_row_and_the_open_list(self):
+        def node(role, name, depth, focused=False):
+            return {'role': role, 'name': name, 'depth': depth, 'focused': focused}
+
+        nodes = [node('combo box', '_Photos', 1), node('label', 'Photos', 2), node('label', 'Image Viewer', 2),
+                 node('list item', '', 2), node('label', 'Tuna VM handler B', 3)]
+        self.assertTrue(app.default_apps_row_shows(nodes, 'Image Viewer'))
+        self.assertFalse(app.default_apps_row_shows(nodes, 'Tuna VM handler B'))
+        self.assertIsNone(app.default_apps_list_labels(nodes))
+        nodes[3]['focused'] = True
+        self.assertEqual(app.default_apps_list_labels(nodes), ['Tuna VM handler B'])
+        with self.assertRaises(app.GateError):
+            app.default_apps_row(nodes + [node('combo box', 'Photos', 1)])
+
+
+class DefaultHandlersGuestProbe(unittest.TestCase):
+    """The guest side of V-DEFAULT-HANDLERS."""
+    SOURCE = CaptureLock.SOURCE
+
+    def test_cleanup_puts_back_mimeapps_and_removes_the_proof_apps(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            applications, mimeapps = root / 'applications', root / 'mimeapps.list'
+            work = root / 'work'
+            applications.mkdir()
+            work.mkdir()
+            for app_id, _ in probe['HANDLER_APPS'].values():
+                (applications / f'{app_id}.desktop').write_text('[Desktop Entry]\n')
+            (applications / 'mimeinfo.cache').write_text('made by the proof\n')
+            mimeapps.write_text('[Default Applications]\nimage/png=org.tuna.VmHandlerB.desktop;\n')
+            (work / 'backup.json').write_text(json.dumps({'mimeapps': '[Default Applications]\n', 'cache': False}))
+            probe.update(HANDLER_DIR=work, HANDLER_BACKUP=work / 'backup.json',
+                         handler_paths=lambda: (applications, mimeapps),
+                         handler_run=lambda *command, check=True: mock.Mock(stdout=''))
+            result = probe['handler_cleanup']()
+            self.assertEqual(result, {'cleaned': True, 'mimeapps_restored': True, 'left': []})
+            self.assertEqual(mimeapps.read_text(), '[Default Applications]\n')
+            self.assertEqual(list(applications.iterdir()), [])
+            self.assertFalse(work.exists())
+
+    def test_only_known_requests_run(self):
+        probe = CaptureLock.probe(self)
+        for bad in (('frob',), ('set',), ('set', 'c'), ('state', 'a')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                probe['user_default_handlers'](*bad)
 
 
 if __name__ == '__main__':
