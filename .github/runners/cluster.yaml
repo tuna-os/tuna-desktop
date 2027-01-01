@@ -55,8 +55,10 @@ spec:
            && v.ephemeral.volumeClaimTemplate.spec.storageClassName == 'tuna-ci-scratch'
            && !has(v.ephemeral.volumeClaimTemplate.spec.dataSource)
            && !has(v.ephemeral.volumeClaimTemplate.spec.dataSourceRef)
-           && !has(v.ephemeral.volumeClaimTemplate.spec.volumeName)))
-      message: runner pods may only use emptyDir or fresh generic ephemeral tuna-ci-scratch volumes
+           && !has(v.ephemeral.volumeClaimTemplate.spec.volumeName)) ||
+          (has(v.hostPath) && v.hostPath.path in ['/var/lib/tuna-ci-cache/bin', '/var/lib/tuna-ci-cache/sccache']
+           && has(v.hostPath.type) && v.hostPath.type == 'Directory'))
+      message: runner pods may only use emptyDir, fresh generic ephemeral tuna-ci-scratch volumes, or the two compile cache directories
     - expression: >-
         variables.containers.all(c,
           !(has(c.securityContext) && has(c.securityContext.privileged) && c.securityContext.privileged)
@@ -64,6 +66,17 @@ spec:
                && c.securityContext.capabilities.add.exists(cap, cap != 'SYS_ADMIN'))
           && !(has(c.ports) && c.ports.exists(p, has(p.hostPort) && p.hostPort != 0)))
       message: runner containers must not be privileged, add capabilities other than SYS_ADMIN, or bind host ports
+    # The one host exception is the sccache compile cache. Runner jobs can
+    # write the cache directory, so a job can poison later builds: nothing
+    # that publishes a release may run on these pools.
+    - expression: >-
+        variables.containers.all(c, !has(c.volumeMounts) || c.volumeMounts.all(m,
+          !object.spec.volumes.exists(x, x.name == m.name && has(x.hostPath))
+          || (!has(m.subPath) && !has(m.subPathExpr)
+              && (object.spec.volumes.exists(x, x.name == m.name && has(x.hostPath)
+                    && x.hostPath.path == '/var/lib/tuna-ci-cache/sccache')
+                  || (has(m.readOnly) && m.readOnly)))))
+      message: the compile cache program directory must be mounted read-only, and neither cache mount may use subPath
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

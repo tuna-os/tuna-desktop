@@ -1724,3 +1724,13 @@ required check, set the variable back to `merge_group` first.
 Turn it on with `gh variable set CI_PROOF_LANES_AT --body main` (or
 `merge_group`).
 Off: `gh variable delete CI_PROOF_LANES_AT`.
+
+## Compile cache
+
+The `tuna-ci-24.04`, `tuna-ci-26.04` and `tuna-ci-bihar` pools run `rustc`
+through sccache. Each node keeps the program in `/var/lib/tuna-ci-cache/bin`
+(mounted read-only) and the cache in `/var/lib/tuna-ci-cache/sccache` (owner
+uid 1001, SELinux type `container_file_t`, 40 GB). These are the only host
+paths the admission policy allows. Any job on a pool can write the cache, so
+nothing that publishes a release may run there. The pool settings are in
+`tuna-os/cluster`, `infrastructure/arc-runners/runner-sets.yaml`.
