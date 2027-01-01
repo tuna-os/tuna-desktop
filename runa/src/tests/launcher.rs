@@ -21,8 +21,12 @@ use crate::spot::Spot;
 use crate::surfaces::Content;
 use crate::{dock, dock_previews};
 
+pub(super) fn grid_size(s: &Session) -> (f32, f32) {
+    (s.screen.0, app_grid::height(s.screen) + app_grid::BOTTOM)
+}
+
 pub fn grid(s: Session) -> Surface<Grid> {
-    let size = (s.screen.0, app_grid::height(s.screen) + app_grid::BOTTOM);
+    let size = grid_size(&s);
     let make = |session, cmds| {
         let mut grid = Grid::new(cmds, Keys::default(), Links::default());
         (grid.shown, grid.there) = (true, true);
@@ -42,7 +46,7 @@ pub fn dash(s: Session) -> Surface<Dash> {
     Surface::new(make, overview::dash_view, size, s)
 }
 
-fn sheet(s: Session) -> Surface<Sheet> {
+pub(super) fn sheet(s: Session) -> Surface<Sheet> {
     let size = s.screen;
     let make = |session, cmds| {
         let mut sheet = Sheet::new(cmds, Links::default());
@@ -53,7 +57,7 @@ fn sheet(s: Session) -> Surface<Sheet> {
     Surface::new(make, sheet::view, size, s)
 }
 
-fn id(n: usize) -> String {
+pub(super) fn id(n: usize) -> String {
     format!("app{n:02}")
 }
 
@@ -77,7 +81,7 @@ fn folder(apps: usize) -> Folder {
     }
 }
 
-fn with_folder(apps: usize) -> Session {
+pub(super) fn with_folder(apps: usize) -> Session {
     let mut s = many();
     let mut pages = s.launcher.pages.to_vec();
     pages[0][0] = Item::Folder(folder(apps));

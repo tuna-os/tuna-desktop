@@ -9,11 +9,15 @@ use crate::audio_selection_service::Device;
 use crate::banner::{self, Banner};
 use crate::device_dialog;
 use crate::drag::Links;
+use crate::input_views::{self, Chooser};
 use crate::layout_guide::{self, Card};
 use crate::layout_mode::Layout;
 use crate::matrix_setup::{self, Account, Screen};
+use crate::monitors;
 use crate::notices::{Notice, Styled};
+use crate::popups;
 use crate::resize_popup;
+use crate::screenshot::{self, Tool};
 use crate::session::{Files, RunCommand};
 use crate::shared::welcome_offers::Offer;
 use crate::sheet::{self, Sheet};
@@ -1173,5 +1177,371 @@ fn the_pads_screen_fits_with_large_text() {
             check_card(what, all, "pad-osd", screen, |_| true, answers);
         };
         grows_checked(what, check, || pad_screen(steps));
+    }
+}
+
+// What comes up by itself and is chosen from with the keyboard: the on-screen displays and the
+// workspace popup, the input source switcher and the monitor chooser (Super+P).
+
+fn osd_of(label: &str, level: Option<f32>) -> Session {
+    Session {
+        osd: Some(crate::session::Osd {
+            icon: "audio-volume-high-symbolic".into(),
+            label: label.into(),
+            spoken: label.into(),
+            level,
+            limit: 1.0,
+            monitor: None,
+        }),
+        ..on_screen(session())
+    }
+}
+
+#[test]
+fn the_on_screen_displays_fit_with_large_text() {
+    // Too long for the surface at both sizes.
+    let long =
+        "Sony WH-1000XM5 Wireless Noise Cancelling Headphones – Hands-Free Telephony Profile";
+    for (what, label, level, cut) in [
+        ("volume osd", "Volume", Some(0.6), &[][..]),
+        ("osd with a long name", long, Some(0.4), &[long][..]),
+        ("osd without a level", long, None, &[long][..]),
+    ] {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let bounds = on_the_screen(what, popups::osd_size());
+            check_card(what, all, "osd", bounds, except(cut), &[]);
+            if !cut.is_empty() {
+                elided(what, all, "osd", cut);
+            }
+        };
+        grows_checked(what, check, || {
+            let make = |session, cmds| Popup {
+                session,
+                cmds,
+                shown: true,
+                alt: false,
+            };
+            let size = popups::osd_size();
+            let ui = Surface::new(make, popups::osd_view, size, osd_of(label, level));
+            ui.runtime.elements()
+        });
+    }
+}
+
+#[test]
+fn the_workspace_popup_fits_with_large_text() {
+    for (what, stacked, count) in [
+        ("workspace popup", false, 12),
+        ("stacked workspace popup", true, 12),
+    ] {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let place = popups::workspace_place(stacked);
+            let bounds = on_the_screen(what, place.size);
+            check_card(what, all, "workspace-switcher", bounds, |_| true, &[]);
+        };
+        // The dots say nothing that is drawn: it is the surface and the pill that have to fit.
+        let draw = || {
+            let mut s = on_screen(session());
+            s.workspace_popup = Some((count, 3));
+            s.strip.stacked = stacked;
+            let make = |session, cmds| Popup {
+                session,
+                cmds,
+                shown: true,
+                alt: false,
+            };
+            let size = popups::workspace_place(stacked).size;
+            Surface::new(make, popups::workspace_view, size, s)
+                .runtime
+                .elements()
+        };
+        for text_scale in [1.0, LARGE] {
+            shell::set_look(Look {
+                text_scale,
+                ..Look::default()
+            });
+            check(&format!("{what} at {text_scale}"), &draw());
+            shell::set_look(Look::default());
+        }
+    }
+}
+
+/// The input sources, or the ways to use the monitors, as a chooser that is shown, on a surface
+/// as wide as the screen, as they are.
+fn chosen_from(
+    session: Session,
+    chooser: impl Fn(Cmds) -> Chooser,
+    view: fn(&Chooser, &mut Cx<Chooser>) -> El,
+    size: (f32, f32),
+) -> Vec<ElementInfo> {
+    let make = |session, cmds| {
+        let mut chooser = chooser(cmds);
+        chooser.session = session;
+        chooser
+    };
+    Surface::new(make, view, size, session).runtime.elements()
+}
+
+#[test]
+fn the_input_source_switcher_fits_with_large_text() {
+    let items = [
+        ("English (United States)", "en"),
+        ("Deutsch (Deutschland, Eliminierung von Totschlägen)", "de"),
+        ("Japanese (Kana Kanji)", "ja"),
+        ("Français (Canada, Clavier Multilingue Standard)", "fr"),
+    ];
+    let s = || Session {
+        input: crate::input::InputState {
+            switcher: Some(crate::input::Switcher {
+                items: items.map(|(n, s)| (n.into(), s.into())).into(),
+                chosen: 1,
+                shown: true,
+                number: 1,
+            }),
+            ..Default::default()
+        },
+        ..on_screen(session())
+    };
+    let check = |what: &str, all: &[ElementInfo]| {
+        let bounds = on_the_screen(what, (SCREEN.0, input_views::switcher_height()));
+        check_card(
+            what,
+            all,
+            "sources",
+            bounds,
+            |_| true,
+            &["source-0", "source-3"],
+        );
+    };
+    grows_checked("input sources", check, || {
+        let size = (SCREEN.0, input_views::switcher_height());
+        chosen_from(s(), Chooser::new, input_views::switcher, size)
+    });
+}
+
+#[test]
+fn the_monitor_chooser_fits_with_large_text() {
+    for (what, has_builtin) in [("two ways to use monitors", false), ("all four", true)] {
+        let items = crate::monitor_switch_rules::items(has_builtin);
+        let s = || Session {
+            monitors: Some(monitors::Choice {
+                items: items.clone(),
+                chosen: 1,
+                shown: true,
+                number: 1,
+            }),
+            ..on_screen(session())
+        };
+        let check = |what: &str, all: &[ElementInfo]| {
+            let bounds = on_the_screen(what, (SCREEN.0, monitors::height()));
+            check_card(
+                what,
+                all,
+                "monitors",
+                bounds,
+                |_| true,
+                &["monitors-0", "monitors-1"],
+            );
+        };
+        grows_checked(what, check, || {
+            let size = (SCREEN.0, monitors::height());
+            chosen_from(s(), monitors::chooser, monitors::view, size)
+        });
+    }
+}
+
+// The overview: what is found, the app grid and an open folder.
+
+const LONG_APP: &str = "GNU Image Manipulation Program and Its Plug-in Collection";
+const LONG_HIT: &str = "Export “Holiday photographs from the mountains 2026.xcf” as a PNG image in the Pictures folder of your home";
+const LONG_ABOUT: &str =
+    "Exports the visible layers of the image to a file in your Pictures folder, ready to share";
+const LONG_FOLDER: &str = "Administrative Tools and Other Things for the System";
+
+fn long_app(id: &str) -> crate::session::App {
+    app(id, LONG_APP)
+}
+
+#[test]
+fn the_overviews_search_results_fit_with_large_text() {
+    use crate::results::{Hit, Program, Section};
+    let hit = |id: &str, name: &str, about: &str| Hit {
+        id: id.into(),
+        name: name.into(),
+        about: Some(about.into()),
+        icon: None,
+    };
+    let s = || {
+        let mut s = on_screen(session());
+        s.searching = true;
+        s.apps = Same::new(vec![long_app("gimp"), app("calc", "Calculator")]);
+        s.launcher.results = Same::new(vec![Section {
+            program: Program::App(0),
+            app: "gimp".into(),
+            icon: None,
+            hits: vec![
+                hit("one", LONG_HIT, LONG_ABOUT),
+                hit("two", "Colour", "A setting"),
+            ],
+        }]);
+        s
+    };
+    let check = |what: &str, all: &[ElementInfo]| {
+        let bounds = on_the_screen(what, overview::search_size(&s()));
+        // The search field is above it.
+        let cut = [LONG_APP, LONG_HIT, LONG_ABOUT];
+        let found = |e: &ElementInfo| within(all, e, "found") && except(&cut)(e);
+        // The results scroll, and so may be out of sight.
+        check_card(what, all, "found", bounds, found, &[]);
+        elided(what, all, "found", &cut);
+        // Each result's lines are in its row.
+        for row in all
+            .iter()
+            .filter(|e| key_of(e).is_some_and(|k| k.starts_with("result-")))
+        {
+            for e in all.iter().filter(|e| e.text.is_some()) {
+                let under = std::iter::successors(e.parent, |at| all[*at].parent);
+                if under.into_iter().any(|at| std::ptr::eq(&all[at], row)) {
+                    assert!(inside(e.rect, row.rect), "{what}: {e:?} leaves {row:?}");
+                }
+            }
+        }
+    };
+    grows_checked("search results", check, || {
+        let make = |session, cmds| {
+            let mut search = Search::new(cmds, Keys::default());
+            _ = search.set(session);
+            search
+        };
+        let mut search = Surface::new(make, overview::search, overview::search_size(&s()), s());
+        search.runtime.update(Search::focus);
+        search.settle();
+        type_in(&mut search, "e");
+        search.runtime.elements()
+    });
+}
+
+/// Sixty apps with long names on three pages, and the first of them a folder with a long name.
+fn long_grid(folder_apps: usize) -> Session {
+    let mut s = super::launcher::with_folder(folder_apps);
+    s.screen = SCREEN;
+    s.apps = Same::new((0..60).map(|n| long_app(&super::launcher::id(n))).collect());
+    s.launcher.pages = Same::new(
+        s.launcher
+            .pages
+            .iter()
+            .map(|page| {
+                let rename = |item: &Item| match item {
+                    Item::Folder(f) => Item::Folder(crate::launcher::Folder {
+                        name: LONG_FOLDER.into(),
+                        ..f.clone()
+                    }),
+                    other => other.clone(),
+                };
+                page.iter().map(rename).collect()
+            })
+            .collect(),
+    );
+    s
+}
+
+#[test]
+fn the_app_grids_labels_fit_with_large_text() {
+    let check = |what: &str, all: &[ElementInfo]| {
+        let (width, height) = super::launcher::grid_size(&long_grid(12));
+        let bounds = on_the_screen(what, (width, height));
+        let cut = [LONG_APP, LONG_FOLDER];
+        // The pages beside the one in sight are drawn too.
+        let seen = |e: &ElementInfo| within(all, e, "page-0") && except(&cut)(e);
+        check_card(what, all, "pages", bounds, seen, &["folder-tools"]);
+        elided(what, all, "pages", &[LONG_FOLDER]);
+    };
+    grows_checked("app grid", check, || {
+        super::launcher::grid(long_grid(12)).runtime.elements()
+    });
+}
+
+#[test]
+fn an_open_folder_fits_with_large_text() {
+    let mut s = long_grid(12);
+    s.launcher.folder = Some("tools".into());
+    let check = |what: &str, all: &[ElementInfo]| {
+        let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+        let cut = [LONG_APP, LONG_FOLDER];
+        let seen = |e: &ElementInfo| within(all, e, "page-0") && except(&cut)(e);
+        check_card(what, all, "card", screen, seen, &["rename"]);
+        elided(what, all, "card", &[LONG_FOLDER]);
+    };
+    grows_checked("open folder", check, || {
+        super::launcher::sheet(s.clone()).runtime.elements()
+    });
+}
+
+// The screenshot and recording tool, which has the whole screen.
+
+const LONG_MIC: &str = "Jabra Evolve2 65 UC Wireless Headset – Hands-Free Telephony Microphone";
+const LONG_CAMERA: &str = "Logitech BRIO Ultra HD Webcam with Infrared Face Recognition Sensor";
+
+/// The tool open on the screen, recording or not, with its buttons pressed as `clicks` say.
+fn shooting(record: bool, clicks: &[&str]) -> Vec<ElementInfo> {
+    use super::tools::{frozen, open, rect};
+    let mut frozen = frozen();
+    for (output, _) in &mut frozen.screens {
+        output.rect = rect(output.rect.x, 0.0, f64::from(SCREEN.0), f64::from(SCREEN.1));
+    }
+    let mut s = on_screen(session());
+    s.shot.open = Some(Same::new(frozen));
+    (s.shot.records, s.shot.record) = (true, record);
+    s.shot.sources = crate::capture::Sources {
+        cameras: vec![(LONG_CAMERA.into(), LONG_CAMERA.into())],
+        microphones: vec![("alsa_input.usb".into(), LONG_MIC.into())],
+        camera: LONG_CAMERA.into(),
+        microphone: "alsa_input.usb".into(),
+        listed: true,
+    };
+    let make = |_, cmds| Tool::new(cmds);
+    let mut tool = Surface::new(make, screenshot::view, SCREEN, session());
+    open(&mut tool, s);
+    for key in clicks {
+        tool.click(key);
+    }
+    tool.runtime.elements()
+}
+
+#[test]
+fn the_screenshot_tools_panel_fits_with_large_text() {
+    let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+    for (what, record) in [("screenshot panel", false), ("recording panel", true)] {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let panel = |e: &ElementInfo| within(all, e, "screenshot-panel");
+            let answers = ["take-screen", "take-area", "capture"];
+            check_card(what, all, "screenshot-panel", screen, panel, &answers);
+        };
+        grows_checked(what, check, || shooting(record, &[]));
+    }
+}
+
+#[test]
+fn the_recording_sources_fit_with_large_text() {
+    let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+    let cut = [LONG_MIC, LONG_CAMERA];
+    let clicks = ["show-webcam", "record-microphone"];
+    let check = |what: &str, all: &[ElementInfo]| {
+        let card = |e: &ElementInfo| within(all, e, "sources-card") && except(&cut)(e);
+        check_card(what, all, "sources-card", screen, card, &["choose-camera"]);
+        elided(what, all, "sources-card", &cut);
+    };
+    grows_checked("recording sources", check, || shooting(true, &clicks));
+    for (what, picker) in [
+        ("camera choices", "choose-camera"),
+        ("microphone choices", "choose-microphone"),
+    ] {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let menu = |e: &ElementInfo| within(all, e, "sources-menu") && except(&cut)(e);
+            check_card(what, all, "sources-menu", screen, menu, &[]);
+        };
+        grows_checked(what, check, || {
+            shooting(true, &[clicks[0], clicks[1], picker])
+        });
     }
 }
