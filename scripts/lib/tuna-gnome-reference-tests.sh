@@ -848,6 +848,7 @@ function load({searches = Infinity, resizable = true} = {}) {
                     swipe.emit('update', controls._stateAdjustment.value);
                 } else {
                     controls._stateAdjustment.ease(1, {duration: 220, mode: 3});
+                    controls._appDisplay.ease({opacity: 200, duration: 100, mode: 3});
                     swipe.emit('end', 220, 1);
                 }
             },
@@ -1073,7 +1074,24 @@ for (const record of [...swipe.held, swipe.settled]) {
     assert.deepEqual(record.dash.rect, [1, 2, 7, 8]);
 }
 assert(!('search_entry' in show.samples[0]) && !('dash' in show.settled));
-assert.deepEqual(swipe.release, {duration_ms: 220, end_progress: 1});
+assert.deepEqual([swipe.release.duration_ms, swipe.release.end_progress], [220, 1]);
+// The release's ease and its companion are held and seeked to each sample.
+assert.deepEqual(swipe.release.transitions, [
+    {target: 'FakeAdjustment', property: 'value', duration_ms: 220, mode: 'EASE_OUT_QUAD', delay_ms: 0, since_ms: 0},
+    {target: 'FakeActor', property: 'opacity', duration_ms: 100, mode: 'EASE_OUT_QUAD', delay_ms: 0, since_ms: 0},
+]);
+const releaseTimes = [0, 50, 100, 150, 200, 250, 300, 350, 400];
+assert.deepEqual(swipe.release.samples.map(s => s.t_ms), releaseTimes);
+const from = swipe.held[1].state;
+assert.deepEqual(swipe.release.samples.map(s => s.state),
+    releaseTimes.map(t => from + (1 - from) * Math.min(t, 220) / 220));
+assert.equal(swipe.release.samples.at(-1).app_display.opacity, 200);
+for (const record of swipe.release.samples) {
+    assert.deepEqual(record.search_entry.rect, [1, 2, 5, 6]);
+    assert.deepEqual(record.dash.rect, [1, 2, 7, 8]);
+    assert.equal(readFileSync(`${out}/${record.png}`, 'utf8'), 'fake frame');
+}
+assert.equal(swipe.release.samples[1].png, 'overview-app-grid-swipe-release-0050.png');
 assert.equal(swipe.settled.png, 'overview-app-grid-swipe-settled.png');
 assert.equal(swipe.settled.state, 1);
 assert.equal(fake.swipe.handlers.size, 0);

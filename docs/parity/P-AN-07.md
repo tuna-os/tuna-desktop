@@ -421,7 +421,7 @@ Needs a new GNOME 51 capture:
 
 - the panel under a folder shade, its buttons' 150 ms pill and a fade reversed part way (held to the source only);
 - the thumbnail strip appearing or going, a thumbnail change together with an arrival, with a switch of the active workspace, or adding and removing at once;
-- the frames of a held app grid swipe's release, for the grid, the search entry and the dash (held to the source's curve);
+- the frames of a held app grid swipe's release, for the grid, the search entry and the dash (held to the source's curve): the capture now samples them at 0 to 400 ms (`overview-transitions.js`, `heldSwipe`), but it has not been run, and neither Tuna nor Runa has been compared with them;
 - the other interruptions held by unit tests only, among them a drag back to a dash slot whose room is closing;
 - the dash's 300 ms hover timeout and the preview overlay's 750 ms idle timeout;
 - the icon of a dragged preview.
