@@ -474,15 +474,10 @@ pub(crate) mod tests {
         c.answer(typed());
         assert_eq!(c.answers(), [(7, "hunter2".to_owned())]);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tuna_shell_control::features::encode;
 
     #[test]
     fn only_the_compositor_says_that_a_passkey_was_added() {
+        use tuna_shell_control::features::encode;
         let mut auth = Auth::default();
         assert!(!auth.passkey, "nothing is offered before it says so");
         let said = |available| encode(&LocalPasskey { available }).unwrap();
