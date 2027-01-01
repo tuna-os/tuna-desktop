@@ -667,7 +667,7 @@ real SSSD behind GDM has not been tested.
 | PIN | `kanidm-hsm-crypto` (MPL-2.0, Rust), TPM lockout | no TPM, no PIN | setup UI |
 | OIDC device / browser | `openidconnect`, `oauth2` (MIT, Rust); GOA fork loopback | Spindle issues no ID token | provider profiles; Matrix device grant |
 | FIDO2 login | pam_u2f, libfido2 (BSD-2, C); homed FIDO2; GNOME passkey prompt | no key ↔ IdP-user binding | broker enrolment; `passkey` mechanism |
-| Passkeys for apps | credentialsd (LGPL-3.0), libwebauthn (LGPL-2.1+), portal #1889 | no TPM platform authenticator; experimental | Ohio experiment; consent UI |
+| Passkeys for apps | credentialsd (LGPL-3.0), libwebauthn (LGPL-2.1+), portal #1889 | no TPM platform authenticator; experimental | [a browser host](../passkeys.md), opt-in in Ohio |
 | TPM2 secrets | tpm2-tss (BSD-2), `tss-esapi` (Apache-2.0), systemd-creds | none | sealing policy matched to disk unlock |
 | Smartcard | OpenSC, p11-kit, GDM `gdm-smartcard` | IdP cert mapping | none at first |
 | Fingerprint | fprintd (GPL-2.0) | no keyring or home unlock | none |
@@ -698,7 +698,7 @@ real SSSD behind GDM has not been tested.
    (#1702); a TPM-bound unlock is to be proposed to oo7.
 4. **Platform passkeys are early.** credentialsd calls itself a proposal,
    the portal is experimental and unreleased, and the TPM authenticator is
-   planned.
+   planned. Ohio ships it opt-in, for browsers only: [passkeys.md](../passkeys.md).
 5. **homed and IdP users** do not compose today: two sources of user
    records for one UID.
 6. **Maintenance.** The broker parses network input as a privileged-adjacent
