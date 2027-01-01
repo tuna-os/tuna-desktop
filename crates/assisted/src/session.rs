@@ -194,7 +194,6 @@ pub(crate) struct Link {
 /// One side of a live session. Dropping it ends the session.
 ///
 /// The endpoint refuses every other connection for as long as it lasts.
-#[derive(Debug)]
 pub struct Session {
     role: Role,
     endpoint: Endpoint,
@@ -391,6 +390,17 @@ impl Session {
     /// Ends the session. [`event`](Self::event) reports it.
     pub fn end(&self) {
         self.stop.send_replace(true);
+    }
+}
+
+/// Neither the endpoint nor the connection: an endpoint's `Debug` holds its
+/// relay's access token.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("role", &self.role)
+            .field("ended", &self.ended)
+            .finish_non_exhaustive()
     }
 }
 

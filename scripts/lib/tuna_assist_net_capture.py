@@ -316,6 +316,12 @@ def analyze_probes(packets, victim, subnet, on, off, control=False):
     return violations, reached
 
 
+def dropped_some(listed):
+    """Whether an `nft list` of a router's chain shows a counter that counted a
+    packet. A listing with no counter shows nothing."""
+    return any(int(count) for count in re.findall(r"counter packets (\d+) ", listed))
+
+
 # How many datagrams each way between the two NATs show a session on a direct
 # path: each side sends `alive` twice a second, so this is a few seconds of it.
 DIRECT_DATAGRAMS = 5
