@@ -42,9 +42,12 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::NotInstalled => {
-                f.write_str("Dictation is not ready: Hex is still being installed")
-            }
+            // It may be on its way: an image can install it at first login.
+            Error::NotInstalled => write!(
+                f,
+                "Dictation needs Hex: install {APP_ID} from FlatPark, \
+                 or wait if it is still installing"
+            ),
             Error::NoModel => f.write_str(
                 "Getting dictation ready: downloading the speech model. \
                  This happens once",
@@ -601,6 +604,13 @@ mod tests {
             })
         );
         assert_eq!(parse_status(""), None);
+    }
+
+    #[test]
+    fn a_missing_hex_says_how_to_get_it() {
+        let message = Error::NotInstalled.to_string();
+        let advice = format!("install {APP_ID} from FlatPark");
+        assert!(message.contains(&advice), "{message}");
     }
 
     #[test]
