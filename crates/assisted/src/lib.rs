@@ -51,6 +51,7 @@ mod host;
 mod input;
 mod interfaces;
 mod internet;
+#[cfg(test)] // Step 4 calls it; until then only tests do.
 mod internet_path;
 mod mdns;
 mod portal;

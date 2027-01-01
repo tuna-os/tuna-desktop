@@ -32,7 +32,6 @@ const ONLINE: Duration = Duration::from_secs(10);
 /// The host of `invitation` over the relay of `setting`, reached by its
 /// [endpoint key](PairingHost::endpoint_key). It is returned once the relay has
 /// taken it. It is never announced on the LAN.
-#[cfg(test)] // Step 4 calls it; until then only tests do.
 pub(crate) async fn host<S: IdentitySigner + 'static>(
     invitation: Invitation,
     signer: S,
@@ -46,7 +45,6 @@ pub(crate) async fn host<S: IdentitySigner + 'static>(
 /// One run against the host of `invitation`, through the relay of `setting`,
 /// keeping the session. The endpoint's key is new for every call, and it never
 /// retries.
-#[cfg(test)] // Step 4 calls it; until then only tests do.
 pub(crate) async fn join(
     invitation: InternetInvitation,
     signer: &impl IdentitySigner,

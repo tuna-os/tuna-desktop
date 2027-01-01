@@ -53,6 +53,7 @@ impl InternetInvitation {
     }
 
     /// The host's key, the identifier and the code, which a run takes.
+    #[cfg(test)] // Only the internet_path tests use it, until step 4 calls it.
     pub(crate) fn into_parts(self) -> (EndpointId, [u8; 16], InvitationCode) {
         (self.host, self.id, self.code)
     }
