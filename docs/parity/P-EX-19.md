@@ -28,18 +28,14 @@
 - runa:remote_drops_a_search_with_its_extension_or_its_link
 - runa:remote_asks_no_disabled_revoked_or_quarantined_extension
 - cargo:a_sensitive_grant_is_listed_with_its_prefix_until_revoked
-- cargo:device_search_matches_every_word_in_either_name
-- cargo:device_search_is_bounded_with_names_that_start_with_the_word_first
-- cargo:device_search_leaves_out_what_has_no_files_to_open
-- cargo:device_search_finds_nothing_unless_connected
-- cargo:a_chosen_device_opens_over_sftp_at_its_current_address
 - proof:S-RUNA-EXTENSIONS
 
 **Evidence:**
 
+Ohio ships Tailscale (tuna-os/ohio `extensions/`) and runs its unit tests; the proofs here run it at a pinned commit.
 The broker session matches the prefix and builds what is sent (`crates/extension/src/broker.rs`, `Session::search`); the overview draws the answer under the extension's name (`crates/shell-gtk/src/extension_search.rs`);
 in the nested proof the sample extension is sent nothing for a search without its prefix and only the words after it otherwise, its row reports back when chosen, and the row goes when the extension is disabled.
 With the opt-in standalone broker (P-EX-BROKER) a search crosses its link only for an extension it addresses, under the same session checks; its nested proof covers the prefix, the row and the choice.
 The Extensions window marks the capability as sensitive and asks before turning the extension on; that dialog is covered by a widget unit test, not by the nested proof.
-The Tailscale port answers `ts <device>` with the tailnet's online devices (`crates/extension-ports/src/tailscale/search.rs`); the nested proof finds the stand-in's device only with the prefix, and `runa/extensions` does both in Runa, the sample extension's search and the device's, and checks the address that Files is asked to open (G-RUNA-EXTENSION-SEARCH).
+The Tailscale port answers `ts <device>` with the tailnet's online devices (tuna-os/ohio `extensions/src/tailscale/search.rs`); the nested proof finds the stand-in's device only with the prefix, and `runa/extensions` does both in Runa, the sample extension's search and the device's, and checks the address that Files is asked to open (G-RUNA-EXTENSION-SEARCH).
 [docs/extensions.md](../extensions.md#answering-searches), [security-model.md](../security-model.md#extension-search)

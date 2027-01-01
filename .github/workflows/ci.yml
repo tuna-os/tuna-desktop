@@ -645,9 +645,6 @@ jobs:
       - run: python3 scripts/tests/test_geoclue_fixture.py
       - run: python3 scripts/tests/test_core_apps_legs.py
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
-      # The Tailscale extension's Nautilus plugin against a fake LocalAPI;
-      # the system interpreter, so PyGObject's settings checks run where present.
-      - run: /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # The cloud drive's Nautilus plugin on a stand-in bus (#1979).
       - run: /usr/bin/python3 scripts/tests/test_nautilus_clouddrive.py
       # The plain helpers of the cloud drive's installed-Flatpak proof (ADR 0020, 3g-1).
@@ -1020,14 +1017,6 @@ jobs:
       - run: python3 scripts/lib/transition-package-policy-tests.py
       - run: python3 scripts/lib/legacy-upgrade-evidence-tests.py
       - run: scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb
-      # The Tailscale extension's Nautilus plugin as the .deb installs it,
-      # against a fake LocalAPI (docs/extension-ports.md "Tailscale").
-      - name: Test the packaged Nautilus Tailscale plugin
-        run: |
-          plugin_root="$(mktemp -d)"
-          dpkg-deb -x package-artifacts/*.deb "$plugin_root"
-          TUNA_NAUTILUS_TAILSCALE_PLUGIN="$plugin_root/usr/share/nautilus-python/extensions/tuna-tailscale.py" \
-            /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # Install with declared dependencies in a clean distro image; runner
       # development libraries must not conceal missing package dependencies.
       # Its last check starts tuna-identityd from the packaged D-Bus
@@ -2875,6 +2864,7 @@ jobs:
         run: |
           cargo build --locked -p tuna-compositor
           cargo build --locked -p tuna-extension -p tuna-extension-ports --bins
+          scripts/tuna-ohio-extensions
           runa/setup
           cd runa && cargo build --locked --bin runa-tuna
       # The time from login to a usable desktop, with ten apps coming back and
@@ -3576,6 +3566,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports -p tuna-extensions-app
+          scripts/tuna-ohio-extensions
           cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example protocol-probe
       # Qualify sound gates before unrelated full-shell stages can stop them.
       - name: Prove visual bells and output-slider feedback independently
@@ -3596,8 +3587,8 @@ jobs:
         run: |
           scripts/tuna-gtk-shell-proof --extensions-only --artifacts extension-screenshot-artifacts
           scripts/tuna-extension-screenshots collect extension-screenshot-artifacts
-          if [[ -n "$(git status --porcelain share/tuna/extensions/screenshots)" ]]; then
-            echo "::warning::Extension screenshots changed: commit the extension-screenshots artifact over share/tuna/extensions/screenshots."
+          if [[ -n "$(git -C target/ohio-extensions status --porcelain)" ]]; then
+            echo "::warning::Extension screenshots changed: commit the extension-screenshots artifact over extensions/share/tuna/extensions/screenshots in tuna-os/ohio."
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
         id: extension_screenshots
@@ -3613,11 +3604,7 @@ jobs:
         if: matrix.shard == 5 && steps.extension_screenshots.outputs.changed == 'true'
         with:
           name: extension-screenshots
-          path: share/tuna/extensions/screenshots/
-      # The gtk-shell proofs compare the source tree: leave it as checked out.
-      - name: Restore the committed screenshots
-        if: matrix.shard == 5
-        run: git checkout -- share/tuna/extensions/screenshots && git clean -fdq share/tuna/extensions/screenshots
+          path: target/ohio-extensions/extensions/share/tuna/extensions/screenshots/
       # The full proof's gates, one part per shard (--shard, see the
       # script's --help); shard 5 runs only independent proofs.
       - name: Run the GTK shell proof's gates, one part per shard
@@ -5152,12 +5139,11 @@ jobs:
           done
           test -f /usr/share/wayland-sessions/tuna.desktop
           test -f /etc/pam.d/tuna-lock-smartcard
-          # Every extension port the crate declares, with the shipped
-          # manifests, schemas and icons (#1983).
+          # Every extension the crate declares, with the shipped manifests
+          # and schemas (#1983).
           {
             sed -n 's|^name = "\(tuna-ext-[^"]*\)"$|/usr/libexec/tuna-extensions/\1|p' crates/extension-ports/Cargo.toml
             printf '/usr/%s\n' share/tuna/extensions/*.toml share/tuna/extensions/schemas/*.gschema.xml
-            find share/tuna/extensions/icons -type f -printf '/usr/%p\n'
             echo /usr/share/tuna/extensions/schemas/gschemas.compiled
           } | sort > /tmp/ports-expected
           rpm -qlp fedora-rpms/tuna-desktop-[0-9]*.x86_64.rpm | sort > /tmp/rpm-files

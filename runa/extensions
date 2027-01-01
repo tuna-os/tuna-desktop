@@ -17,7 +17,7 @@ ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
 ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
 # shellcheck source=runa/data/extension-tree.sh
 . "$root/runa/data/extension-tree.sh"
-cp "$root"/share/tuna/extensions/schemas/*.gschema.xml "$dir/schemas/"
+cp "$root"/share/tuna/extensions/schemas/*.gschema.xml "$ports"/share/tuna/extensions/schemas/*.gschema.xml "$dir/schemas/"
 glib-compile-schemas "$dir/schemas"
 
 name=runa-extensions-$$
@@ -72,7 +72,7 @@ before() {
     b=$(grep -F -m1 "\"$2\"" <<<"$all" | cut -d: -f1)
     [ "$a" -lt "$b" ]
 }
-# port ID PROGRAM ENV...: the manifest of one of Tuna's, started with what points it at stand-ins.
+# port ID PROGRAM ENV...: the manifest of one of Ohio's, started with what points it at stand-ins.
 port() {
     local id=org.tuna.extensions.$1 program=$2; shift 2
     printf '#!/bin/sh\nexport GSETTINGS_BACKEND=keyfile TUNA_EXTENSION_SCHEMA_DIR="%s"\n%s\nexec "%s"\n' \
@@ -80,7 +80,7 @@ port() {
     chmod +x "$dir/$program"
     sed -e "s|^exec = .*|exec = \"$dir/$program\"|" \
         -e "s|^fs-read = \[|&\"$dir\", \"$exts\", \"$home\", |" \
-        "$root/share/tuna/extensions/$id.toml" >"$manifests/$id.toml.new"
+        "$ports/share/tuna/extensions/$id.toml" >"$manifests/$id.toml.new"
     mv "$manifests/$id.toml.new" "$manifests/$id.toml"
 }
 # peer NAME MODE CAPABILITIES: one that behaves as MODE says.
@@ -194,7 +194,7 @@ escape
 check "Escape closes it" hides "Ambient Level"
 
 # Tailscale
-fixtures=$root/crates/extension-ports/src/tailscale/fixtures
+fixtures=$ports/src/tailscale/fixtures
 cp "$fixtures/status.json" "$dir/ts/status.json"
 jq --arg u "$(id -un)" '.OperatorUser = $u' "$fixtures/prefs.json" >"$dir/ts/prefs.json"
 printf '[]' >"$dir/ts/profiles.json"

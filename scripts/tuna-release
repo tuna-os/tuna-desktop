@@ -124,9 +124,9 @@ install -Dm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-pr
     "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
 install -Dm0644 share/dbus-1/services/org.tuna.Extensions.service \
     "$STAGE/usr/share/dbus-1/services/org.tuna.Extensions.service"
-# Extension ports (docs/extension-ports.md): one binary and manifest per
-# port, and the upstream schemas they read in place, compiled into their
-# own directory.
+# Tuna's own extensions (docs/extension-ports.md): one binary and manifest
+# each, and their schemas, compiled into their own directory. Ohio's come from
+# tuna-os/ohio.
 for port in target/release/tuna-ext-*; do
     [ -x "$port" ] && [ -f "$port" ] || continue
     install -Dm0755 "$port" "$STAGE/usr/libexec/tuna-extensions/$(basename "$port")"
@@ -142,19 +142,10 @@ done
 if [ -d "$STAGE/usr/share/tuna/extensions/schemas" ]; then
     glib-compile-schemas --strict "$STAGE/usr/share/tuna/extensions/schemas"
 fi
-# Icons the ports show (a hicolor tree the shell searches after the theme).
-install -d "$STAGE/usr/share/tuna/extensions/icons"
-cp -a share/tuna/extensions/icons/. "$STAGE/usr/share/tuna/extensions/icons/"
-# The Tailscale extension's Files menu (docs/extension-ports.md "Tailscale"),
-# loaded by nautilus-python where it is installed.
-install -Dm0644 share/nautilus-python/extensions/tuna-tailscale.py \
-    "$STAGE/usr/share/nautilus-python/extensions/tuna-tailscale.py"
 # The cloud drive's Files menu (Open in Browser, Copy Link, Version History;
 # docs/adr/0020-cloud-drive-service.md), inert while the service is not running.
 install -Dm0644 share/nautilus-python/extensions/tuna-clouddrive.py \
     "$STAGE/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
-install -d "$STAGE/usr/share/tuna/extensions/screenshots"
-cp -a share/tuna/extensions/screenshots/. "$STAGE/usr/share/tuna/extensions/screenshots/"
 install -d "$STAGE/usr/share/tuna-desktop/icons"
 cp -a share/tuna-desktop/icons/. "$STAGE/usr/share/tuna-desktop/icons/"
 # Git checkouts may be group-writable under umask 002; package data must not

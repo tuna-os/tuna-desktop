@@ -1,9 +1,8 @@
 # shellcheck shell=sh
 # Sourced by scripts/tuna-gtk-shell-proof: the extensions' listing
-# pictures (share/tuna/extensions/screenshots, docs/extensions.md
-# "Screenshots") and the gates for the ports that had none. Every picture
+# pictures (docs/extensions.md "Screenshots") and the gates for the ports that had none. Every picture
 # is taken inside a gate, after its assertions, so it shows proven
-# behaviour. scripts/tuna-extension-screenshots copies them into the tree.
+# behaviour. scripts/tuna-extension-screenshots copies them into Ohio's tree.
 
 # extension_shot ID NAME left|center|right [HEIGHT]: an 800-pixel-wide
 # cut of the top of the screen, where the shell draws what extensions add,
@@ -34,14 +33,13 @@ Image.open(sys.argv[1]).convert("RGB").crop((x, 0, x + 800, int(sys.argv[4]))).s
 port_start() {
     port_id="$1"
     port_bin="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/$2"
-    [ -x "$port_bin" ] || port_bin="/usr/libexec/tuna-extensions/$2"
     port_schema="$3"
     shift 3
     port_dir="$ARTIFACTS/$port_id"
     port_manifest="$XDG_DATA_HOME/tuna/extensions/$port_id.toml"
     mkdir -p "$port_dir/schemas" "$XDG_DATA_HOME/tuna/extensions"
     if [ -n "$port_schema" ]; then
-        cp "$ROOT/share/tuna/extensions/schemas/$port_schema.gschema.xml" "$port_dir/schemas/"
+        cp "$PORTS/share/tuna/extensions/schemas/$port_schema.gschema.xml" "$port_dir/schemas/"
         glib-compile-schemas "$port_dir/schemas"
     fi
     {
@@ -56,7 +54,7 @@ port_start() {
     # wrapper, stand-ins and keyfile settings, and the built binary.
     sed -e "s|^exec = .*|exec = \"$port_dir/wrapper\"|" \
         -e "s|^fs-read = \[|&\"$ARTIFACTS\", \"$(dirname "$port_bin")\", |" \
-        "$ROOT/share/tuna/extensions/$port_id.toml" >"$port_manifest"
+        "$PORTS/share/tuna/extensions/$port_id.toml" >"$port_manifest"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$port_id']"
 }
 
@@ -90,13 +88,6 @@ port_press() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$port_dir/a11y.json" 20 --press "$1" >/dev/null 2>&1
 }
 
-# Installed, the package's own manifests shadow the user copies the
-# stand-ins need, so these gates run on source builds only.
-port_skip() {
-    [ "$INSTALLED_PACKAGE" = 1 ] || [ "$GRID_CANCEL_ONLY" = 1 ] || return 1
-    echo "tuna-gtk-shell-proof: $1 skipped (source build only)"
-}
-
 # manifest_sandboxed FILE: it declares [sandbox] and reads dconf settings.
 # Whether Landlock is in force depends on the runner's kernel.
 manifest_sandboxed() {
@@ -110,7 +101,7 @@ manifest_talks_to() {
 }
 
 syncthing_gate() {
-    port_skip G-EXT-SYNCTHING && return 0
+    ports_skip G-EXT-SYNCTHING && return 0
     st_dir="$ARTIFACTS/syncthing-standin"
     mkdir -p "$st_dir/bin" "$st_dir/www/rest/noauth"
     printf '{"status": "OK"}' >"$st_dir/www/rest/noauth/health"
@@ -136,7 +127,7 @@ syncthing_gate() {
 }
 
 budslink_gate() {
-    port_skip G-EXT-BUDSLINK && return 0
+    ports_skip G-EXT-BUDSLINK && return 0
     bl_dir="$ARTIFACTS/budslink-standin"
     mkdir -p "$bl_dir"
     "$PY" "$ROOT/scripts/lib/tuna-budslink-mock.py" >"$bl_dir/mock.log" 2>&1 &
@@ -182,7 +173,7 @@ power_status_start() {
     mkdir -p "$TUNA_SYSTEM_STATUS_ROOT/proc" "$TUNA_SYSTEM_STATUS_ROOT/run/ostree" "$ps_dir/schemas"
     echo "3600.00 3600.00" >"$TUNA_SYSTEM_STATUS_ROOT/proc/uptime"
     touch -d "$1 days ago" "$TUNA_SYSTEM_STATUS_ROOT/run/ostree/staged-deployment"
-    cp "$ROOT/share/tuna/extensions/schemas/org.tuna.extensions.power-status.gschema.xml" "$ps_dir/schemas/"
+    cp "$PORTS/share/tuna/extensions/schemas/org.tuna.extensions.power-status.gschema.xml" "$ps_dir/schemas/"
     glib-compile-schemas "$ps_dir/schemas"
     GSETTINGS_SCHEMA_DIR="$ps_dir/schemas" gsettings set org.tuna.extensions.power-status power-button "$2"
     port_start org.tuna.extensions.PowerStatus tuna-ext-power-status org.tuna.extensions.power-status
@@ -250,7 +241,7 @@ sys.exit(want < 400 or max(found.values()) > want // 10)' "$ps_dir/$1.png" "$1" 
 }
 
 power_status_gate() {
-    port_skip G-EXT-POWER-STATUS && return 0
+    ports_skip G-EXT-POWER-STATUS && return 0
     ps_dir="$ARTIFACTS/power-status-standin"
     mkdir -p "$ps_dir"
     # Staged just now: a yellow top-bar icon.

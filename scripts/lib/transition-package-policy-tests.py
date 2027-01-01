@@ -79,7 +79,6 @@ for name in {' '.join(files)}; do
     chmod 0644 "$1/$name"
 done
 ''' for script, files in (('tuna-mic-model', MIC_MODEL_FILES),)}
-NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
 NAUTILUS_CLOUDDRIVE = 'usr/share/nautilus-python/extensions/tuna-clouddrive.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
@@ -215,7 +214,6 @@ int main(int argc, char **argv) {
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
-                           (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
                            (NAUTILUS_CLOUDDRIVE, (ROOT / 'share/nautilus-python/extensions/tuna-clouddrive.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1

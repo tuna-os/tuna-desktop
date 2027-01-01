@@ -232,39 +232,39 @@ fn list_settings_shows_the_allowlist_and_typed_keys() {
 fn extensions_are_switched_through_enabled_extensions() {
     let f = fixture();
     let list = f.ok("list_extensions", json!({}));
-    let tailscale = list["extensions"]
+    let quota = list["extensions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["id"] == "org.tuna.extensions.Tailscale")
+        .find(|e| e["id"] == "org.tuna.extensions.AgentQuota")
         .expect("shipped manifest is found")
         .clone();
-    assert_eq!(tailscale["enabled"], false);
+    assert_eq!(quota["enabled"], false);
 
     let on = f.ok(
         "set_extension_enabled",
-        json!({"id": "org.tuna.extensions.Tailscale", "enabled": true}),
+        json!({"id": "org.tuna.extensions.AgentQuota", "enabled": true}),
     );
     assert_eq!(on["was_enabled"], false);
     assert!(on["granted_capabilities"]
         .as_array()
         .unwrap()
-        .contains(&json!("send-notification")));
+        .contains(&json!("add-panel-menu")));
     assert_eq!(on["undo"]["arguments"]["enabled"], false);
     let list = f.ok("list_extensions", json!({}));
     assert!(list["extensions"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|e| e["id"] == "org.tuna.extensions.Tailscale" && e["enabled"] == true));
+        .any(|e| e["id"] == "org.tuna.extensions.AgentQuota" && e["enabled"] == true));
 
     let off = f.ok(
         "set_extension_enabled",
-        json!({"id": "org.tuna.extensions.Tailscale", "enabled": false}),
+        json!({"id": "org.tuna.extensions.AgentQuota", "enabled": false}),
     );
     assert_eq!(
         off["old_enabled_extensions"],
-        json!(["org.tuna.extensions.Tailscale"])
+        json!(["org.tuna.extensions.AgentQuota"])
     );
 
     // Only installed ids.

@@ -256,9 +256,9 @@ package() {
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
     install -Dm0644 "$root/share/dbus-1/services/org.tuna.Extensions.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tuna.Extensions.service"
-    # Extension ports (docs/extension-ports.md): one binary and manifest
-    # per port, and the upstream schemas they read in place, compiled
-    # into their own directory.
+    # Tuna's own extensions (docs/extension-ports.md): one binary and
+    # manifest each, and their schemas, compiled into their own directory.
+    # Ohio's come from tuna-os/ohio.
     local port manifest schema
     for port in "$target"/tuna-ext-*; do
         [[ -x "$port" && -f "$port" ]] || continue
@@ -275,23 +275,11 @@ package() {
     if [[ -d "$pkgdir/usr/share/tuna/extensions/schemas" ]]; then
         glib-compile-schemas --strict "$pkgdir/usr/share/tuna/extensions/schemas"
     fi
-    # Icons the ports show (a hicolor tree the shell searches after the
-    # theme, docs/extensions.md "Icons").
-    install -d "$pkgdir/usr/share/tuna/extensions/icons"
-    cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
-    # The Tailscale extension's Files menu (Send to Tailscale Device, Share
-    # on Tailnet; docs/extension-ports.md "Tailscale"), loaded by
-    # nautilus-python where it is installed and inert while the extension is off.
-    install -Dm0644 "$root/share/nautilus-python/extensions/tuna-tailscale.py" \
-        "$pkgdir/usr/share/nautilus-python/extensions/tuna-tailscale.py"
     # The cloud drive's Files menu (Open in Browser, Copy Link, Version
     # History; docs/adr/0020-cloud-drive-service.md), inert while the service
     # is not running.
     install -Dm0644 "$root/share/nautilus-python/extensions/tuna-clouddrive.py" \
         "$pkgdir/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
-    # Listing pictures the manifests name (docs/extensions.md, "Screenshots").
-    install -d "$pkgdir/usr/share/tuna/extensions/screenshots"
-    cp -a "$root/share/tuna/extensions/screenshots/." "$pkgdir/usr/share/tuna/extensions/screenshots/"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.

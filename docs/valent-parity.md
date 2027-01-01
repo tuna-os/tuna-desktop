@@ -1,11 +1,11 @@
 # Valent compared with GSConnect
 
 The owner chose [Valent](https://github.com/andyholmes/valent) over
-GSConnect for phone integration ([extension ports](extension-ports.md#valent-tuna-extension)).
+GSConnect for phone integration ([extension ports](https://github.com/tuna-os/ohio/blob/testing/extensions/README.md#valent)).
 If Valent lacks something a daily driver needs, Tuna forks it
 (`tuna-os/valent`), builds the feature there, and upstreams it. The fork
 ships as `org.tunaos.valent` from FlatPark
-([Tuna's Valent build](extension-ports.md#valent-tuna-extension)). Small gaps
+([Tuna's Valent build](https://github.com/tuna-os/ohio/blob/testing/extensions/README.md#valent)). Small gaps
 that Valent's maintainer is already working on are tracked, not forked.
 
 **Sources.** Checked 2026-12-05 against:
@@ -61,7 +61,7 @@ that Valent's maintainer is already working on are tracked, not forked.
 | Pairing UX | Preferences window, plus a notification to accept | Main window, plus a notification to accept | ✓ | The tile's Pair New Device… opens it |
 | An external preferences action | ✓ (`preferences`) | ✗ (only `window`) | ✓ with tuna-os/valent | tuna-os/valent adds `app.preferences` (`feat(gnome)`). The tile uses it, and opens the main window with stock Valent |
 | Start at login and stay in the background | ✓ (shell extension) | ✓ (Background portal, `xdp`) | to verify | Routed through Tuna's portal backends (`gnome;gtk`). The Ohio e2e checks it |
-| Import a GSConnect pairing | n/a | ✗ | ✗ | Re-pair once ([migration](extension-ports.md#valent-tuna-extension)). A possible fork item: import GSConnect's identity certificate and paired devices |
+| Import a GSConnect pairing | n/a | ✗ | ✗ | Re-pair once ([migration](https://github.com/tuna-os/ohio/blob/testing/extensions/README.md#valent)). A possible fork item: import GSConnect's identity certificate and paired devices |
 
 ## What Tuna does about the gaps
 

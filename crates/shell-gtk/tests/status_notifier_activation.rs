@@ -93,11 +93,10 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
     }
 }
 
-/// The extension ports (docs/extension-ports.md): every binary
-/// `tuna-extension-ports` declares, with every shipped manifest, schema and
-/// icon, is in the .deb, Arch and RPM packages (#1983).
+/// Tuna's own extensions (docs/extension-ports.md): every binary
+/// `tuna-extension-ports` declares, with every shipped manifest and schema, is in the .deb, Arch and RPM packages (#1983).
 #[test]
-fn every_package_recipe_installs_the_extension_ports() {
+fn every_package_recipe_installs_tunas_extensions() {
     let mut files: Vec<(String, &str)> = read("crates/extension-ports/Cargo.toml")
         .lines()
         .filter_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
@@ -151,12 +150,8 @@ fn every_package_recipe_installs_the_extension_ports() {
                 "{recipe} does not install {source} into {dest}"
             );
         }
-        for line in [
-            "glib-compile-schemas --strict /usr/share/tuna/extensions/schemas",
-            "cp -a share/tuna/extensions/icons/. /usr/share/tuna/extensions/icons/",
-        ] {
-            assert!(text.lines().any(|l| l == line), "{recipe} lacks `{line}`");
-        }
+        let line = "glib-compile-schemas --strict /usr/share/tuna/extensions/schemas";
+        assert!(text.lines().any(|l| l == line), "{recipe} lacks `{line}`");
     }
 
     // rpmbuild packages only what %files lists.

@@ -284,7 +284,7 @@ name = "extension-ports"
 crates = ["tuna-extension-ports"]
 forbid = ["@wayland", "@gtk", "@pixbuf", "@wire", "@media", "@kms", "@x11", "@processes",
           "tuna-shell-host", "tuna-auth-prompt", "tuna-osk"]
-reason = """Ported extensions are ordinary extension processes: they reach the shell only through
+reason = """Tuna's own extensions are ordinary extension processes: they reach the shell only through
 the extension API, and their own services through GIO (GSettings, D-Bus) or local sockets. No
 display connection, toolkit or shell-control wire."""
 

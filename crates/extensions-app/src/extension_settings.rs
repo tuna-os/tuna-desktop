@@ -297,7 +297,7 @@ fn with_widget(mut r: SettingsRow, widget: &str) -> SettingsRow {
 // Custom Command Menu's command slots
 // ---------------------------------------------------------------------
 
-/// `command1` … `command99` (`crates/extension-ports/src/command_menu.rs`).
+/// `command1` … `command99` (tuna-os/ohio `extensions/src/command_menu.rs`).
 pub const COMMAND_SLOTS: u32 = 99;
 
 /// One `commandN` value: `(label, command, icon, visible)`.

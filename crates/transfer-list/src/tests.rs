@@ -630,46 +630,48 @@ fn extensions_are_read_back_and_matched_from_our_own_table() {
     assert_eq!(list.refused[0].why, Why::Repeated);
 }
 
-/// The table and the manifests of Tuna's ports name the same GNOME extensions.
+/// The extensions Ohio ships (tuna-os/ohio, `extensions/`) name these GNOME
+/// extensions in their manifests, and one of them asks for a sensitive
+/// permission, which is asked about here as the Extensions window does.
 #[test]
-fn every_port_is_in_the_table() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/tuna/extensions");
-    let mut ports = 0;
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "toml") {
-            continue;
-        }
-        let manifest = std::fs::read_to_string(&path).unwrap();
-        let Some(line) = manifest.lines().find(|l| l.starts_with("gnome-uuid")) else {
-            continue;
-        };
-        let id = path.file_stem().unwrap().to_str().unwrap();
-        for uuid in line.split('"').skip(1).step_by(2) {
-            let found = Extension::new(uuid).unwrap().equivalent();
-            assert_eq!(
-                found.map(|f| f.on),
-                Some(On::Port(match id {
-                    "org.tuna.extensions.Valent" => "org.tuna.extensions.Valent",
-                    "org.tuna.extensions.BudsLink" => "org.tuna.extensions.BudsLink",
-                    "org.tuna.extensions.CommandMenu" => "org.tuna.extensions.CommandMenu",
-                    "org.tuna.extensions.Syncthing" => "org.tuna.extensions.Syncthing",
-                    "org.tuna.extensions.Tailscale" => "org.tuna.extensions.Tailscale",
-                    "org.tuna.extensions.PowerStatus" => "org.tuna.extensions.PowerStatus",
-                    other => panic!("{other} is not in the table"),
-                })),
-                "{uuid}"
-            );
-        }
-        // What the Extensions window asks about is asked about here too.
-        let sensitive = manifest.contains("add-search-provider");
-        for uuid in line.split('"').skip(1).step_by(2) {
-            let found = Extension::new(uuid).unwrap().equivalent().unwrap();
-            assert_eq!(!found.consent.is_empty(), sensitive, "{uuid}");
-        }
-        ports += 1;
+fn ohios_extensions_are_in_the_table() {
+    for (uuid, id, sensitive) in [
+        ("valent@andyholmes.ca", "org.tuna.extensions.Valent", false),
+        (
+            "gsconnect@andyholmes.github.io",
+            "org.tuna.extensions.Valent",
+            false,
+        ),
+        (
+            "BudsLink-Companion@maniacx.github.com",
+            "org.tuna.extensions.BudsLink",
+            false,
+        ),
+        (
+            "custom-command-list@storageb.github.com",
+            "org.tuna.extensions.CommandMenu",
+            false,
+        ),
+        (
+            "syncthing-toggle@projectbluefin.io",
+            "org.tuna.extensions.Syncthing",
+            false,
+        ),
+        (
+            "tailscale-gnome-qs@tailscale-qs.github.io",
+            "org.tuna.extensions.Tailscale",
+            true,
+        ),
+        (
+            "power-status-color@projectbluefin.io",
+            "org.tuna.extensions.PowerStatus",
+            false,
+        ),
+    ] {
+        let found = Extension::new(uuid).unwrap().equivalent().unwrap();
+        assert_eq!(found.on, On::Port(id), "{uuid}");
+        assert_eq!(!found.consent.is_empty(), sensitive, "{uuid}");
     }
-    assert!(ports > 0);
 }
 
 #[test]

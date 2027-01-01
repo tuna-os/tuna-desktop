@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four in-tree manifests are ported (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9. Power Status, Valent and BudsLink declare it, each for the services it calls. Syncthing does not: `systemctl --user` needs the user manager's socket, which `dbus-talk` closes, and `dbus-talk` refuses `org.freedesktop.systemd1` because it can start unconfined programs. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB without swap, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). The remaining limits are listed in [Containment gaps to close first](../design/extensions-marketplace.md#containment-gaps-to-close-first). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
+**Owner:** Sandbox is opt-in per manifest (`[sandbox]`); extensions without the table run unconfined. Four of Ohio's manifests have it (Power Status, Syncthing, Valent and BudsLink); Tailscale, Command Menu and Tuna's Agent Quota stay unconfined for the reasons in [extensions](../extensions.md#in-tree-extensions). Unix sockets, including the session bus, are filtered only for a manifest that declares `dbus-talk`, and the real bus socket is closed only from Landlock ABI 9. Power Status, Valent and BudsLink declare it, each for the services it calls. Syncthing does not: `systemctl --user` needs the user manager's socket, which `dbus-talk` closes, and `dbus-talk` refuses `org.freedesktop.systemd1` because it can start unconfined programs. Each extension is also moved into a limited `app-tuna-ext-*.scope` (512 MiB without swap, 256 tasks, one CPU) best effort in `session.slice` (`app_scope::place_extension`). The remaining limits are listed in [Containment gaps to close first](../design/extensions-marketplace.md#containment-gaps-to-close-first). The Extensions window lists the declared needs and sandbox status; the no-shell fallback marks status unknown.
 
 **Tests:**
 
@@ -13,9 +13,6 @@
 - cargo:a_wrapper_needs_fs_read_for_what_it_execs
 - cargo:an_extension_without_a_sandbox_table_is_not_confined
 - cargo:sandbox_needs_parse_and_validate
-- cargo:ported_in_tree_manifests_declare_their_needs
-- cargo:power_status_reports_a_staged_update_under_its_sandbox
-- cargo:syncthing_reaches_only_its_declared_port_under_its_sandbox
 - cargo:extension_scopes_are_named_and_escaped_like_app_scopes
 - cargo:the_extension_scope_carries_its_limit_properties
 - cargo:a_memory_hog_is_killed_by_its_scope_and_counts_as_one_failure
@@ -35,6 +32,7 @@
 
 **Evidence:**
 
+Ohio ships Power Status, Syncthing, Valent and BudsLink (tuna-os/ohio `extensions/`) and runs their unit tests; the proofs here run them at a pinned commit.
 `crates/extension/src/sandbox.rs` applies the ruleset in `pre_exec` on the direct-spawn path;
 kernels without the needed Landlock ABI run the extension unsandboxed and `Launched.sandbox` reports it (logged in the fault log's `Conn.sandbox`).
 The shell's `List` response and the no-shell fallback include manifest needs and sandbox status;

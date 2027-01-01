@@ -75,7 +75,7 @@ fn tuna_mcp_binary_serves_a_client_session_on_stdio() {
     let ext = request(call(
         6,
         "set_extension_enabled",
-        json!({"id": "org.tuna.extensions.Valent", "enabled": true}),
+        json!({"id": "org.tuna.extensions.AgentQuota", "enabled": true}),
     ));
     assert_eq!(ext["result"]["isError"], false, "{ext}");
 

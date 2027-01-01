@@ -4,7 +4,7 @@
      schemas/org.gnome.shell.extensions.custom-command-list.gschema.xml,
      unmodified below this comment. GPL-3.0 (upstream LICENSE).
      Shipped so Tuna's port (tuna-ext-command-menu) reads the same keys at
-     the same dconf path (docs/extension-ports.md). -->
+     the same dconf path (extensions/README.md). -->
 <schemalist>
   <schema id="org.gnome.shell.extensions.custom-command-list" path="/org/gnome/shell/extensions/custom-command-list/">
 

@@ -13,5 +13,8 @@ done
 for file in "$root"/share/tuna/*; do
     [ "${file##*/}" = extensions ] || ln -s "$file" "$dir/tree/share/tuna/"
 done
-ln -s "$root/share/tuna/extensions/icons" "$dir/tree/share/tuna/extensions/icons"
+# Ohio's extensions, which the proofs run (scripts/tuna-ohio-extensions).
+"$root/scripts/tuna-ohio-extensions" --fetch
+ports=$root/target/ohio-extensions/extensions
+ln -s "$ports/share/tuna/extensions/icons" "$dir/tree/share/tuna/extensions/icons"
 manifests=$dir/tree/share/tuna/extensions
