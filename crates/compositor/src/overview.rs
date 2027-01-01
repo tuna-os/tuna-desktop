@@ -814,6 +814,10 @@ pub const HOVER_LEAVE_DELAY_MS: f64 = 750.0;
 /// Thumbnails slide in and collapse (`SLIDE_ANIMATION_TIME`,
 /// `RESCALE_ANIMATION_TIME`).
 pub const THUMBNAIL_MS: f64 = 200.0;
+/// The strip appearing or going (`expand-fraction`).
+const STRIP_SHOW_MS: f64 = 250.0;
+/// GNOME's `MAX_THUMBNAIL_SCALE`, of the work area: the strip's height.
+const THUMBNAIL_MAX_SCALE: f64 = 0.05;
 /// The share of the output's width GNOME's strip allots each thumbnail,
 /// wider than the thumbnail itself; it places the strip while one is
 /// added or removed (capture run 51787792910).
@@ -1307,6 +1311,150 @@ fn blend_beside_strip(
     scene
 }
 
+/// How much of its way the card has come when GNOME's strip has eased
+/// `e` of its way in, on a work area `work_h` tall: the controls give the
+/// strip `e` of its preferred height (`MAX_THUMBNAIL_SCALE` of the work
+/// area and its padding), in whole pixels and no more than that scale,
+/// and `e` of the spacing under it (overviewControls.js `vfunc_allocate`).
+fn strip_room(e: f64, work_h: i32) -> f64 {
+    let max = f64::from(work_h) * THUMBNAIL_MAX_SCALE;
+    let pad = f64::from(THUMBNAILS_PAD);
+    let room = |e: f64| (e * (max + 2.0 * pad)).floor().min(max) + e * pad;
+    room(e) / room(1.0)
+}
+
+/// [`blend`] for the thumbnails strip appearing or going, `ms` in, as the
+/// GNOME 51 capture draws it (run 53140392834):
+/// - the strip eases 250 ms `EASE_OUT_QUAD` (`expand-fraction`): the
+///   thumbnails change height only, and the cards make [`strip_room`];
+/// - each preview eases 200 ms `EASE_OUT_QUAD` (its allocation, which
+///   is relative to its workspace) toward its slot in the card as it is
+///   that frame, and moves with the card;
+/// - a new preview scales in over 250 ms `EASE_OUT_CUBIC` in that slot,
+///   and one whose window left the workspace is gone at once.
+fn blend_strip_shown(from: &OverviewLayout, to: &OverviewLayout, ms: f64) -> OverviewLayout {
+    let going = to.thumbnails.is_empty();
+    let eased = ease_out_quad(ms / STRIP_SHOW_MS);
+    let work_h = to.area.map_or(0, |(_, work_area)| work_area.size.h);
+    let c = match work_h {
+        0 => eased,
+        _ if going => 1.0 - strip_room(1.0 - eased, work_h),
+        _ => strip_room(eased, work_h),
+    };
+    let mut kept = from.clone();
+    kept.previews.retain(|p| {
+        // Or dragged: inactive and unclipped.
+        let stays = |t: &Preview| t.id == p.id && (t.active || t.clip.is_none());
+        !p.active || to.previews.iter().any(stays)
+    });
+    let mut out = blend_arriving(&kept, to, c, c);
+
+    // The previews.
+    let active = |l: &OverviewLayout| l.cards.iter().find(|c| c.active).map(|c| c.rect);
+    if let (Some((output, work_area)), Some(end), Some(start)) = (to.area, active(to), active(from))
+    {
+        let sizes: Vec<_> = to.windows.iter().map(|w| (w.id, w.geometry)).collect();
+        let slots = |card: Rectangle<i32, Logical>| {
+            let pad = Point::from((PICKER_PAD_X, PICKER_PAD_Y));
+            let picker = Rectangle::new(card.loc - pad, card.size + (pad + pad).to_size());
+            window_slots_along(
+                work_area,
+                output.size.h,
+                picker,
+                &sizes,
+                PREVIEW_SPACING,
+                to.axis,
+            )
+        };
+        let card = lerp_rect(start, end, c);
+        let (now, rest) = (slots(card), slots(end));
+        let allocated = ease_out_quad(ms / THUMBNAIL_MS);
+        let arrival = ease_out_cubic(ms / NEW_PREVIEW_MS);
+        for preview in out.previews.iter_mut().filter(|p| p.active) {
+            let id = preview.id;
+            let (Some(t), Some((_, now, scale)), Some((_, rest, rest_scale))) = (
+                to.previews.iter().find(|p| p.active && p.id == id),
+                now.iter().find(|s| s.0 == id),
+                rest.iter().find(|s| s.0 == id),
+            ) else {
+                continue;
+            };
+            // `to`'s preview (hovered, maybe) moved with its slot.
+            let k = scale / rest_scale;
+            let center = |r: Rectangle<f64, Logical>| r.loc + r.size.downscale(2.0).to_point();
+            let size = t.exact.size.upscale(k);
+            let at = center(t.exact) + (center(now.to_f64()) - center(rest.to_f64()));
+            let target = Rectangle::new(at - size.downscale(2.0).to_point(), size);
+            let old = from.previews.iter().find(|p| p.active && p.id == id);
+            preview.exact = match old {
+                Some(o) => {
+                    // From where it lay on its workspace.
+                    let mut was = o.exact;
+                    was.loc += (card.loc - start.loc).to_f64();
+                    lerp_exact(was, target, allocated)
+                }
+                None => scale_exact_about_center(target, arrival),
+            };
+            preview.scale = match old {
+                Some(o) => o.scale + (t.scale * k - o.scale) * allocated,
+                None => t.scale * k * arrival,
+            };
+            preview.rect = preview.exact.to_i32_round();
+            // A new one is on no other workspace's card.
+            preview.clip = old.and(preview.clip);
+            preview.alpha = match old {
+                Some(o) => o.alpha + (t.alpha - o.alpha) * allocated as f32,
+                None if arrival > 0.0 => t.alpha,
+                None => 0.0,
+            };
+        }
+    }
+
+    // The strip: whichever end has it, at its height this frame. One
+    // turned back part way carries on from the height it had.
+    let strip = if going { from } else { to };
+    let height = |c: &WorkspaceCard| f64::from(c.rect.size.h) / f64::from(c.settled.h.max(1));
+    let start = from.thumbnails.first().map_or(0.0, height);
+    let fraction = if going {
+        start * (1.0 - eased)
+    } else {
+        start + (1.0 - start) * eased
+    };
+    out.thumbnails.clear();
+    out.previews.retain(|p| !in_thumbnail(strip, p));
+    let mut miniatures = Vec::new();
+    for card in &strip.thumbnails {
+        let mut rect = card.rect;
+        rect.size.h = (f64::from(card.settled.h) * fraction).round() as i32;
+        out.thumbnails.push(WorkspaceCard {
+            rect,
+            leaving: going,
+            ..*card
+        });
+        let ky = f64::from(rect.size.h) / f64::from(card.rect.size.h.max(1));
+        miniatures.extend(
+            windows_on(strip, card)
+                .into_iter()
+                .filter(|_| rect.size.h > 0)
+                .map(|p| {
+                    let mut exact = p.exact;
+                    let top = f64::from(rect.loc.y);
+                    exact.loc.y = top + (exact.loc.y - top) * ky;
+                    exact.size.h *= ky;
+                    Preview {
+                        rect: exact.to_i32_round(),
+                        exact,
+                        clip: Some(rect),
+                        ..p
+                    }
+                }),
+        );
+    }
+    miniatures.append(&mut out.previews);
+    out.previews = miniatures;
+    out
+}
+
 /// GNOME's `BACKGROUND_MARGIN` (shell-workspace-background.c): what the
 /// window picker's card leaves free above and below in its workspace box.
 const BACKGROUND_MARGIN: f64 = 12.0;
@@ -1767,11 +1915,9 @@ pub enum MorphCause {
     AppGrid,
     /// The active workspace changed (250 ms `EASE_OUT_CUBIC`).
     Workspace,
-    /// The thumbnails strip appeared or went (200 ms).
+    /// The thumbnails strip appeared or went: 250 ms, with each part on
+    /// its own ease ([`blend_strip_shown`]).
     Thumbnails,
-    /// The strip appeared with a new window's preview, which scales in
-    /// over its own 250 ms while the rest takes the strip's 200.
-    ThumbnailArrival,
     /// Thumbnails were added to or removed from the strip: two chained
     /// 200 ms eases, timed by [`StripSlot::at`].
     ThumbnailChange,
@@ -1786,9 +1932,8 @@ impl MorphCause {
         match self {
             MorphCause::AppGrid => (SIDE_CONTROLS_MS, Curve::EaseOutSine),
             MorphCause::Workspace => (WORKSPACE_SCROLL_MS, Curve::EaseOutCubic),
-            MorphCause::Thumbnails => (THUMBNAIL_MS, Curve::EaseOutQuad),
-            // Time itself: the preview and the rest ease on their own.
-            MorphCause::ThumbnailArrival => (NEW_PREVIEW_MS, Curve::Linear),
+            // Time itself: the parts ease on their own.
+            MorphCause::Thumbnails => (STRIP_SHOW_MS, Curve::Linear),
             // Time itself: each of its two steps eases on its own.
             MorphCause::ThumbnailChange => (2.0 * THUMBNAIL_MS, Curve::Linear),
             MorphCause::Windows => (NEW_PREVIEW_MS, Curve::EaseOutQuad),
@@ -1800,9 +1945,7 @@ impl MorphCause {
         match self {
             MorphCause::AppGrid => "app-grid",
             MorphCause::Workspace => "workspace",
-            MorphCause::Thumbnails | MorphCause::ThumbnailArrival | MorphCause::ThumbnailChange => {
-                "thumbnails"
-            }
+            MorphCause::Thumbnails | MorphCause::ThumbnailChange => "thumbnails",
             MorphCause::Windows => "windows",
             MorphCause::SnapBack => "snap-back",
         }
@@ -2574,16 +2717,6 @@ impl OverviewMotion {
                 .filter(|_| !swiped)
                 .and_then(|old| old.cause(&shape))
         });
-        // A window arriving as the strip first appears keeps its own curve.
-        let cause = match (cause, &self.shape) {
-            (Some(MorphCause::Thumbnails), Some(old))
-                if old.thumbnails.is_empty()
-                    && shape.previews.iter().any(|id| !old.previews.contains(id)) =>
-            {
-                Some(MorphCause::ThumbnailArrival)
-            }
-            _ => cause,
-        };
         // Whether the thumbnails changed, and if so whether the strip stays.
         let strip_change = self
             .shape
@@ -2804,22 +2937,21 @@ impl OverviewMotion {
         if let Some((from, tween, cause)) = &self.morph {
             // Beside a changing strip the rest takes a 200 ms ease.
             let p = match cause {
-                MorphCause::ThumbnailArrival => {
-                    ease_out_quad(tween.time() * NEW_PREVIEW_MS / THUMBNAIL_MS)
-                }
                 MorphCause::ThumbnailChange => ease_out_quad(tween.value() * 2.0),
                 _ => tween.value(),
             };
             // GNOME scales a new window's preview in on its own curve,
             // whatever the thumbnails do beside it.
             let arrival = match cause {
-                MorphCause::Windows | MorphCause::ThumbnailArrival => ease_out_cubic(tween.time()),
+                MorphCause::Windows => ease_out_cubic(tween.time()),
                 MorphCause::ThumbnailChange => {
                     ease_out_cubic(tween.time() * 2.0 * THUMBNAIL_MS / NEW_PREVIEW_MS)
                 }
                 _ => p,
             };
-            let mut drawn = if strip.is_some() {
+            let mut drawn = if *cause == MorphCause::Thumbnails {
+                blend_strip_shown(from, &scene, tween.value() * STRIP_SHOW_MS)
+            } else if strip.is_some() {
                 blend_beside_strip(from, &scene, p, arrival)
             } else {
                 blend_arriving(from, &scene, p, arrival)
@@ -7818,14 +7950,39 @@ mod tests {
                 let shown = shown.unwrap();
                 let k = ease_out_cubic(ms / NEW_PREVIEW_MS);
                 let at = format!("{ms} ms, slow-down {slow}");
-                assert!((shown.scale - target.scale * k).abs() < 1e-9, "{at}");
-                assert_eq!(shown.rect, scale_about_center(target.rect, k), "{at}");
-                let exact = scale_exact_about_center(target.exact, k);
+                // It scales about its slot in the card as it is, which
+                // is larger until the strip has taken its room.
+                let card = scene.cards.iter().find(|c| c.active).unwrap().rect;
+                let slot = |card: Rectangle<i32, Logical>| {
+                    let pad = Point::from((PICKER_PAD_X, PICKER_PAD_Y));
+                    let picker = Rectangle::new(card.loc - pad, card.size + (pad + pad).to_size());
+                    let sizes = [(2, windows[1].geometry)];
+                    let (_, work) = after.area.unwrap();
+                    window_slots_along(work, 800, picker, &sizes, PREVIEW_SPACING, after.axis)[0]
+                };
+                let ((_, now, scale), (_, rest_rect, rest_scale)) =
+                    (slot(card), slot(after.cards[0].rect));
+                let grown = scale / rest_scale;
+                assert!(
+                    (shown.scale - target.scale * grown * k).abs() < 1e-9,
+                    "{at}"
+                );
+                let center = |r: Rectangle<f64, Logical>| r.loc + r.size.downscale(2.0).to_point();
+                let size = target.exact.size.upscale(grown);
+                let moved = center(now.to_f64()) - center(rest_rect.to_f64());
+                let slotted = Rectangle::new(
+                    center(target.exact) + moved - size.downscale(2.0).to_point(),
+                    size,
+                );
+                let exact = scale_exact_about_center(slotted, k);
                 assert_eq!(shown.exact, exact, "{at}");
-                // The rest keeps its 200 ms ease-out-quad.
-                let rest = blend(&before, &after, ease_out_quad(ms / THUMBNAIL_MS));
+                assert_eq!(shown.rect, exact.to_i32_round(), "{at}");
+                // The strip and the cards ease over the same 250 ms.
+                let e = ease_out_quad(ms / STRIP_SHOW_MS);
+                let h = (f64::from(after.thumbnails[0].rect.size.h) * e).round();
+                assert_eq!(f64::from(scene.thumbnails[0].rect.size.h), h, "{at}");
+                let rest = blend(&before, &after, strip_room(e, 800 - 32));
                 assert_eq!(scene.cards, rest.cards, "{at}");
-                assert_eq!(scene.thumbnails, rest.thumbnails, "{at}");
             }
             assert!(!motion.animating());
         }
@@ -7866,24 +8023,44 @@ mod tests {
     }
 
     #[test]
-    fn thumbnails_widen_in_over_200_ms() {
+    fn the_thumbnail_strip_turns_back_from_where_it_is() {
+        use tuna_shell_control::motion::MotionLevel;
         let one = [win(1, 0, 320, 182, 640, 420)];
         let two = [one[0], win(2, 1, 320, 182, 640, 420)];
         let before = layout(output(), 32, &[0, 1], 0, &one);
         let after = layout(output(), 32, &[0, 1], 0, &two);
         assert!(before.thumbnails.is_empty() && after.thumbnails.len() == 3);
+        let slowed = OverviewCues {
+            motion: MotionPolicy::new(MotionLevel::Full, 2.0),
+            ..cues(false, false)
+        };
         let mut motion = OverviewMotion::default();
         opened(&mut motion);
-        motion.step_scene(0.0, &before, cues(false, false), None, AWAY);
-        motion.step_scene(0.0, &after, cues(false, false), None, AWAY);
-        assert_eq!(motion.diagnostics()["morph"]["cause"], "thumbnails");
-        assert_eq!(motion.diagnostics()["morph"]["duration_ms"], 200.0);
-        motion.step_scene(100.0, &after, cues(false, false), None, AWAY);
-        let mid = motion.scene(&after, None, AWAY, output(), 32, &two);
-        let full = after.thumbnails[0].rect;
-        let shown = mid.thumbnails[0];
-        assert!(shown.rect.size.w > 0 && shown.rect.size.w < full.size.w);
-        assert!((shown.alpha - 0.75).abs() < 1e-6);
+        motion.step_scene(0.0, &before, slowed, None, AWAY);
+        motion.step_scene(0.0, &after, slowed, None, AWAY);
+        assert_eq!(motion.diagnostics()["morph"]["duration_ms"], 500.0);
+        motion.step_scene(100.0, &after, slowed, None, AWAY);
+        let mid = drawn(&motion, &after);
+        let h = mid.thumbnails[0].rect.size.h;
+        assert!(h > 0 && h < after.thumbnails[0].rect.size.h, "{h}");
+        motion.step_scene(0.0, &before, slowed, None, AWAY);
+        let turned = drawn(&motion, &before);
+        assert_eq!(places(&turned), places(&mid));
+        assert_eq!(turned.cards[0].rect, mid.cards[0].rect);
+        motion.step_scene(500.0, &before, slowed, None, AWAY);
+        assert_eq!(drawn(&motion, &before), before);
+
+        for level in [MotionLevel::FadeOnly, MotionLevel::Off] {
+            let cues = OverviewCues {
+                motion: MotionPolicy::new(level, 1.0),
+                ..cues(false, false)
+            };
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &before, cues, None, AWAY);
+            motion.step_scene(0.0, &after, cues, None, AWAY);
+            assert_eq!(drawn(&motion, &after), after, "{level:?}");
+        }
     }
 
     /// A thumbnail as GNOME 51.2 drew it: the actor's left edge and opacity
@@ -8028,6 +8205,225 @@ mod tests {
                 assert!(on.len() >= 2, "{name} {ms}: {on:?}");
                 for p in on {
                     assert!(p.clip.unwrap().contains(p.rect.loc), "{name} {ms}: {p:?}");
+                }
+            }
+            assert_eq!(drawn(&motion, to), *to, "{name} settled");
+        }
+    }
+
+    /// GNOME 51.2's thumbnails strip appearing and going with the window
+    /// picker open (`overview-thumbnails.js` `strip-appear` and
+    /// `strip-disappear`, capture run 53140392834, 1280x800, image
+    /// `bca46e960046`): at 0, 50, ... 600 ms the active workspace's card,
+    /// its windows' previews and, while the strip shows, its three
+    /// thumbnails (43 px wide, 49 px apart, paint opacity 255).
+    #[test]
+    fn the_thumbnail_strip_appears_and_goes_as_in_the_gnome_51_capture() {
+        const APPEAR_CARD: [[f64; 4]; 13] = [
+            [179.0078, 108.0, 921.9844, 553.0],
+            [195.0156, 128.1602, 888.9688, 533.0],
+            [209.0078, 143.8398, 861.9844, 517.0],
+            [215.0, 151.4414, 850.0, 510.0],
+            [215.0156, 152.1602, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [215.0156, 152.3984, 848.9688, 509.0],
+        ];
+        const APPEAR_PREVIEW_2: [[f64; 4]; 13] = [
+            [656.0, 96.0, 389.0, 273.0],
+            [454.5625, 169.0977, 415.0, 291.0],
+            [313.25, 220.3398, 424.0, 297.0],
+            [226.0625, 248.1914, 427.0, 299.0],
+            [195.0, 256.1602, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+            [195.0, 256.3984, 429.0, 300.0],
+        ];
+        const APPEAR_PREVIEW_3: [[f64; 4]; 13] = [
+            [445.0, 400.0, 389.0, 273.0],
+            [545.875, 340.0977, 415.0, 291.0],
+            [610.0, 296.3398, 424.0, 297.0],
+            [644.125, 267.1914, 427.0, 299.0],
+            [655.0, 256.1602, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+            [655.0, 256.3984, 429.0, 300.0],
+        ];
+        const APPEAR_THUMBNAIL: [[f64; 4]; 13] = [
+            [570.0, 102.0, 43.0, 0.0],
+            [570.0, 102.0, 43.0, 9.3594],
+            [570.0, 102.0, 43.0, 16.6406],
+            [570.0, 102.0, 43.0, 21.8398],
+            [570.0, 102.0, 43.0, 24.9609],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 26.0],
+        ];
+        const GO_CARD: [[f64; 4]; 13] = [
+            [215.0156, 152.3984, 848.9688, 509.0],
+            [209.0078, 143.8398, 861.9844, 517.0],
+            [195.0156, 128.1602, 888.9688, 533.0],
+            [186.0078, 116.9609, 906.9844, 544.0],
+            [180.0156, 110.2383, 918.9688, 551.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+            [179.0078, 108.0, 921.9844, 553.0],
+        ];
+        const GO_PREVIEW_1: [[f64; 4]; 13] = [
+            [443.9297, 265.6484, 0.0, 0.0],
+            [353.0742, 196.9922, 177.6328, 124.4414],
+            [288.5, 144.5117, 294.0, 206.1914],
+            [252.25, 113.5352, 358.4883, 250.8477],
+            [236.5508, 99.3242, 384.8984, 269.8242],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+            [234.0, 96.0, 389.0, 273.0],
+        ];
+        const GO_PREVIEW_2: [[f64; 4]; 13] = [
+            [195.0, 256.3984, 429.0, 300.0],
+            [393.3125, 197.0898, 400.0, 280.0],
+            [535.0, 145.1602, 388.0, 272.0],
+            [624.4375, 112.2109, 386.0, 270.0],
+            [655.0, 98.2383, 388.0, 272.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+            [656.0, 96.0, 389.0, 273.0],
+        ];
+        const GO_PREVIEW_3: [[f64; 4]; 13] = [
+            [655.0, 256.3984, 429.0, 300.0],
+            [565.4375, 322.2148, 400.0, 280.0],
+            [497.75, 365.6602, 388.0, 272.0],
+            [459.125, 393.4609, 386.0, 270.0],
+            [445.0, 401.2383, 388.0, 272.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+            [445.0, 400.0, 389.0, 273.0],
+        ];
+        const GO_THUMBNAIL: [[f64; 4]; 5] = [
+            [570.0, 102.0, 43.0, 26.0],
+            [570.0, 102.0, 43.0, 16.6406],
+            [570.0, 102.0, 43.0, 9.3594],
+            [570.0, 102.0, 43.0, 4.1602],
+            [570.0, 102.0, 43.0, 1.0391],
+        ];
+
+        let w = |id, ws, x, y| win(id, ws, x, y, 500, 350);
+        let scene = |moved| {
+            let windows = [w(1, moved, 100, 50), w(2, 0, 300, 50), w(3, 0, 400, 400)];
+            layout(output(), 32, &[0, 1], 0, &windows)
+        };
+        let (bare, full) = (scene(0), scene(1));
+        assert!(bare.thumbnails.is_empty() && full.thumbnails.len() == 3);
+        let close = |ours: Rectangle<f64, Logical>, [x, y, w, h]: [f64; 4], what: &str| {
+            let ours = [ours.loc.x, ours.loc.y, ours.size.w, ours.size.h];
+            let off = ours
+                .iter()
+                .zip([x, y, w, h])
+                .any(|(a, b)| (a - b).abs() > 1.5);
+            assert!(!off, "{what}: {ours:?}, GNOME {:?}", [x, y, w, h]);
+        };
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &bare, cues(false, false), None, AWAY);
+        for (name, to, card, previews, thumbnails) in [
+            (
+                "strip-appear",
+                &full,
+                APPEAR_CARD,
+                vec![(2, APPEAR_PREVIEW_2), (3, APPEAR_PREVIEW_3)],
+                &APPEAR_THUMBNAIL[..],
+            ),
+            (
+                "strip-disappear",
+                &bare,
+                GO_CARD,
+                vec![(1, GO_PREVIEW_1), (2, GO_PREVIEW_2), (3, GO_PREVIEW_3)],
+                &GO_THUMBNAIL[..],
+            ),
+        ] {
+            motion.step_scene(0.0, to, cues(false, false), None, AWAY);
+            assert_eq!(motion.diagnostics()["morph"]["cause"], "thumbnails");
+            for i in 0..13 {
+                if i > 0 {
+                    motion.step_scene(50.0, to, cues(false, false), None, AWAY);
+                }
+                let scene = drawn(&motion, to);
+                let at = format!("{name} {} ms", 50 * i);
+                let active = scene.cards.iter().find(|c| c.active).unwrap();
+                close(active.rect.to_f64(), card[i], &format!("{at} card"));
+                assert_eq!(active.alpha, 1.0, "{at} card");
+                // Window 1 is not in flight between workspaces.
+                let moved = |p: &&Preview| p.id == 1 && !on_strip(&scene, p);
+                let copies: Vec<_> = scene.previews.iter().filter(moved).collect();
+                assert!(copies.len() <= 1, "{at}: {copies:?}");
+                let shown: Vec<_> = scene.previews.iter().filter(|p| p.clip.is_none()).collect();
+                assert_eq!(shown.len(), previews.len(), "{at}: {shown:?}");
+                for (id, gnome) in &previews {
+                    let p = shown.iter().find(|p| p.id == *id).unwrap();
+                    close(p.exact, gnome[i], &format!("{at} preview {id}"));
+                    // A preview with no size yet paints nothing.
+                    assert!(p.alpha == 1.0 || gnome[i][2] == 0.0, "{at}: {p:?}");
+                }
+                let Some([x, y, w, h]) = thumbnails.get(i).copied() else {
+                    assert!(
+                        to.thumbnails.len() == 3
+                            || scene.thumbnails.iter().all(|t| t.rect.size.h == 0),
+                        "{at}: {:?}",
+                        scene.thumbnails
+                    );
+                    if to.thumbnails.is_empty() {
+                        continue;
+                    }
+                    let last = thumbnails[thumbnails.len() - 1];
+                    assert_eq!(scene.thumbnails.len(), 3, "{at}");
+                    close(scene.thumbnails[0].rect.to_f64(), last, &at);
+                    continue;
+                };
+                assert_eq!(scene.thumbnails.len(), 3, "{at}");
+                for (n, t) in scene.thumbnails.iter().enumerate() {
+                    let gnome = [x + 49.0 * n as f64, y, w, h];
+                    close(t.rect.to_f64(), gnome, &format!("{at} thumbnail {n}"));
+                    assert_eq!(t.alpha, 1.0, "{at} thumbnail {n}");
                 }
             }
             assert_eq!(drawn(&motion, to), *to, "{name} settled");
@@ -9727,10 +10123,15 @@ mod tests {
         motion.step_scene(0.0, &fewer, cues(false, false), None, AWAY);
         motion.step_scene(50.0, &fewer, cues(false, false), None, AWAY);
         let leaving = motion.scene(&fewer, None, AWAY, output(), 32, &windows);
-        assert!(leaving.thumbnails.iter().all(|t| t.alpha < 1.0));
+        // GNOME's strip does not fade as it goes: it loses its height.
+        assert!(leaving
+            .thumbnails
+            .iter()
+            .all(|t| t.alpha == 1.0 && t.rect.size.h < t.settled.h));
         assert!(leaving
             .previews
             .iter()
+            .filter(|p| !on_strip(&leaving, p))
             .filter(|p| !fewer
                 .previews
                 .iter()

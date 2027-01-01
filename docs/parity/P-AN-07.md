@@ -63,6 +63,8 @@
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:thumbnail_add_and_collapse_match_the_gnome_51_capture
+- cargo:the_thumbnail_strip_appears_and_goes_as_in_the_gnome_51_capture
+- cargo:the_thumbnail_strip_turns_back_from_where_it_is
 - cargo:a_reversed_thumbnail_add_starts_from_the_drawn_strip
 - cargo:thumbnail_changes_keep_rtl_columns_and_the_motion_policy
 - cargo:each_thumbnail_is_painted_at_its_own_opacity
@@ -295,10 +297,23 @@ another animation started meanwhile (a window, a workspace switch) runs beside i
 a leaving or faded-out thumbnail takes no click, drop or drag hover, and a window dragged over a changing strip still spreads it.
 Right-to-left mirrors the row;
 a column (scroll mode, which GNOME does not have) uses the same two steps and stays centered.
-Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and existing window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
+Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and existing window previews during an add or collapse (which keep their 200 ms ease), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
 A window that arrives in the open overview while the strip changes scales in as GNOME does, 250 ms ease-out-cubic (`a_new_preview_scales_in_beside_a_changing_strip`, slow-down included);
-one that arrives on the active workspace as the strip first appears does too, while the rest of the scene keeps its 200 ms ease-out-quad (`a_new_preview_scales_in_as_the_strip_first_appears`, slow-down included).
+one that arrives on the active workspace as the strip first appears does too, in its slot in the card as that frame has it (`a_new_preview_scales_in_as_the_strip_first_appears`, slow-down included).
 These curves rest on the `dash-add` capture (run 51888072513) and GNOME's source (`workspace.js` `_doAddWindow`): no capture sampled a thumbnail change or the strip appearing together with an arrival, and pixels are not compared.
+
+The strip appearing and going is captured on GNOME 51.2 (`--overview-thumbnails`, run 53140392834, image `bca46e960046d393f05563d02b2cdebff066f3fb44572d5a4e8bc5ea8bb2e8eb`), and each part has its own timing:
+
+- the strip eases 250 ms ease-out-quad (`expand-fraction`): the thumbnails keep their width and opacity and change height only, and the workspace card makes room by `min(floor(e * (38.4 + 12)), 38.4) + 6e` px on 1280x800;
+- each window preview eases 200 ms ease-out-quad, relative to its workspace, toward its slot in the card as that frame has it;
+- a window arriving on the active workspace scales in over 250 ms ease-out-cubic, and one leaving it is gone at once.
+
+`the_thumbnail_strip_appears_and_goes_as_in_the_gnome_51_capture` holds, every 50 ms from 0 to 600 ms both ways, the active card, each window preview on it and, while GNOME's strip is visible, each thumbnail's rectangle and opacity to the capture, within 1.5 px (the compositor draws cards and thumbnails at whole pixels).
+The values are written into the test and no reference file is committed.
+`the_thumbnail_strip_turns_back_from_where_it_is` covers a reversal, the slow-down factor, Reduced Motion and animations off.
+Not compared: pixels, the strip's own rectangle, the miniature windows in the thumbnails (squashed with them here), the panel's workspace dot, the neighbouring cards, and the moved window on the other workspace.
+GNOME draws that one off screen (x 1328 and beyond, 446x313 once settled); here it fades in on the neighbouring card, which peeks in at x 1153, as a 312x218 miniature.
+A column (scroll mode) uses the same timing.
 
 The window drag and its dash fade are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-drag`, run 51813661867, image `0027cb1d8eafe6f93e72f28034f61eec7a627641ba7a89c31f34cb485ae9a3b8`), at 0 to 300 ms as a preview starts to be dragged and as it is dropped on nothing.
 `the_window_drag_matches_the_gnome_51_capture` holds the compositor's shrink and snap-back (250 ms ease-out-quad, no delay), from GNOME's resting rectangle and pointer, to the captured rectangle within 0.15 px and the opacity within one byte level.
@@ -421,7 +436,7 @@ Runa's pixels are not in this capture; its panel is compared with another (above
 Needs a new GNOME 51 capture:
 
 - the panel under a folder shade, its buttons' 150 ms pill and a fade reversed part way (held to the source only);
-- the thumbnail strip appearing or going (`overview-thumbnails.js` now records it with the window previews' move, as `strip-appear` and `strip-disappear`, but it has not been run on GNOME or compared), a thumbnail change together with an arrival, with a switch of the active workspace, or adding and removing at once;
+- a thumbnail change together with an arrival, with a switch of the active workspace, or adding and removing at once;
 - the other interruptions held by unit tests only, among them a drag back to a dash slot whose room is closing;
 - the dash's 300 ms hover timeout and the preview overlay's 750 ms idle timeout;
 - the icon of a dragged preview.
@@ -436,7 +451,7 @@ Recorded deviations (described above):
 Deliberately not compared:
 
 - Tuna's and Runa's pixels against GNOME's frames;
-- the rectangles and positions named above as not compared (the dash's neighbours and label, the placeholder's height, Runa's dash width, the thumbnail strip, an arriving preview);
+- the rectangles and positions named above as not compared (the dash's neighbours and label, the placeholder's height, Runa's dash width, the thumbnail strip's own rectangle, an arriving preview beside a thumbnail change);
 - the delay before the panel's fade starts;
 - a dock down a side, which GNOME's dash does not have;
 - the deprecated GTK shell's search entry and dash during a swipe, with no known difference, and its panel against the capture (it is held to the same source curve).
