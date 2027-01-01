@@ -11,6 +11,8 @@ runa=$(realpath "$1") says=$(realpath "$2") root=$(realpath "$(dirname "$0")/.."
 export XDG_RUNTIME_DIR=$dir/run WAYLAND_DISPLAY=wayland-1 TUNA_CONTROL_SOCKET=$dir/control
 export XDG_CONFIG_HOME=$dir/settings XDG_DATA_HOME=$dir/data GSETTINGS_BACKEND=keyfile
 export GSETTINGS_SCHEMA_DIR=$dir/schemas
+# This checks the size the dash has by itself.
+unset RUNA_DASH_ICON
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$dir"/{settings,schemas,data/applications}
 cp "$root"/share/glib-2.0/schemas/*.xml "$dir/schemas"
@@ -290,7 +292,29 @@ check "the chosen one has it again" has 2
 check "and the first not any more" hasnt 1
 dock enabled false
 check "there is none without a dock" hasnt 2
-# GNOME's dash, with more pinned apps than fit at full size (#4071): smaller icons, and the ends of
+# GNOME's dash, with one pinned app and Show Apps: 32 pixel icons on a monitor up to 1366 wide, so
+# it is 116 wide, and 64 pixel ones above that, so it is 180 wide (#4079).
+wide() {
+    timeout 4 grim -o "HEADLESS-$1" "$dir/wide.png" 2>/dev/null || return 2
+    python3 - "$dir/wide.png" "$2" <<'EOF'
+import sys
+from PIL import Image, ImageChops
+image = Image.open(sys.argv[1]).convert("RGB")
+below = image.crop((0, image.height - 60, image.width, image.height - 12))
+box = ImageChops.difference(below, Image.new("RGB", below.size, (0, 0x3A, 0x87))).getbbox()
+sys.exit(box is None or abs(box[2] - box[0] - int(sys.argv[2])) > 8)
+EOF
+}
+says overview open
+check "the overview's dash has 32 pixel icons on a monitor 1280 wide" wide 1 116
+monitor 1 disable
+says outputs HEADLESS-2:1600:900
+sleep 1
+check "and 64 pixel icons on one 1600 wide" wide 2 180
+monitor 1 enable
+both
+says overview closed
+# With more pinned apps than fit at that size (#4071): smaller icons, and the ends of
 # the monitor stay free. fits: there is a dash, reaching well out of the middle but not to the ends.
 fits() {
     timeout 4 grim -o HEADLESS-1 "$dir/fits.png" 2>/dev/null || return 2
@@ -306,13 +330,13 @@ sys.exit(not (bare(0) and bare(width - 60) and not bare(200)))
 EOF
 }
 favorites="'test.docks.desktop'"
-for n in {1..19}; do
+for n in {1..25}; do
     cp "$dir/data/applications/test.docks.desktop" "$dir/data/applications/test.docks$n.desktop"
     favorites+=",'test.docks$n.desktop'"
 done
 sleep 1
 gsettings set org.gnome.shell favorite-apps "[$favorites]"
 says overview open
-check "the overview's dash shrinks to fit 20 apps" fits
+check "the overview's dash shrinks to fit 26 apps" fits
 kill -0 "$runa_pid" 2>/dev/null || { echo "FAIL: Runa has ended"; failed=1; }
 exit $failed
