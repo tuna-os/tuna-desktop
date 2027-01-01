@@ -374,8 +374,6 @@ class PinTest(MountedTest):
         outside = self.dir / "a.txt"
         outside.write_text("x")
         for name, infos in {
-            "a folder": [Info(str(self.drive / "docs"), directory=True)],
-            "a folder not said to be one": [Info(str(self.drive / "docs"))],
             "a symlink": [Info(link)],
             "missing": [Info(str(self.drive / "missing"))],
             "outside": [Info(str(outside))],
@@ -493,7 +491,7 @@ class SeveralPinTest(MountedTest):
             "outside": Info(str(outside)),
             "a symlink": Info(link),
             "missing": Info(str(self.drive / "missing")),
-            "a folder": Info(str(self.drive / "docs"), directory=True),
+            "the drive root": Info(str(self.drive), directory=True),
             "a drive that is not mounted": Info(str(unmounted / "a.txt")),
             "not local": Info(self.path, scheme="dav"),
         }.items():
@@ -530,7 +528,7 @@ class SeveralPinTest(MountedTest):
                         self.bus.calls[-1].done(self.bus, result)
                     [sent] = self.bus.named("Notify")
                     summary, body = sent.params[3], sent.params[4]
-                    self.assertIn("some of the selected files", body.lower())
+                    self.assertIn("some of the selected items", body.lower())
                     self.assertIn("may not have been", body)
                     self.assertNotRegex(summary + body, "s3cret|raw text|://|Error|My Drive")
                     self.assertNotRegex(body, "[<>&]")
@@ -548,6 +546,107 @@ class SeveralPinTest(MountedTest):
                         mock.patch.object(P, "notify", lambda *args: told.append(args)):
                     self.click_all(label)
                 self.assertEqual((called, len(told)), (self.paths, 1))
+
+
+class FolderPinTest(MountedTest):
+    """The same two items for folders."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = str(self.drive / "docs")
+        self.second = str(self.drive / "s3cret-more")
+        os.mkdir(self.second)
+
+    def info(self, path=None):
+        return Info(path or self.folder, directory=True)
+
+    def item(self, label, *infos):
+        [item] = [i for i in P.menu_for(list(infos), self.cloud) if i.label == label]
+        return item
+
+    def test_a_folder_below_the_root_of_a_mounted_drive_has_only_the_two_items(self):
+        self.assertEqual(self.labels(self.info()), PIN_LABELS)
+        self.assertEqual(self.labels(self.info(), self.info(self.second)), PIN_LABELS)
+        for infos in ((self.info(), Info(self.path)), (Info(self.path), self.info())):
+            self.assertEqual(self.labels(*infos), PIN_LABELS)
+
+    def test_folders_that_do_not_qualify_have_none(self):
+        link = str(self.drive / "link")
+        os.symlink(self.folder, link)
+        outside = self.dir / "outside"
+        outside.mkdir()
+        unmounted = self.dir / "Other"
+        (unmounted / "docs").mkdir(parents=True)
+        odd = str(self.drive / "\udcff")
+        os.mkdir(odd)
+        self.start(str(self.drive), str(unmounted))
+        for name, info in {
+            "the drive root": self.info(str(self.drive)),
+            "a symlink": self.info(link),
+            "missing": self.info(str(self.drive / "missing")),
+            "outside": self.info(str(outside)),
+            "a drive that is not mounted": self.info(str(unmounted / "docs")),
+            "on a GVfs location": Info(self.folder, scheme="davs", directory=True),
+            "no local path": Info(None, directory=True),
+            "not UTF-8": self.info(odd),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.labels(info), [])
+                self.assertEqual(self.labels(info, self.info()), [])
+                self.assertEqual(self.labels(Info(self.path), info), [])
+
+    def test_keep_is_shown_for_a_folder_that_is_pinned(self):
+        self.bus.answer("ListPinned", ([self.folder, self.path],))
+        self.assertEqual(self.labels(self.info()), PIN_LABELS)
+        self.assertEqual(self.labels(self.info(), Info(self.path)), PIN_LABELS)
+        self.assertEqual(self.labels(Info(self.path))[-1:], ["Free Up Space"])
+        self.assertNotIn("Always Keep on This Device", self.labels(Info(self.path)))
+
+    def test_building_the_menu_calls_nothing(self):
+        self.bus.calls.clear()
+        self.gio.reset_mock()
+        self.assertEqual(self.labels(self.info()), PIN_LABELS)
+        self.assertEqual((self.bus.calls, self.gio.mock_calls), ([], []))
+
+    def test_a_folder_has_one_call_and_one_fixed_text_for_any_failure(self):
+        texts = []
+        for label, method in zip(PIN_LABELS, ("Pin", "FreeUpSpace")):
+            seen = set()
+            for result in ((), RemoteError(ERROR + "UnsyncedChanges"),
+                           RemoteError(ERROR + "Offline"), RemoteError(ERROR + "Failed"),
+                           RemoteError("org.freedesktop.DBus.Error.NoReply")):
+                with self.subTest(label=label, result=result):
+                    self.bus.calls.clear()
+                    self.item(label, self.info()).action()
+                    [call] = self.bus.calls
+                    self.assertEqual((call.method, call.params), (method, (self.folder,)))
+                    self.assertGreaterEqual(call.timeout, 10 * 60_000)
+                    call.done(self.bus, result)
+                    sent = self.bus.named("Notify")
+                    if result == ():
+                        self.assertEqual(sent, [])
+                        continue
+                    seen.add((sent[0].params[3], sent[0].params[4]))
+            [(summary, body)] = seen
+            self.assertIn("folder", body)
+            self.assertIn("may not have been", body)
+            self.assertNotRegex(summary + body, "s3cret|docs|raw text|://|Error|My Drive")
+            self.assertNotRegex(body, "[<>&]")
+            texts.append(body)
+        self.assertEqual(len(set(texts)), 2)
+
+    def test_several_folders_and_files_have_a_call_each(self):
+        paths = [self.folder, self.path, self.second]
+        infos = [self.info(), Info(self.path), self.info(self.second)]
+        for label, method in zip(PIN_LABELS, ("Pin", "FreeUpSpace")):
+            with self.subTest(label):
+                self.bus.calls.clear()
+                self.item(label, *infos).action()
+                for path in paths:
+                    call = self.bus.calls[-1]
+                    self.assertEqual((call.method, call.params), (method, (path,)))
+                    call.done(self.bus, ())
+                self.assertEqual(len(self.bus.calls), len(paths))
 
 
 def remote(uri=REMOTE, directory=False):
