@@ -216,6 +216,8 @@ BuildStream either way.
   - Rust: [`ctap-hid-fido2`](https://github.com/gebogebogebo/ctap-hid-fido2)
     3.6.1 (MIT), [`authenticator`](https://github.com/mozilla/authenticator-rs)
     0.5.0 (MPL-2.0, Mozilla), `fido2-rs` 0.6.0 (MIT, a libfido2 binding).
+- **Done for local users.** [login-passkeys.md](../login-passkeys.md) uses
+  pam_u2f at the login screen and the lock screen.
 - **Gap.** Nothing binds a security key to an IdP user. pam_u2f knows
   local users only, and SSSD needs a directory.
 - **Glue.** The broker enrols a key for an IdP user (credential ID and

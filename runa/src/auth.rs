@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use tuna_auth_prompt::{
     AuthMachine, Effect, Host, LOCK_STALL_RESET_MS, MessageKind, SMARTCARD_CLOCK_HINT,
 };
-use tuna_shell_control::{AuthEvent, AuthService};
+use tuna_shell_control::features::{FeatureBody, decode, local_passkey::LocalPasskey};
+use tuna_shell_control::{AuthEvent, AuthService, Feature};
 use tuna_shell_host::control::ControlClient;
 
 use crate::core::has;
@@ -23,10 +24,12 @@ pub struct Auth {
     view: LockView,
     /// The time a parent allows is up: nothing typed is taken.
     limited: bool,
+    /// The user added a passkey on this computer, as the compositor says.
+    passkey: bool,
 }
 
 /// Runs the machine's requests on the socket for the length of one call.
-struct Port<'a>(RefCell<&'a mut ControlClient>);
+struct Port<'a>(RefCell<&'a mut ControlClient>, bool);
 
 impl Host for Port<'_> {
     fn begin(&self, service: AuthService) -> Option<u64> {
@@ -47,6 +50,9 @@ impl Host for Port<'_> {
     }
     fn smartcard_enabled(&self) -> bool {
         enabled("enable-smartcard-authentication").unwrap_or(false)
+    }
+    fn passkey_enabled(&self) -> bool {
+        self.1
     }
     fn web_login_enabled(&self) -> bool {
         enabled("enable-switchable-authentication").unwrap_or(false)
@@ -86,6 +92,7 @@ impl Default for Auth {
             machine: AuthMachine::new(factor),
             view: LockView::default(),
             limited: false,
+            passkey: false,
         }
     }
 }
@@ -102,12 +109,13 @@ impl Auth {
         control: &mut ControlClient,
         step: impl FnOnce(&mut AuthMachine, &dyn Host) -> bool,
     ) -> Timers {
-        let clock = step(&mut self.machine, &Port(RefCell::new(control)));
+        let port = Port(RefCell::new(control), self.passkey);
+        let clock = step(&mut self.machine, &port);
         if clock {
             self.view.prompt = false;
-            self.machine.stop(&Port(RefCell::new(control)));
+            self.machine.stop(&port);
         }
-        self.view.ways = self.machine.mechanisms(&Port(RefCell::new(control)));
+        self.view.ways = self.machine.mechanisms(&port);
         self.follow()
     }
 
@@ -154,6 +162,19 @@ impl Auth {
 
     pub fn limited(&self) -> bool {
         self.limited
+    }
+
+    /// What the compositor says of a passkey added on this computer. True when that is news.
+    pub fn passkey(&mut self, name: &str, body: &FeatureBody) -> bool {
+        name == LocalPasskey::NAME
+            && decode::<LocalPasskey>(body).is_ok_and(|now| {
+                std::mem::replace(&mut self.passkey, now.available) != now.available
+            })
+    }
+
+    /// Lists the ways to answer again.
+    pub fn refresh(&mut self, control: &mut ControlClient) -> Timers {
+        self.drive(control, |_, _| false)
     }
 
     /// The time a parent allows is up, or no longer. What was typed goes. True when the question has
@@ -452,5 +473,24 @@ pub(crate) mod tests {
         c.asks(7, "Password: ", true);
         c.answer(typed());
         assert_eq!(c.answers(), [(7, "hunter2".to_owned())]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuna_shell_control::features::encode;
+
+    #[test]
+    fn only_the_compositor_says_that_a_passkey_was_added() {
+        let mut auth = Auth::default();
+        assert!(!auth.passkey, "nothing is offered before it says so");
+        let said = |available| encode(&LocalPasskey { available }).unwrap();
+        assert!(!auth.passkey("another-feature", &said(true)));
+        assert!(!auth.passkey);
+        assert!(auth.passkey(LocalPasskey::NAME, &said(true)));
+        assert!(!auth.passkey(LocalPasskey::NAME, &said(true)), "no news");
+        assert!(auth.passkey(LocalPasskey::NAME, &said(false)));
+        assert!(!auth.passkey);
     }
 }

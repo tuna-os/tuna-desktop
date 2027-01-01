@@ -416,6 +416,11 @@ fn verify(
                         Some(&(service.as_str(), "Select a certificate", entries).to_variant()),
                     )
                     .unwrap();
+            } else if service == "gdm-passkey" {
+                emit(
+                    "SecretInfoQuery",
+                    (service.as_str(), "Please enter the PIN: ").to_variant(),
+                );
             } else if service == "gdm-smartcard" {
                 emit(
                     "SecretInfoQuery",
@@ -710,6 +715,63 @@ fn gdm_reauthentication_relays_the_conversation_and_unlocks_only_on_completion()
     assert!(gdm.logged("AnswerQuery(gdm-password)"));
     assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
     backend.shutdown();
+}
+
+/// An added passkey runs on `gdm-passkey` alone: the password is no PIN, and
+/// without GDM it doesn't fall back to the private helper, which has no rule
+/// for it.
+#[test]
+fn an_added_passkey_verifies_on_its_own_service_and_only_through_gdm() {
+    let gdm = FakeGdm::start(
+        false,
+        Arc::new(|service, _, answer| {
+            (service == "gdm-passkey" && answer == "4711")
+                || (service == "gdm-password" && answer == "right")
+        }),
+    );
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let verifier = backend(
+        Reauth::passkey(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    for (request, answer, authenticated) in [(1, "right", false), (2, "4711", true)] {
+        let mut ticket = conversation(&verifier, request);
+        let query = challenge(&ticket);
+        assert_eq!(query.messages[0].style, Style::Secret);
+        let sequence = query.sequence;
+        query
+            .response
+            .submit(
+                binding(request),
+                sequence,
+                vec![Answer {
+                    index: 0,
+                    text: Some(AnswerText::new(answer.into())),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired { authenticated }
+        );
+    }
+    assert!(gdm.logged(&format!(
+        "BeginVerificationForUser(gdm-passkey, {})",
+        user()
+    )));
+    assert!(!gdm.logged("AnswerQuery(gdm-password)"));
+    verifier.shutdown();
+
+    let missing = tempfile::tempdir().unwrap();
+    let nowhere = format!("unix:path={}", missing.path().join("none").display());
+    let verifier = backend(
+        Reauth::passkey(Source::with_manager(&nowhere, false)),
+        &helpers,
+    );
+    let mut ticket = conversation(&verifier, 3);
+    assert!(!outcome(&mut ticket).authenticated());
+    assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
+    verifier.shutdown();
 }
 
 /// The smart card runs on GDM's `gdm-smartcard`, never on `gdm-password`:

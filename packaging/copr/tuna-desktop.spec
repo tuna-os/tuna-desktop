@@ -97,6 +97,10 @@ Recommends:     gnome-keyring
 Recommends:     fuse3
 Suggests:       orca
 Suggests:       gdm
+# Logging in with a security key (docs/login-passkeys.md).
+Suggests:       pam-u2f
+Suggests:       pamu2fcfg
+Suggests:       fido2-tools
 # The apps in tuna-transfer-app's list for a new computer.
 Suggests:       flatpak
 
@@ -112,7 +116,7 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-read-aloud -p tuna-speaker-dsp -p tuna-mic-dsp
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-read-aloud -p tuna-login-passkeys -p tuna-speaker-dsp -p tuna-mic-dsp
 # The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
 runa/setup
 cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
@@ -210,6 +214,12 @@ install -d %{buildroot}%{_datadir}/tuna-desktop/icons
 cp -a share/tuna-desktop/icons/. %{buildroot}%{_datadir}/tuna-desktop/icons/
 install -Dpm0644 share/pam.d/tuna-lock %{buildroot}%{_sysconfdir}/pam.d/tuna-lock
 install -Dpm0644 share/pam.d/tuna-lock-fingerprint %{buildroot}%{_sysconfdir}/pam.d/tuna-lock-fingerprint
+# Logging in with a security key: a vendor file, which one in /etc/pam.d
+# replaces, and what changes its list and follows deleted users.
+install -Dpm0644 share/pam.d/gdm-passkey %{buildroot}%{_prefix}/lib/pam.d/gdm-passkey
+install -Dpm0755 target/release/tuna-login-passkeys %{buildroot}%{_libexecdir}/tuna-login-passkeys
+install -Dpm0644 share/polkit-1/actions/org.tuna.LoginPasskeys.policy %{buildroot}%{_datadir}/polkit-1/actions/org.tuna.LoginPasskeys.policy
+install -Dpm0755 share/shadow-maint/userdel-post.d/50-tuna-login-passkeys %{buildroot}%{_sysconfdir}/shadow-maint/userdel-post.d/50-tuna-login-passkeys
 # Smart-card unlock runs tuna-lock-smartcard (pam_sss, #366).
 install -Dpm0644 share/pam.d/tuna-lock-smartcard %{buildroot}%{_sysconfdir}/pam.d/tuna-lock-smartcard
 # tuna-rename: keep-begin
@@ -279,6 +289,10 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-smartcard
+%{_prefix}/lib/pam.d/gdm-passkey
+%{_libexecdir}/tuna-login-passkeys
+%{_datadir}/polkit-1/actions/org.tuna.LoginPasskeys.policy
+%config(noreplace) %{_sysconfdir}/shadow-maint/userdel-post.d/50-tuna-login-passkeys
 # tuna-rename: keep-begin
 %config(noreplace) %{_sysconfdir}/pam.d/roost-lock
 %config(noreplace) %{_sysconfdir}/xdg/autostart/org.tunaos.Settings.Camera.desktop

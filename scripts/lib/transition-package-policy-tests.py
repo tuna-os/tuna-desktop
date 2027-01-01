@@ -85,6 +85,7 @@ OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
 FP_PAM = 'etc/pam.d/tuna-lock-fingerprint'
 OLD_PAM = 'etc/pam.d/roost-lock'
+PASSKEY_HOOK = 'etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys'
 DESKTOP = '''[Desktop Entry]
 Name=Tuna Desktop
 Comment=Tuna Desktop (GNOME-style shell with optional scrollable tiling)
@@ -96,7 +97,7 @@ X-GDM-SessionRegisters=true
 '''
 PAM_TEXT = 'auth include login\naccount include login\n'
 FP_PAM_TEXT = 'auth required pam_fprintd.so\naccount include login\n'
-CONFFILES = '/etc/pam.d/tuna-lock\n/etc/pam.d/tuna-lock-fingerprint\n/etc/pam.d/roost-lock\n'
+CONFFILES = '/etc/pam.d/tuna-lock\n/etc/pam.d/tuna-lock-fingerprint\n/etc/pam.d/roost-lock\n/etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys\n'
 
 
 def member(name, body=b'', kind=tarfile.REGTYPE, mode=0o644, target=''):
@@ -187,6 +188,10 @@ int main(int argc, char **argv) {
             path.chmod(0o755)
         for name, body in ((SESSION, DESKTOP), (OLD_SESSION, DESKTOP + 'NoDisplay=true\n'),
                            (PAM, PAM_TEXT), (FP_PAM, FP_PAM_TEXT), (OLD_PAM, PAM_TEXT),
+                           (PASSKEY_HOOK, (ROOT / 'share/shadow-maint/userdel-post.d/50-tuna-login-passkeys').read_text()),
+                           ('usr/lib/pam.d/gdm-passkey', (ROOT / 'share/pam.d/gdm-passkey').read_text()),
+                           ('usr/share/polkit-1/actions/org.tuna.LoginPasskeys.policy',
+                            (ROOT / 'share/polkit-1/actions/org.tuna.LoginPasskeys.policy').read_text()),
                            ('usr/lib/systemd/user/tuna-session.target', '[Unit]\nDescription=Fixture session\n'),
                            (GREETER_UNIT, (ROOT / 'share/systemd/user/tuna-greeter.service').read_text()),
                            (GREETER_DROP_IN, (ROOT / 'share/greeter/gnome-login.session.conf').read_text()),
@@ -234,6 +239,7 @@ Provides: roost
         (cls.stage / 'usr/libexec').mkdir()
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', cls.stage / 'usr/libexec/tuna-geoclue-agent-policy')
         shutil.copyfile(cls.elf, cls.stage / DICTATION_ENGINE)
+        shutil.copyfile(cls.elf, cls.stage / 'usr/libexec/tuna-login-passkeys')
         (cls.stage / SPEAKER_PLUGIN).parent.mkdir()
         shutil.copyfile(cls.elf, cls.stage / SPEAKER_PLUGIN)
         shutil.copyfile(cls.elf, cls.stage / MIC_PLUGIN)
@@ -241,7 +247,7 @@ Provides: roost
             (cls.stage / MIC_PLUGIN).with_name(name).write_text(name + '\n')
         for path in cls.stage.rglob('*'):
             if not path.is_symlink():
-                executable = path.parent in (cls.stage / 'usr/bin', cls.stage / 'usr/libexec')
+                executable = path.parent in (cls.stage / 'usr/bin', cls.stage / 'usr/libexec', (cls.stage / PASSKEY_HOOK).parent)
                 path.chmod(0o755 if path.is_dir() or executable else 0o644)
         cls.baseline = cls.root / 'genuine.deb'
         subprocess.run(['dpkg-deb', '--root-owner-group', '-Znone', '--build', str(cls.stage), str(cls.baseline)],
@@ -298,7 +304,7 @@ Provides: roost
         target.mkdir(parents=True)
         runa = work / 'target/runa/release'
         runa.mkdir(parents=True)
-        for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
+        for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine', 'tuna-login-passkeys', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
             shutil.copyfile(self.elf, (runa if name in ('runa-tuna', 'tuna-settings') else target) / name)
         (work / 'runa').mkdir()
         (work / 'runa/setup').write_text(RUNA_SETUP_STUB)
@@ -311,13 +317,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-speaker-dsp -p tuna-mic-dsp'
+            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-login-passkeys -p tuna-speaker-dsp -p tuna-mic-dsp'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/runa-tuna -eusr/bin/tuna-settings -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-transfer-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/runa-tuna -eusr/bin/tuna-settings -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-assisted -eusr/bin/tuna-assist-app -eusr/bin/tuna-transfer-app -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine -eusr/libexec/tuna-login-passkeys'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -486,17 +492,17 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                                 reason='forbidden-legacy-path')
 
     def test_missing_each_current_or_transition_file_is_rejected(self):
-        for path in (SESSION, OLD_SESSION, PAM, FP_PAM, OLD_PAM):
+        for path in (SESSION, OLD_SESSION, PAM, FP_PAM, OLD_PAM, PASSKEY_HOOK):
             with self.subTest(path=path):
                 self.reject(data=replace(self.data, path), reason='transition-file-missing')
 
     def test_transition_regular_file_and_mode_requirements(self):
-        for path in (SESSION, OLD_SESSION, PAM, FP_PAM, OLD_PAM):
+        for path in (SESSION, OLD_SESSION, PAM, FP_PAM, OLD_PAM, PASSKEY_HOOK):
             for kind in (tarfile.SYMTYPE, tarfile.DIRTYPE, tarfile.LNKTYPE, tarfile.FIFOTYPE):
                 with self.subTest(path=path, kind=kind):
                     self.reject(data=replace(self.data, path, member(path, kind=kind, target='tuna-lock')),
                                 reason='transition-regular-mode' if kind in (tarfile.SYMTYPE, tarfile.DIRTYPE) else 'archive-entry-type')
-            for mode in (0o600, 0o664, 0o755, 0o4644):
+            for mode in (0o600, 0o664, 0o644 if path == PASSKEY_HOOK else 0o755, 0o4644):
                 with self.subTest(path=path, mode=oct(mode)):
                     self.reject(data=replace(self.data, path, member(path, 'content\n', mode=mode)),
                                 reason='transition-regular-mode')
@@ -630,7 +636,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
-                     'tuna-portal-accounts', 'tuna-read-aloud', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
+                     'tuna-portal-accounts', 'tuna-read-aloud', 'tuna-login-passkeys', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()

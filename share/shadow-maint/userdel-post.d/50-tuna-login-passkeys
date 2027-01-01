@@ -1,0 +1,8 @@
+#!/bin/sh
+# userdel runs this (docs/login-passkeys.md): a later user of the same name must
+# not let the deleted one's security key in. A failure must not stop userdel's
+# other hooks, so it is only reported.
+[ "$ACTION" = userdel ] && [ -n "$SUBJECT" ] || exit 0
+/usr/libexec/tuna-login-passkeys forget "$SUBJECT" \
+    || echo "The login passkeys of $SUBJECT are still in /etc/security/tuna-passkeys: remove them." >&2
+exit 0

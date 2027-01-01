@@ -145,7 +145,8 @@ impl Batch {
 /// A PAM conversation relayed question by question: the password service
 /// or the smart-card service (the same relay on its own PAM service).
 struct PasswordConversation {
-    /// [`AuthService::Password`] or [`AuthService::Smartcard`].
+    /// [`AuthService::Password`], [`AuthService::Smartcard`] or, added on
+    /// this computer, [`AuthService::Passkey`].
     service: AuthService,
     attempt: Attempt,
     origin: Origin,
@@ -494,6 +495,12 @@ pub(crate) fn smartcard_enabled() -> bool {
     login_screen_enabled(SMARTCARD_KEY)
 }
 
+/// Whether the session's user added a passkey on this computer, read afresh
+/// for each prompt.
+fn passkey_offered() -> bool {
+    crate::unlock::session_user().is_some_and(|user| tuna_login_passkeys::offered(&user))
+}
+
 /// `org.gnome.login-screen enable-switchable-authentication`, read afresh
 /// for each channel and each web login. Without GDM's schema (or the key,
 /// in an older GDM) there is no such service, so it is off.
@@ -605,7 +612,21 @@ impl Runtime {
             return;
         }
         match service {
-            AuthService::Password => self.begin_password(origin, AuthService::Password),
+            AuthService::Password => {
+                // A prompt opens with the password: say now whether the user
+                // has another way in.
+                self.control.set_local_passkey(passkey_offered());
+                self.begin_password(origin, AuthService::Password);
+            }
+            AuthService::Passkey => {
+                // Only a passkey added on this computer is begun. PAM decides
+                // who unlocks; this only spares a service that cannot.
+                if passkey_offered() {
+                    self.begin_password(origin, AuthService::Passkey);
+                } else {
+                    self.refuse_verification(origin, AuthService::Passkey);
+                }
+            }
             AuthService::Smartcard => {
                 // GNOME offers gdm-smartcard only when the setting is on;
                 // the compositor enforces it, the shell's choice is not
@@ -618,10 +639,8 @@ impl Runtime {
             }
             AuthService::Fingerprint => self.begin_fingerprint(origin),
             AuthService::WebLogin => self.begin_web_login(origin),
-            // Web login's conversation offers them; the hub refuses them before.
-            AuthService::Passkey | AuthService::SssdSmartcard => {
-                self.control.finish_unlock(origin, false);
-            }
+            // Web login's conversation offers it; the hub refuses it before.
+            AuthService::SssdSmartcard => self.control.finish_unlock(origin, false),
         }
     }
 
@@ -717,6 +736,7 @@ impl Runtime {
                 // Its own owner: GDM runs the card on `gdm-smartcard`, never
                 // on the password's service.
                 AuthService::Smartcard => crate::pam_backend::Backend::live_smartcard(),
+                AuthService::Passkey => crate::pam_backend::Backend::live_passkey(),
                 _ => crate::pam_backend::Backend::live(),
             },
         ) else {
@@ -739,6 +759,7 @@ impl Runtime {
         };
         let pam_service = match service {
             AuthService::Smartcard => crate::pam::smartcard_service(),
+            AuthService::Passkey => crate::gdm_reauth::PASSKEY_SERVICE.to_owned(),
             _ => crate::pam::service(),
         };
         let cancel = crate::pam_cancel::Cancellation::default();
@@ -918,10 +939,20 @@ impl Runtime {
         answer: Secret,
     ) {
         let answer = AnswerText::new(answer.into_text());
-        if matches!(
-            service,
-            AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard
-        ) {
+        // A passkey's PIN is for the one added on this computer while that is
+        // what runs, else for SSSD's offer.
+        let added = service == AuthService::Passkey
+            && self
+                .auth
+                .password
+                .as_ref()
+                .is_some_and(|conversation| conversation.service == AuthService::Passkey);
+        if !added
+            && matches!(
+                service,
+                AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard
+            )
+        {
             return self.answer_web_login(connection, service, sequence, answer);
         }
         let Some(conversation) = self.auth.password.as_mut().filter(|conversation| {
@@ -1233,13 +1264,22 @@ impl Runtime {
                 // refusal that never asked (no such PAM service: `other`
                 // denies): the shell goes back to the password instead of
                 // starting over a service that cannot verify.
-                (AuthService::Smartcard, Some(Refusal::Unavailable | Refusal::MaxTries)) => {
+                // Nor does a passkey whose key is not plugged in.
+                (
+                    AuthService::Smartcard | AuthService::Passkey,
+                    Some(Refusal::Unavailable | Refusal::MaxTries),
+                ) => AuthEvent::Unavailable,
+                (AuthService::Smartcard | AuthService::Passkey, Some(Refusal::Expired)) => {
+                    AuthEvent::Problem {
+                        text: ACCOUNT_EXPIRED.to_owned(),
+                    }
+                }
+                (AuthService::Smartcard | AuthService::Passkey, _) if conversation.queries == 0 => {
                     AuthEvent::Unavailable
                 }
-                (AuthService::Smartcard, Some(Refusal::Expired)) => AuthEvent::Problem {
-                    text: ACCOUNT_EXPIRED.to_owned(),
+                (AuthService::Passkey, _) => AuthEvent::Problem {
+                    text: WEB_LOGIN_FAILED.to_owned(),
                 },
-                (AuthService::Smartcard, _) if conversation.queries == 0 => AuthEvent::Unavailable,
                 (AuthService::Smartcard, _) => AuthEvent::Problem {
                     text: SMARTCARD_FAILED.to_owned(),
                 },
@@ -1687,7 +1727,7 @@ impl Runtime {
         };
         if !matches!(
             winner.service,
-            AuthService::Password | AuthService::Smartcard
+            AuthService::Password | AuthService::Smartcard | AuthService::Passkey
         ) {
             if let Some(conversation) = self.auth.password.as_mut() {
                 conversation.cancel();

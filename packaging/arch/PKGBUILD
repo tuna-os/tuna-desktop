@@ -89,6 +89,7 @@ optdepends=(
     # Optional: without the service the shell's location agent hides its
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
+    'pam-u2f: log in and unlock with a security key (docs/login-passkeys.md)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
     'flatpak: apps in the list for a new computer (tuna-transfer-app)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'
@@ -140,7 +141,7 @@ build() {
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp \
         -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
-        -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-read-aloud -p tuna-speaker-dsp -p tuna-mic-dsp
+        -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-read-aloud -p tuna-login-passkeys -p tuna-speaker-dsp -p tuna-mic-dsp
     # The default shell and its settings app. Beside the GTK shell's build, so
     # that neither rebuilds what the other made with other features.
     cargo build --frozen --release --manifest-path runa/Cargo.toml --target-dir "$CARGO_TARGET_DIR/runa"
@@ -349,6 +350,14 @@ package() {
     # here; fingerprint unlock runs tuna-lock-fingerprint (pam_fprintd).
     install -Dm0644 "$root/share/pam.d/tuna-lock" "$pkgdir/etc/pam.d/tuna-lock"
     install -Dm0644 "$root/share/pam.d/tuna-lock-fingerprint" "$pkgdir/etc/pam.d/tuna-lock-fingerprint"
+    # Logging in with a security key: a vendor file, which one in /etc/pam.d
+    # replaces, and what changes its list and follows deleted users.
+    install -Dm0644 "$root/share/pam.d/gdm-passkey" "$pkgdir/usr/lib/pam.d/gdm-passkey"
+    install -Dm0755 "$target/tuna-login-passkeys" "$pkgdir/usr/libexec/tuna-login-passkeys"
+    install -Dm0644 "$root/share/polkit-1/actions/org.tuna.LoginPasskeys.policy" \
+        "$pkgdir/usr/share/polkit-1/actions/org.tuna.LoginPasskeys.policy"
+    install -Dm0755 "$root/share/shadow-maint/userdel-post.d/50-tuna-login-passkeys" \
+        "$pkgdir/etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys"
     # Smart-card unlock runs tuna-lock-smartcard (pam_sss, #366).
     install -Dm0644 "$root/share/pam.d/tuna-lock-smartcard" "$pkgdir/etc/pam.d/tuna-lock-smartcard"
     # Every PAM service uses pacman backup handling; no migration hooks.

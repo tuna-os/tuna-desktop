@@ -18,6 +18,7 @@ members = [
     "crates/extension-ports",
     "crates/extensions-app",
     "crates/gdm",
+    "crates/login-passkeys",
     "crates/greeter",
     "crates/identityd",
     "crates/ipp",

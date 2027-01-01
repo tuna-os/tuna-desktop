@@ -29,6 +29,7 @@ tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] 
 # library's own gettext, as freedesktop-desktop-entry already uses it.
 gettext-rs = { version = "0.9", features = ["gettext-system"] }
 tuna-gdm = { path = "../gdm", version = "0.1.0" }
+tuna-login-passkeys = { path = "../login-passkeys", version = "0.1.0" }
 # The replies to SSSD's CustomJSON auth-mechanisms requests.
 serde_json.workspace = true
 

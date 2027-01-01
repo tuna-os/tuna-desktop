@@ -20,12 +20,15 @@ FROM ${BASE_IMAGE}
 COPY --from=app /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
 # The VM has no GPU that can do Vulkan. The package brings lavapipe, which draws Runa here.
 RUN pacman -Q vulkan-swrast vulkan-icd-loader \
-    && pacman -S --needed --noconfirm malcontent accountsservice python-pillow \
+    && pacman -S --needed --noconfirm malcontent accountsservice python-pillow pam-u2f libfido2 python-cryptography \
     && /usr/libexec/tuna-image-kernels vm \
-    && systemd-sysusers && pacman -Q vulkan-swrast malcontent gdm polkit orca geoclue
+    && systemd-sysusers && pacman -Q pam-u2f vulkan-swrast malcontent gdm polkit orca geoclue
 # That lane tests the GTK shell; without this the session starts its default.
 RUN rm /usr/lib/environment.d/90-tuna-vm-shell.conf \
     && test "$(pacman -Qqo /usr/bin/runa-tuna /usr/bin/tuna-settings | sort -u)" = tuna-desktop \
     && ! grep -rq TUNA_SHELL_BIN /usr/lib/environment.d /etc/environment.d /usr/share/wayland-sessions
 COPY --chmod=0755 runa/vm/guest /usr/libexec/runa-vm
+# The software security key that logs in and unlocks.
+COPY --chmod=0755 scripts/tuna-security-key /usr/libexec/runa-vm-key/
+COPY scripts/lib/tuna_security_key.py /usr/libexec/runa-vm-key/lib/
 RUN ! ldd /usr/bin/runa-tuna | grep 'not found'

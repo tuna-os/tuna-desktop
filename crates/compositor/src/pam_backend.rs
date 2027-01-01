@@ -19,6 +19,7 @@ const TEXT_LIMIT: usize = 4096;
 static LIVE: OnceLock<Option<Backend>> = OnceLock::new();
 static LIVE_FINGERPRINT: OnceLock<Option<Backend>> = OnceLock::new();
 static LIVE_SMARTCARD: OnceLock<Option<Backend>> = OnceLock::new();
+static LIVE_PASSKEY: OnceLock<Option<Backend>> = OnceLock::new();
 static LIVE_WEB_LOGIN: OnceLock<Option<Backend>> = OnceLock::new();
 
 type Factory = Arc<
@@ -321,7 +322,13 @@ impl Drop for OwnerGuard {
 }
 impl Backend {
     pub fn shutdown_live() {
-        for live in [&LIVE, &LIVE_FINGERPRINT, &LIVE_SMARTCARD, &LIVE_WEB_LOGIN] {
+        for live in [
+            &LIVE,
+            &LIVE_FINGERPRINT,
+            &LIVE_SMARTCARD,
+            &LIVE_PASSKEY,
+            &LIVE_WEB_LOGIN,
+        ] {
             if let Some(Some(backend)) = live.get() {
                 backend.shutdown();
             }
@@ -343,6 +350,12 @@ impl Backend {
     /// the runtime's Slot), but GDM verifies it on `gdm-smartcard`.
     pub fn live_smartcard() -> Option<Self> {
         Self::live_in(&LIVE_SMARTCARD, crate::gdm_reauth::Reauth::smartcard)
+    }
+    /// The owner for a passkey added on this computer. It shares the
+    /// password's Slot, as the smart card does, and runs on GDM's
+    /// `gdm-passkey` only: the private helper has no such service.
+    pub fn live_passkey() -> Option<Self> {
+        Self::live_in(&LIVE_PASSKEY, crate::gdm_reauth::Reauth::passkey)
     }
     /// The web-login owner. It runs beside the password, as fingerprint
     /// does, on GDM's `gdm-switchable-auth` only: the private helper has no

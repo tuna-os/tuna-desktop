@@ -77,6 +77,10 @@ for path in \
     usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32 \
     usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32.LICENSE \
     usr/libexec/tuna-geoclue-agent-policy \
+    usr/libexec/tuna-login-passkeys \
+    usr/share/polkit-1/actions/org.tuna.LoginPasskeys.policy \
+    usr/lib/pam.d/gdm-passkey \
+    etc/shadow-maint/userdel-post.d/50-tuna-login-passkeys \
     usr/share/nautilus-python/extensions/tuna-clouddrive.py \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do

@@ -122,11 +122,12 @@ helper for it, and nothing in `share/pam.d` changes.
   not trace the text of web login's messages. The lock screen shows the URL as
   text and a QR code and never opens it.
 
-### Passkey
+### SSSD's passkey
 
 GDM has one conversation on `gdm-switchable-auth`, so the passkey is offered by
 the one web login begins; there is no second begin, Slot or backend, and
-`BeginVerification` of `AuthService::Passkey` is refused. A request may offer a
+`BeginVerification` of `AuthService::Passkey` is not for it: that begins
+[the passkey added on this computer](#a-passkey-added-on-this-computer). A request may offer a
 web login, a passkey or both, as `authServicesSSSDSwitchable.js` reads it.
 
 - **One request, one answer.** Both offers carry the same sequence, and an
@@ -150,6 +151,21 @@ web login, a passkey or both, as `authServicesSSSDSwitchable.js` reads it.
 - **The touch.** After the PIN the prompt shows SSSD's touch instruction and
   waits. Back then starts verification over. Only `VerificationComplete` for the
   service unlocks; a failure shows GDM's generic message and stays locked.
+
+### A passkey added on this computer
+
+[login-passkeys.md](../login-passkeys.md) says what it is. It runs as the smart
+card does: a Slot and backend of its own on GDM's service `gdm-passkey`, begun by
+`BeginVerification` of `AuthService::Passkey`, with PAM's own questions.
+
+- **Who may begin it.** Only a shell that the compositor sent `local_passkey` with
+  `available: true`, which it does while the session's user has a key on the list
+  and the service is installed. Any other begin is refused.
+- **GDM only.** A session without GDM's reauthentication channel doesn't fall back
+  to the private helper.
+- **Beside SSSD's.** Login Options lists one Passkey: SSSD's while its request
+  offers one, unless the local one is in use. An answer goes to the request it was
+  asked by, so a PIN for one never reaches the other.
 
 ### SSSD's smart card
 

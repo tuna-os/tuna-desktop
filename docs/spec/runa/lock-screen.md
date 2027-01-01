@@ -74,13 +74,15 @@ with random passwords. While locked:
 - Runa is killed, comes back locked, and unlocks
 - after suspend, by the menu and by the lid, no picture shows anything of the app behind the lock
 - a finger unlocks through GDM and pam_fprintd, and another finger doesn't
+- a [security key](../../login-passkeys.md) unlocks with its PIN and a touch, through GDM and pam_u2f. A wrong
+  PIN, the PIN without a touch, and no key don't. It is then used to log in at GDM's login screen
 - Switch User goes to GDM and back into the same session
 - no password is in the journal or in any program's arguments
 
 `runa/vm/drive --smartcard`, on the `marlin-vm-smartcard-runa` leg, unlocks with a real sssd and an
 emulated smart card: a wrong PIN stays locked, and the card's PIN unlocks.
 
-The lid and the fingerprint reader are made up there, and there is one account more, but nobody logs
+The lid, the fingerprint reader and the security key are made up there, and there is one account more, but nobody logs
 in with it. Losing the GPU while locked is only tried on a made-up card (`runa/card`). None of this has
 run on a real computer.
 
