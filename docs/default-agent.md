@@ -22,7 +22,7 @@ gsettings reset org.tuna.shell default-agent        # turn off
 
 Two kinds of agent, with the same ids in every TunaOS repo.
 
-**Desktop apps** (Flatpaks), offered when their desktop file is installed:
+**Desktop apps** (Flatpaks, and OpenCode's AppImage or deb), offered when their desktop file is installed:
 
 | Id | Agent | App id | Prompt |
 |---|---|---|---|
@@ -30,11 +30,13 @@ Two kinds of agent, with the same ids in every TunaOS repo.
 | `claude-desktop` | Claude | `com.anthropic.ClaudeDesktop` | `claude://code/new?q=<text>&folder=<dir>` |
 | `codex-desktop` | ChatGPT (Codex) | `com.openai.ChatGPT` | `codex://new?prompt=<text>&path=<dir>` |
 | `antigravity` | Antigravity | `com.google.Antigravity` | `antigravity://open?prompt=<text>` |
+| `opencode-desktop` | OpenCode Desktop | `ai.opencode.opencode` (Flatpak), else `ai.opencode.desktop` (AppImage, deb) | `opencode://new-session?prompt=<text>&directory=<dir>` |
 
 An app is opened by its desktop file, on the link above when there is a
 prompt. A link only fills the prompt in: nothing is sent until you send it.
 The prompt also goes to the clipboard, for an app that is signed out or too
-old for the link, and a notification says so.
+old for the link, and a notification says so. Opened without a prompt, OpenCode
+Desktop alone still gets its link, with your home folder and an empty prompt.
 
 Where the links come from:
 
@@ -45,6 +47,9 @@ Where the links come from:
 - Antigravity 2.43.1: the app's UI bundle. The handler is behind a feature
   flag that is on for external and enterprise accounts, and runs only once
   signed in and set up. It takes no folder.
+- OpenCode Desktop 2.7.0: the app's deep-link handler
+  (`packages/desktop`, `deep_link.rs`). It asks before opening the folder, which
+  must be absolute and not `/home`. `--prompt` is the CLI's, not the app's.
 
 **CLIs**, offered when their command is found, run in a terminal with the
 prompt:

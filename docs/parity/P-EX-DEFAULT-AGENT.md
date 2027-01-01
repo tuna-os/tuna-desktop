@@ -1,6 +1,6 @@
 # P-EX-DEFAULT-AGENT
 
-**Behavior:** Default coding agent (Tuna addition beyond GNOME 51, opt-in, after Omarchy): `org.tuna.shell default-agent` names an agent, a desktop app (Agents, Claude, ChatGPT, Antigravity) or a CLI; the `open-agent` shortcut opens it (a CLI in a terminal), and a crash of the person's app is offered in a notification with "Diagnose with <Agent>", which writes a crash brief and opens the agent on it; empty (the default) reproduces GNOME 51
+**Behavior:** Default coding agent (Tuna addition beyond GNOME 51, opt-in, after Omarchy): `org.tuna.shell default-agent` names an agent, a desktop app (Agents, Claude, ChatGPT, Antigravity, OpenCode Desktop) or a CLI; the `open-agent` shortcut opens it (a CLI in a terminal), and a crash of the person's app is offered in a notification with "Diagnose with <Agent>", which writes a crash brief and opens the agent on it; empty (the default) reproduces GNOME 51
 
 **Status:** deviation
 
@@ -21,6 +21,8 @@
 - cargo:agents_takes_the_prompt_through_flatpak
 - cargo:desktop_apps_open_their_own_deep_link_with_the_prompt_filled_in
 - cargo:each_cli_takes_the_prompt_its_own_way
+- cargo:opencode_desktop_opens_either_install_on_its_new_session_link
+- cargo:a_desktop_app_is_launched_on_its_deep_link
 - cargo:a_persons_own_directories_are_added_to_the_path
 - cargo:a_coredump_entry_parses_from_journalctl_json
 - cargo:other_users_other_messages_and_junk_are_ignored

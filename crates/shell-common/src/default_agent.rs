@@ -97,6 +97,7 @@ pub fn open(notify: &Rc<NotifyUi>) {
                     lookup: &lookup,
                     app_installed: &app_installed,
                     cli_path: cli_path.as_deref(),
+                    home: Some(glib::home_dir().as_path()),
                 },
             )
         })
@@ -129,19 +130,29 @@ fn app_info(app_id: &str) -> Option<gio::AppInfo> {
 }
 
 /// Carry out a [`tuna_agent::Launch`] without a prompt: spawn its argv, or
-/// launch its app.
+/// launch its app on its link.
 fn run(launch: &tuna_agent::Launch) -> Result<(), String> {
     match launch {
         tuna_agent::Launch::Command { argv, .. } => spawn(argv).map_err(|e| e.to_string()),
-        tuna_agent::Launch::App { app_id, .. } => {
+        tuna_agent::Launch::App { app_id, uri, .. } => {
             let info = app_info(app_id).ok_or_else(|| format!("{app_id} is not installed"))?;
-            info.launch(
-                &[],
+            open_app(
+                &info,
+                uri.as_deref(),
                 Some(&tuna_shell_host::apps::application_launch_context()),
             )
-            .map_err(|e| e.to_string())
         }
     }
+}
+
+/// Launch a desktop app, on its deep link when there is one.
+fn open_app(
+    info: &gio::AppInfo,
+    uri: Option<&str>,
+    context: Option<&gio::AppLaunchContext>,
+) -> Result<(), String> {
+    let uris: Vec<&str> = uri.into_iter().collect();
+    info.launch_uris(&uris, context).map_err(|e| e.to_string())
 }
 
 pub(crate) fn spawn(argv: &[OsString]) -> std::io::Result<()> {
@@ -163,4 +174,32 @@ pub(crate) fn spawn(argv: &[OsString]) -> std::io::Result<()> {
         glib::child_watch_add(glib::Pid(pid), |_, _| {});
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_desktop_app_is_launched_on_its_deep_link() {
+        let out = std::env::temp_dir().join(format!("tuna-open-app-{}", std::process::id()));
+        let info = gio::AppInfo::create_from_commandline(
+            format!("sh -c 'printf %%s \"$1\" > {}' sh", out.display()),
+            None,
+            gio::AppInfoCreateFlags::SUPPORTS_URIS,
+        )
+        .unwrap();
+        let uri = "opencode://new-session?prompt=a%20b&directory=%2Fhome%2Fme";
+        open_app(&info, Some(uri), None).unwrap();
+        let mut got = String::new();
+        for _ in 0..500 {
+            got = std::fs::read_to_string(&out).unwrap_or_default();
+            if !got.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(got, uri);
+    }
 }
