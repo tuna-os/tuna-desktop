@@ -258,7 +258,7 @@ impl Served {
     }
 
     fn new(folder: Folder) -> Arc<Self> {
-        let pinned = folder.drive.pinned_files();
+        let pinned = folder.drive.pinned();
         Arc::new(Self {
             told_pinned: Mutex::new(pinned.into_iter().collect()),
             folder,
@@ -494,7 +494,7 @@ impl Shared {
         result
     }
 
-    /// Signals each file of a folder that was pinned or unpinned since the
+    /// Signals each file and folder of a drive that was pinned or unpinned since the
     /// last time, unless the folder was removed. Blocks, so not for a D-Bus
     /// thread.
     fn signal_pinned(&self, served: &Served, emitter: &SignalEmitter<'_>) {
@@ -503,7 +503,7 @@ impl Shared {
             return;
         }
         let mut told = lock(&served.told_pinned);
-        let pinned: BTreeSet<_> = served.folder.drive.pinned_files().into_iter().collect();
+        let pinned: BTreeSet<_> = served.folder.drive.pinned().into_iter().collect();
         for path in told.symmetric_difference(&pinned) {
             emit_pinned(emitter, &served.folder, path, pinned.contains(path));
         }
@@ -657,7 +657,7 @@ impl Service {
             }
             // Nor pinned. A pin may not have been told of yet.
             let mut pinned = std::mem::take(&mut *lock(&served.told_pinned));
-            pinned.extend(served.folder.drive.pinned_files());
+            pinned.extend(served.folder.drive.pinned());
             for path in pinned {
                 emit_pinned(&self.emitter, &served.folder, &path, false);
             }
@@ -1149,14 +1149,15 @@ impl CloudDrive {
         .await
     }
 
-    /// The files of the open drives that are kept on this device, sorted.
+    /// The files and folders of the open drives that are kept on this device,
+    /// sorted.
     /// Reads only the records, so it answers during a transfer.
     async fn list_pinned(&self) -> Vec<String> {
         let state = lock(&self.0.state);
         let folders = state.entries.iter().map(|entry| &entry.served.folder);
         let mut pinned: Vec<String> = folders
             .flat_map(|folder| {
-                let files = folder.drive.pinned_files().into_iter();
+                let files = folder.drive.pinned().into_iter();
                 files.map(|path| format!("{}/{path}", folder.root))
             })
             .collect();
@@ -1164,7 +1165,8 @@ impl CloudDrive {
         pinned
     }
 
-    /// Always keep on this device. Returns once the file is synced.
+    /// Always keep on this device, a file or a folder below a root. Returns once
+    /// the files are synced.
     async fn pin(
         &self,
         path: String,
@@ -1173,7 +1175,8 @@ impl CloudDrive {
         self.on_drive(path, emitter, Drive::pin).await
     }
 
-    /// Drops the local content of a fully synced file, and its pin.
+    /// Drops the local content of a fully synced file, and its pin. Of a folder,
+    /// that of each file below it, and the folder pins on, below and above it.
     async fn free_up_space(
         &self,
         path: String,
@@ -1235,7 +1238,7 @@ impl CloudDrive {
         files: i64,
     ) -> zbus::Result<()>;
 
-    /// The file at `path` is now kept on this device, or no longer is.
+    /// The file or folder at `path` is now kept on this device, or no longer is.
     #[zbus(signal)]
     async fn pinned_changed(
         emitter: &SignalEmitter<'_>,

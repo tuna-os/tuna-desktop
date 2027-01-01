@@ -19,6 +19,22 @@
   `parity-ledger` job's `scripts/tuna-ledger check` step and are cited by
   the matching ledger row ([CONTRIBUTING.md](CONTRIBUTING.md#every-feature-ships-with-tests)).
 
+## Brain
+
+The `brain/` directory is an Obsidian vault: persistent memory across
+sessions, from [brainmaxxing](https://github.com/poteto/brainmaxxing).
+
+- **Read first.** Read brain files relevant to your task before acting.
+- **Write** after mistakes, corrections, or notable codebase learnings.
+- **Structure:** One topic per file. Directories with `[[wikilink]]`
+  indexes, with no inlined content.
+- **Maintain:** Delete outdated notes and stale artifacts.
+- This repository is public, so keep personal details, private
+  conversation quotes and secrets out of `brain/`.
+- The rest of this file wins over a brain principle that disagrees with it.
+  `.spektacular/knowledge/` is a separate store that the `spek-*` skills
+  manage; link to its notes instead of copying them.
+
 ## Which shell gets new features
 
 The GTK shell (`crates/shell-gtk`) is deprecated; Runa (`runa/`) is its
