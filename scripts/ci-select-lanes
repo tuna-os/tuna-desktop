@@ -397,9 +397,10 @@ CODE_OWNED = [
     ("crates/shell-host/src/share_prompt/*", ["orca-speech", "drm-smoke"]),
     ("crates/compositor/src/shell_identity_dbus.rs", ["drm-smoke"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
-    # Window sessions: only session-restore-gtk drives them from a real GTK
-    # app (#1631).
-    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk"]),
+    # Window sessions: session-restore-gtk drives them from a real GTK
+    # app (#1631), hotplug on two outputs
+    # (G-SESSION-RESTORE-OUTPUTS-*, #4017).
+    ("crates/compositor/src/xdg_session.rs", ["session-restore-gtk", "hotplug"]),
     # G-RESTORE-EXTENSIONS: what tuna-extensions saves and restores (#4014).
     ("crates/extensions-app/*", ["session-restore-gtk"]),
     # App relaunch (#1634): its store, the session manager serving it and
@@ -1086,6 +1087,12 @@ OWNED = [
     ("runa/window-menu", ["desktop-proofs"]),
     # G-RUNA-SCREENSHOT-COPY, run by the same job.
     ("runa/screenshot-copy", ["desktop-proofs"]),
+    # G-RESTORE-LOGIN-TIME (#4019), run by the same job.
+    ("scripts/tuna-restore-login-time-proof", ["desktop-proofs"]),
+    ("scripts/lib/restore_login_time.py", ["desktop-proofs"]),
+    # The nested tuna-session-restore-proof (gtk-shell) and
+    # G-SESSION-RESTORE-OUTPUTS-* on vkms (hotplug) use the client too.
+    ("crates/compositor/examples/tuna-session-restore-client.rs", ["desktop-proofs", "gtk-shell", "hotplug"]),
     # The agent-driven session, its proof and the MCP server it drives live.
     ("scripts/tuna-agent*", ["desktop-proofs"]),
     # readout.py also reads the login screen's entry (G-GREETER-ENTRY-DOTS).
@@ -1198,6 +1205,7 @@ OWNED = [
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
     ("scripts/tuna-hotplug-stress", ["hotplug"]),
+    ("scripts/tuna-session-restore-outputs-proof", ["hotplug"]),
     # Also the churn lane's (scripts/tuna-stress, nested stress workflow).
     ("scripts/lib/tuna_process_metrics.py", ["hotplug"]),
     ("scripts/lib/tuna_display_state_watch.py", ["hotplug"]),

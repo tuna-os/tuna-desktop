@@ -871,6 +871,198 @@ fn the_panel_black_fades_as_gnome_51s_source_says() {
     }
 }
 
+/// GNOME 51.2's capture of the panel's fade (`panel` in `overview-hover-panel-reference.json`, run
+/// 53078860577, image `d7418b26db7970548966de75a533b15bfbb3d3e7084636b57e34ac6173ca156e`, not
+/// committed): one pixel of the panel's background picked in real time with GNOME slowed 20 times,
+/// over a flat backdrop of 204 in the overview. Each sample is its time in ms and the grey picked.
+const PANEL_SLOW_DOWN: f64 = 20.0;
+const PANEL_BACKDROP: f64 = 204.0;
+/// `panel-overview-show`, settled from 0 to 204.
+const PANEL_SHOW: [(f64, u8); 60] = [
+    (108.141, 0),
+    (210.908, 0),
+    (311.648, 1),
+    (412.353, 2),
+    (513.328, 3),
+    (614.184, 5),
+    (716.086, 7),
+    (821.444, 10),
+    (922.194, 13),
+    (1023.058, 16),
+    (1123.792, 19),
+    (1224.465, 23),
+    (1325.3, 27),
+    (1426.931, 31),
+    (1527.58, 36),
+    (1628.36, 42),
+    (1729.004, 46),
+    (1829.749, 53),
+    (1930.658, 58),
+    (2031.405, 65),
+    (2132.772, 73),
+    (2237.709, 80),
+    (2338.245, 87),
+    (2438.804, 95),
+    (2539.351, 103),
+    (2639.904, 111),
+    (2740.494, 118),
+    (2841.033, 126),
+    (2941.669, 133),
+    (3042.532, 139),
+    (3143.238, 146),
+    (3243.969, 152),
+    (3344.58, 158),
+    (3445.269, 162),
+    (3545.923, 168),
+    (3646.568, 172),
+    (3747.087, 177),
+    (3847.596, 181),
+    (3948.097, 185),
+    (4049.441, 188),
+    (4153.309, 191),
+    (4253.825, 194),
+    (4354.339, 196),
+    (4454.829, 198),
+    (4555.373, 200),
+    (4655.877, 202),
+    (4756.388, 202),
+    (4856.925, 203),
+    (4957.433, 203),
+    (5057.994, 204),
+    (5158.645, 204),
+    (5259.311, 204),
+    (5359.916, 204),
+    (5460.567, 204),
+    (5561.152, 204),
+    (5661.769, 204),
+    (5762.485, 204),
+    (5863.082, 204),
+    (5963.725, 204),
+    (6064.336, 204),
+];
+/// `panel-overview-hide`, settled from 204 to 0.
+const PANEL_HIDE: [(f64, u8); 60] = [
+    (101.35, 204),
+    (206.725, 204),
+    (307.956, 203),
+    (408.57, 202),
+    (509.216, 200),
+    (609.766, 198),
+    (710.274, 196),
+    (810.85, 194),
+    (919.819, 191),
+    (1020.506, 188),
+    (1121.118, 184),
+    (1221.81, 181),
+    (1322.559, 176),
+    (1423.427, 172),
+    (1524.371, 167),
+    (1625.36, 162),
+    (1726.104, 157),
+    (1826.84, 151),
+    (1927.437, 145),
+    (2033.688, 138),
+    (2134.322, 130),
+    (2234.886, 123),
+    (2335.452, 116),
+    (2436.014, 108),
+    (2536.56, 100),
+    (2637.139, 92),
+    (2737.702, 85),
+    (2838.236, 78),
+    (2938.872, 70),
+    (3039.519, 64),
+    (3140.146, 58),
+    (3240.801, 52),
+    (3341.475, 46),
+    (3442.122, 41),
+    (3542.788, 36),
+    (3643.451, 31),
+    (3744.078, 27),
+    (3851.444, 22),
+    (3952.125, 18),
+    (4053.087, 15),
+    (4153.881, 12),
+    (4254.52, 9),
+    (4355.136, 7),
+    (4455.787, 5),
+    (4556.446, 4),
+    (4657.095, 2),
+    (4757.745, 2),
+    (4858.375, 1),
+    (4959.093, 1),
+    (5059.847, 0),
+    (5160.562, 0),
+    (5261.235, 0),
+    (5361.955, 0),
+    (5462.707, 0),
+    (5563.55, 0),
+    (5664.399, 0),
+    (5765.164, 0),
+    (5865.866, 0),
+    (5966.612, 0),
+    (6067.407, 0),
+];
+
+/// The captured panel, both ways. A pick comes some time after the fade is asked for, so one start
+/// offset is fitted to each direction: at most 50 ms of the capture's time, 2.5 ms of the fade.
+/// Within 2 levels: one for the pick's and the blend's rounding, one for a pick landing part of a
+/// frame early or late (a 60 Hz frame is at most 1.4 levels of this fade).
+#[test]
+fn the_panel_black_fades_as_in_the_gnome_51_capture() {
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    // The tests' session starts in the overview.
+    let mut desktop = session();
+    desktop.overview = false;
+    let mut bar = Surface::new(make, panel::view, (1280.0, 32.0), desktop);
+    for (overview, samples) in [(true, PANEL_SHOW), (false, PANEL_HIDE)] {
+        // The grey Runa's black leaves of the backdrop.
+        let grey = |runtime: &Runtime<Panel>| {
+            let black = part(runtime, "black").map_or(0.0, |p| f64::from(p.opacity));
+            PANEL_BACKDROP * (1.0 - black)
+        };
+        let ends = if overview {
+            [0.0, PANEL_BACKDROP]
+        } else {
+            [PANEL_BACKDROP, 0.0]
+        };
+        near(grey(&bar.runtime), &ends[0].into(), 0.5, "before");
+        bar.runtime.update(|p: &mut Panel, tx| {
+            Arc::make_mut(&mut p.session).overview = overview;
+            tx.animated();
+        });
+        bar.runtime.frame(0.0);
+        // Runa's grey at each millisecond of the capture's time, past its last sample.
+        let last = samples[samples.len() - 1].0;
+        let mut ours = vec![grey(&bar.runtime)];
+        for _ in 0..last.ceil() as usize + 100 {
+            bar.runtime.frame(0.001 / PANEL_SLOW_DOWN);
+            ours.push(grey(&bar.runtime));
+        }
+        let worst = |offset: i32| {
+            let off = samples.iter().map(|&(t, theirs)| {
+                let at = (t - f64::from(offset)).round().max(0.0) as usize;
+                (ours[at] - f64::from(theirs)).abs()
+            });
+            off.fold(0.0, f64::max)
+        };
+        let offset = (-100..=100)
+            .min_by(|&a, &b| worst(a).total_cmp(&worst(b)))
+            .unwrap();
+        let worst = worst(offset);
+        assert!(
+            (0..=50).contains(&offset) && worst <= 2.0,
+            "overview {overview}: {worst} levels off at an offset of {offset} ms"
+        );
+        bar.settle();
+        near(grey(&bar.runtime), &ends[1].into(), 0.5, "settled");
+    }
+}
+
 /// GNOME's `.panel-button` takes 150 ms (the `panel_button` mixin in `_drawing.scss`, gnome-shell
 /// 51.0, which `_panel.scss` includes over the panel's own 250 ms) of the same ease-in-out-quad.
 /// The values come from that source, not from a capture.
