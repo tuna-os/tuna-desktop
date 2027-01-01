@@ -208,9 +208,15 @@ fn config_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-/// The Autostart specification: the first `autostart/<app_id>.desktop` of
-/// `dirs` counts, unless it is hidden, switched off or for other desktops.
+/// Whether `systemd-xdg-autostart-generator`, which runs autostart, starts
+/// the first `autostart/<app_id>.desktop` of `dirs` in a GNOME session on
+/// `desktops`. It does not read `X-GNOME-Autostart-enabled` or
+/// `X-GNOME-HiddenUnderSystemd`. Not evaluated here: whether the program of
+/// `Exec` exists, `AutostartCondition` and `X-KDE-autostart-condition`.
 fn autostarted_in(dirs: &[PathBuf], app_id: &str, desktops: &[&str]) -> bool {
+    if !crate::app_restore::valid_app_id(app_id) {
+        return false;
+    }
     let name = format!("{app_id}.desktop");
     let Some(entry) = dirs
         .iter()
@@ -220,10 +226,29 @@ fn autostarted_in(dirs: &[PathBuf], app_id: &str, desktops: &[&str]) -> bool {
     };
     let value = |key: &str| entry_value(&entry, key);
     let names_us = |list: &str| list.split(';').any(|name| desktops.contains(&name));
-    value("Hidden") != Some("true")
-        && value("X-GNOME-Autostart-enabled") != Some("false")
+    value("Type") == Some("Application")
+        && value("Exec").is_some_and(|exec| !exec.is_empty())
+        && value("TryExec").is_none_or(program_exists)
+        && value("Hidden") != Some("true")
+        && value("X-systemd-skip") != Some("true")
+        // The generator keeps an entry with a phase out of GNOME sessions.
+        && value("X-GNOME-Autostart-Phase").is_none()
         && value("OnlyShowIn").is_none_or(names_us)
         && !value("NotShowIn").is_some_and(names_us)
+}
+
+/// Whether `program`, a path or a name in `PATH`, is an executable file.
+fn program_exists(program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: PathBuf| {
+        path.metadata()
+            .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        return executable(program.into());
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| executable(dir.join(program))))
 }
 
 /// The list, and what of the last session's is still to be placed.
@@ -386,6 +411,58 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_autostart_starts_here_is_left_to_it() {
+        let user = tempfile::tempdir().unwrap();
+        let system = tempfile::tempdir().unwrap();
+        let dirs = [user.path().to_owned(), system.path().to_owned()];
+        let entry = |dir: &Path, keys: &str| {
+            std::fs::create_dir_all(dir.join("autostart")).unwrap();
+            let text = format!("[Desktop Entry]\n{keys}\n[Desktop Action x]\nHidden=true\n");
+            std::fs::write(dir.join("autostart/org.a.App.desktop"), text).unwrap();
+        };
+        let starts = || autostarted_in(&dirs, "org.a.App", &["Tuna", "GNOME"]);
+        let app = "Type=Application\nExec=a";
+        assert!(!starts(), "no entry");
+        entry(system.path(), app);
+        assert!(starts());
+        // The generator reads neither of the X-GNOME keys.
+        for keys in [
+            "OnlyShowIn=GNOME;",
+            "NotShowIn=KDE;",
+            "TryExec=sh",
+            "TryExec=/bin/sh",
+            "X-GNOME-Autostart-enabled=false",
+            "X-GNOME-HiddenUnderSystemd=true",
+        ] {
+            entry(user.path(), &format!("{app}\n{keys}"));
+            assert!(starts(), "{keys}");
+        }
+        // The user's entry overrides the system's.
+        for keys in [
+            "Hidden=true",
+            "OnlyShowIn=KDE;",
+            "NotShowIn=GNOME;",
+            "X-systemd-skip=true",
+            "X-GNOME-Autostart-Phase=Panel",
+            "TryExec=tuna-no-such-program",
+            "TryExec=/tuna/no/such/program",
+        ] {
+            entry(user.path(), &format!("{app}\n{keys}"));
+            assert!(!starts(), "{keys}");
+        }
+        for keys in [
+            "Exec=a",
+            "Type=Link\nExec=a",
+            "Type=Application",
+            "Type=Application\nExec=",
+        ] {
+            entry(user.path(), keys);
+            assert!(!starts(), "{keys}");
+        }
+        assert!(!autostarted_in(&dirs, "../org.a.App", &["Tuna", "GNOME"]));
+    }
+
+    #[test]
     fn a_new_window_takes_its_title_first_then_the_apps_first_and_only_at_login() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("windows.json");
@@ -454,13 +531,15 @@ mod tests {
         let write = |at: usize, body: &str| {
             std::fs::write(
                 dirs[at].join("autostart/a.desktop"),
-                format!("[Desktop Entry]\n{body}\n[Desktop Action x]\nHidden=true\n"),
+                format!(
+                    "[Desktop Entry]\nType=Application\nExec=a\n{body}\n[Desktop Action x]\nHidden=true\n"
+                ),
             )
             .unwrap();
         };
         let starts = || autostarted_in(&dirs, "a", &["Tuna", "GNOME"]);
         assert!(!starts());
-        write(1, "Exec=a");
+        write(1, "");
         assert!(starts());
         assert!(!autostarted_in(&dirs, "b", &["Tuna"]));
         write(1, "OnlyShowIn=GNOME;");
@@ -471,11 +550,9 @@ mod tests {
         assert!(!starts());
         // The user's entry replaces the system's.
         write(0, "Hidden=true");
-        write(1, "Exec=a");
+        write(1, "");
         assert!(!starts());
         write(0, "X-GNOME-Autostart-enabled=false");
-        assert!(!starts());
-        write(0, "Exec=a --background");
         assert!(starts());
     }
 }

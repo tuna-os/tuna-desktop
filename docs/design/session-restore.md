@@ -106,8 +106,19 @@ where the saved one of the same title was, else the app's first.
 - **With `app-restore`.** Both can be on. An app that registers to be
   restored is started once, by the relaunch store, and one with a window
   session places its own windows; this list then leaves it alone.
-- **With autostart.** An app that has an active autostart entry is not started
-  again. Its windows are still put back when it opens them.
+- **With autostart.** An app that systemd's autostart generator starts from
+  `autostart/<app-id>.desktop` is not started again; its windows are still put
+  back when it opens them. The generator starts no entry that is `Hidden`, has
+  `X-systemd-skip` or any `X-GNOME-Autostart-Phase`, is excluded by
+  `OnlyShowIn`/`NotShowIn`, is not `Type=Application`, has no `Exec` or names a
+  missing `TryExec`, so this list starts those apps.
+  `X-GNOME-Autostart-enabled` and `X-GNOME-HiddenUnderSystemd` do not count:
+  the generator reads neither. Not checked: whether the program of `Exec`
+  exists, and `AutostartCondition` or `X-KDE-autostart-condition`. An entry
+  under another file name is not recognised.
+- **`save-restore`.** Both switches also need GNOME's
+  `org.gnome.desktop.session save-restore` (true by default), and both are
+  read at login.
 - **Limits.** What a window showed is lost. Several windows of an app return
   only if the app opens them. An app whose ID has no desktop file is not
   started. The list holds window titles, unlike the window-session store.
