@@ -2980,8 +2980,9 @@ jobs:
     # The anchor's safeguards stay: fork pull requests never reach the
     # pool, merge groups stay hosted (this lane is skipped there anyway),
     # and CI_RUNNERS=hosted still keeps the job hosted, so the rollback
-    # switch in docs/ci-runners.md covers this job too.
-    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    # switch in docs/ci-runners.md covers this job too. CI_RUNNERS=opt-in
+    # (a trial) sends only `self-hosted` labelled pull requests to the pool.
+    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNERS != 'opt-in' || contains(github.event.pull_request.labels.*.name, 'self-hosted')) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     # Starts beside check, as every proof lane does; the authentication
     # admission that requires check's success runs in the gtk-shell job.
     needs: [select-lanes]
