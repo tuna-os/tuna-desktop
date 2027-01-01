@@ -8,15 +8,21 @@ a stand-in org.tunaos.Identity1, as in tuna-assist-net-proof. No side has a
 stand-in org.tunaos.Assist1. Both apps are driven through AT-SPI: the host
 invites, the helper finds it and types the code, the host is shown the
 helper's key and presses View only, and the helper shows a decoded picture.
-The session is then ended from the host, and a second one from the helper.
+The helper then presses Request control, the host Allow control, and X input
+(XTEST, through xdotool) over the helper's picture reaches the host's EIS
+server. Control is stopped from the helper, the view goes on, and the session
+is ended from the host. A second session has control stopped by the host and
+is ended by the helper.
 
-The host's screen is a stand-in: a ScreenCast portal and a screen saver on
-the host's bus, whose PipeWire remote is a private PipeWire daemon with one
-videotestsrc node. Control is not requested.
+The host's desktop is a stand-in: ScreenCast and RemoteDesktop portals, a
+screen saver and org.gnome.Mutter.DisplayConfig on the host's bus. The
+PipeWire remote is a private PipeWire daemon with one videotestsrc node, and
+ConnectToEIS gives a socket that the assist-apps-proof-eis example serves,
+so no input reaches a compositor.
 
 Run it as tuna-assist-net-proof is run, on an X display. It needs ip,
 dbus-daemon, unshare, nsenter, mount, pipewire, wireplumber, pw-dump,
-gst-launch-1.0 with pipewiresink, at-spi2-core and PyGObject, and these built
+gst-launch-1.0 with pipewiresink, xdotool, at-spi2-core and PyGObject, and these built
 first:
 
     cargo build -p tuna-assist-app -p tuna-assisted --bins --examples
@@ -56,7 +62,7 @@ viewer = script("tuna-assist-viewer-proof", "assist_viewer_proof")
 from gi.repository import Atspi, Gio, GLib  # noqa: E402
 
 TOOLS = ("ip", "dbus-daemon", "unshare", "nsenter", "mount", "pipewire", "wireplumber",
-         "pw-dump", "gst-launch-1.0")
+         "pw-dump", "gst-launch-1.0", "xdotool")
 A11Y_LAUNCHERS = ("/usr/libexec/at-spi-bus-launcher", "/usr/lib/at-spi2-core/at-spi-bus-launcher")
 # A size no other source has, so the helper's picture is this one.
 SIZE = (336, 208)
@@ -82,16 +88,44 @@ PORTAL_XML = """<node>
       <arg type="h" direction="out"/>
     </method>
   </interface>
+  <interface name="org.freedesktop.portal.RemoteDesktop">
+    <method name="CreateSession">
+      <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="SelectDevices">
+      <arg type="o" direction="in"/><arg type="a{sv}" direction="in"/>
+      <arg type="o" direction="out"/>
+    </method>
+    <method name="Start">
+      <arg type="o" direction="in"/><arg type="s" direction="in"/>
+      <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+    </method>
+    <method name="ConnectToEIS">
+      <arg type="o" direction="in"/><arg type="a{sv}" direction="in"/>
+      <arg type="h" direction="out"/>
+    </method>
+  </interface>
   <interface name="org.freedesktop.portal.Session">
     <method name="Close"/>
   </interface>
   <interface name="org.gnome.ScreenSaver">
     <method name="GetActive"><arg type="b" direction="out"/></method>
   </interface>
+  <interface name="org.gnome.Mutter.DisplayConfig">
+    <method name="GetCurrentState">
+      <arg type="u" direction="out"/>
+      <arg type="a((ssss)a(siiddada{sv})a{sv})" direction="out"/>
+      <arg type="a(iiduba(ssss)a{sv})" direction="out"/>
+      <arg type="a{sv}" direction="out"/>
+    </method>
+  </interface>
 </node>"""
 
 HOST_ENDED = "The help session was ended on this computer."
 PEER_ENDED = "The other person ended the help session."
+PICTURE = f"{SIZE[0]} by {SIZE[1]} pixels."
+REMOTE_CALLS = ["CreateSession", "SelectDevices", "Start", "ConnectToEIS"]
+BTN_LEFT, KEY_A = 272, 30
 
 
 def own(connection, name):
@@ -108,39 +142,75 @@ def connect(address):
 
 
 class Screen:
-    """The stand-in ScreenCast portal and screen saver on the host's bus."""
+    """The stand-in portals, screen saver and monitor layout on the host's bus."""
 
-    def __init__(self, address, remote, node):
-        self.remote, self.node = remote, node
-        self.calls, self.sessions = [], {}
+    def __init__(self, address, remote, node, eis_program):
+        self.remote, self.node, self.eis_program = remote, node, eis_program
+        # Each portal's calls, apart: the service asks for them separately.
+        self.calls, self.remote_calls, self.sessions = [], [], {}
+        # The EIS server of the latest ConnectToEIS, and what it has printed.
+        self.eis, self.lines = None, []
         self.bus = connect(address)
         interfaces = {i.name: i for i in Gio.DBusNodeInfo.new_for_xml(PORTAL_XML).interfaces}
         self.session_interface = interfaces["org.freedesktop.portal.Session"]
-        self.bus.register_object(PORTAL_PATH, interfaces["org.freedesktop.portal.ScreenCast"],
-                                 self.called, None, None)
+        for name in ("ScreenCast", "RemoteDesktop"):
+            self.bus.register_object(PORTAL_PATH, interfaces["org.freedesktop.portal." + name],
+                                     self.called, None, None)
         self.bus.register_object("/org/gnome/ScreenSaver", interfaces["org.gnome.ScreenSaver"],
                                  self.unlocked, None, None)
+        self.bus.register_object("/org/gnome/Mutter/DisplayConfig",
+                                 interfaces["org.gnome.Mutter.DisplayConfig"],
+                                 self.layout, None, None)
         own(self.bus, PORTAL_NAME)
         own(self.bus, "org.gnome.ScreenSaver")
+        own(self.bus, "org.gnome.Mutter.DisplayConfig")
 
     def unlocked(self, _bus, _sender, _path, _interface, _method, _args, invocation):
         invocation.return_value(GLib.Variant("(b)", (False,)))
 
+    def layout(self, _bus, _sender, _path, _interface, _method, _args, invocation):
+        # One logical monitor at the origin, where the stream is.
+        invocation.return_value(GLib.Variant(
+            "(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})",
+            (1, [], [(0, 0, 1.0, 0, False, [], {})], {})))
+
     def closed(self, _bus, _sender, path, _interface, _method, _args, invocation):
-        self.calls.append("Close")
-        self.bus.unregister_object(self.sessions.pop(path))
+        calls, registration = self.sessions.pop(path)
+        calls.append("Close")
+        self.bus.unregister_object(registration)
         invocation.return_value(None)
 
-    def called(self, _bus, sender, _path, _interface, method, args, invocation):
-        self.calls.append(method)
+    def reply_fd(self, invocation, descriptor):
+        fds = Gio.UnixFDList()
+        index = fds.append(descriptor.fileno())
+        descriptor.close()
+        invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fds)
+
+    def received(self):
+        """What the EIS server has printed so far."""
+        while self.eis and not self.eis.queue.empty():
+            line = self.eis.queue.get_nowait()
+            if line is not None:
+                self.lines.append(line)
+        return self.lines
+
+    def called(self, _bus, sender, _path, interface, method, args, invocation):
+        remote_desktop = interface.endswith(".RemoteDesktop")
+        calls = self.remote_calls if remote_desktop else self.calls
+        calls.append(method)
         args = args.unpack()
         if method == "OpenPipeWireRemote":
             remote = socket.socket(socket.AF_UNIX)
             remote.connect(str(self.remote))
-            fds = Gio.UnixFDList()
-            index = fds.append(remote.fileno())
-            remote.close()
-            invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (index,)), fds)
+            self.reply_fd(invocation, remote)
+            return
+        if method == "ConnectToEIS":
+            given, served = socket.socketpair()
+            self.lines = []
+            self.eis = net.Lines("the stand-in EIS server", [
+                str(self.eis_program), "0", "0", str(SIZE[0]), str(SIZE[1])], stdin=served)
+            served.close()
+            self.reply_fd(invocation, given)
             return
         options = args[-1]
         caller = sender.lstrip(":").replace(".", "_")
@@ -148,9 +218,12 @@ class Screen:
         results = {}
         if method == "CreateSession":
             session = f"{PORTAL_PATH}/session/{caller}/{options['session_handle_token']}"
-            self.sessions[session] = self.bus.register_object(
-                session, self.session_interface, self.closed, None, None)
+            self.sessions[session] = (calls, self.bus.register_object(
+                session, self.session_interface, self.closed, None, None))
             results["session_handle"] = GLib.Variant("s", session)
+        elif method == "Start" and remote_desktop:
+            # Keyboard and pointer.
+            results["devices"] = GLib.Variant("u", 3)
         elif method == "Start":
             stream = {"source_type": GLib.Variant("u", 1),
                       "position": GLib.Variant("(ii)", (0, 0)),
@@ -268,6 +341,7 @@ def grouped(key):
 def session(host_app, helper_app, screen, host, helper):
     """Pairs the two apps and shows the helper the host's picture."""
     screen.calls.clear()
+    screen.remote_calls.clear()
     host_app.press("Invite a helper")
     code = host_app.described("Invitation code")
     label = host_app.described("Invitation label")
@@ -285,10 +359,102 @@ def session(host_app, helper_app, screen, host, helper):
     # The app holds this button back for a second; press() waits for it.
     host_app.press("View only")
     helper_app.says("Helper identity", grouped(host.key))
-    helper_app.says("Remote screen", f"{SIZE[0]} by {SIZE[1]} pixels. Control is off.")
+    helper_app.says("Remote screen", f"{PICTURE} Control is off.")
     viewer.check(screen.calls == ["CreateSession", "SelectSources", "Start",
                                   "OpenPipeWireRemote"],
                  f"the service asked the stand-in portal for the screen: {screen.calls}")
+
+
+class Pointer:
+    """Real X input over the helper app's window."""
+
+    def __init__(self, app):
+        self.window = subprocess.check_output(
+            ["xdotool", "search", "--sync", "--onlyvisible", "--pid", str(app.process.pid)],
+            timeout=30, text=True).split()[0]
+        # Both apps are on one display, with no window manager to stack them.
+        viewer.xdotool("windowraise", self.window)
+        viewer.xdotool("windowfocus", "--sync", self.window)
+        # A place on the picture, once found.
+        self.place = None
+
+    def move(self, x, y):
+        viewer.xdotool("mousemove", "--window", self.window, str(round(x)), str(round(y)))
+
+    def find(self, screen):
+        """Moves down the middle of the window until the host is sent a motion."""
+        out = subprocess.check_output(
+            ["xdotool", "getwindowgeometry", "--shell", self.window], timeout=30, text=True)
+        size = dict(line.split("=", 1) for line in out.split())
+        width, height = int(size["WIDTH"]), int(size["HEIGHT"])
+        # Off the picture first, so that no earlier motion is taken for a probe's.
+        self.move(0, 0)
+        viewer.pump(0.5)
+        for y in range(8, height, 16):
+            before = len(screen.received())
+            self.move(width / 2, y)
+            viewer.pump(0.3)
+            if any(line.startswith("motion ") for line in screen.received()[before:]):
+                # Well inside the picture, which is drawn at least 270 high, so
+                # that it is still on it once the lines about control are gone.
+                self.place = (width / 2, y + 100)
+                return
+        raise RuntimeError(f"no motion over the picture reached the EIS server: {screen.lines}")
+
+    def click_and_type(self):
+        self.move(*self.place)
+        viewer.xdotool("click", "1", "key", "a")
+
+
+def controlled(host_app, helper_app, screen):
+    """The helper asks for control, the host allows it, and input arrives."""
+    helper_app.press("Request control")
+    host_app.one("Allow control", button=True)
+    viewer.pump(1.0)
+    viewer.check(not screen.remote_calls,
+                 f"no RemoteDesktop call before Allow control: {screen.remote_calls}")
+    # The app holds this button back for a second; press() waits for it.
+    host_app.press("Allow control")
+    host_app.says("Control status", "The helper can control this computer")
+    helper_app.says("Control status", "You are controlling the other computer")
+    helper_app.says("Remote screen", f"{PICTURE} Control is on.")
+    viewer.check(screen.remote_calls == REMOTE_CALLS,
+                 f"the service asked the stand-in portal for input: {screen.remote_calls}")
+
+    pointer = Pointer(helper_app)
+    pointer.find(screen)
+    pointer.click_and_type()
+    wanted = [f"button {BTN_LEFT} 1", f"button {BTN_LEFT} 0", f"key {KEY_A} 1", f"key {KEY_A} 0"]
+
+    def presses():
+        return [line for line in screen.received() if line.startswith(("button ", "key "))]
+
+    try:
+        viewer.until(lambda: presses() == wanted, "the click and the key")
+    except RuntimeError as error:
+        raise RuntimeError(f"{error}, the EIS server got {screen.lines}") from error
+    viewer.check(True, "the EIS server received the helper's click and key")
+    return pointer
+
+
+def stopped(stopper, host_app, helper_app, screen, pointer):
+    """One side stops control: the view goes on, and input reaches nothing."""
+    stopper.press("Stop control")
+    viewer.until(lambda: "Close" in screen.remote_calls, "the RemoteDesktop session to be closed")
+    viewer.until(lambda: "closed" in screen.received(), "the EIS connection to be closed")
+    helper_app.gone("Control status")
+    host_app.gone("Control status")
+    helper_app.one("Request control", button=True)
+    helper_app.says("Remote screen", f"{PICTURE} Control is off.")
+    viewer.check("Close" not in screen.calls, f"the screen is still shared: {screen.calls}")
+
+    received = list(screen.received())
+    pointer.click_and_type()
+    viewer.pump(1.0)
+    viewer.check(screen.received() == received
+                 and screen.remote_calls == REMOTE_CALLS + ["Close"],
+                 f"later input reaches nothing: {screen.lines} {screen.remote_calls}")
+    helper_app.says("Remote screen", f"{PICTURE} Control is off.")
 
 
 def ended(ender, ender_text, other, other_text, screen):
@@ -311,7 +477,8 @@ def joined(app_binary, bin_dir, artifacts):
     Atspi.init()
     remote, node = picture(work, artifacts)
     host, helper = (net.Side(name, work, bin_dir, artifacts) for name in net.ADDRESSES)
-    screen = Screen(f"unix:path={work / 'host' / 'bus'}", remote, node)
+    screen = Screen(f"unix:path={work / 'host' / 'bus'}", remote, node,
+                    bin_dir / "examples" / "assist-apps-proof-eis")
 
     apps = []
     for side in (host, helper):
@@ -332,9 +499,13 @@ def joined(app_binary, bin_dir, artifacts):
     host_app, helper_app = apps
 
     session(host_app, helper_app, screen, host, helper)
+    pointer = controlled(host_app, helper_app, screen)
+    stopped(helper_app, host_app, helper_app, screen, pointer)
     ended(host_app, HOST_ENDED, helper_app, PEER_ENDED, screen)
     print("the host ended it; a second session, which the helper ends", flush=True)
     session(host_app, helper_app, screen, host, helper)
+    pointer = controlled(host_app, helper_app, screen)
+    stopped(host_app, host_app, helper_app, screen, pointer)
     ended(helper_app, HOST_ENDED, host_app, PEER_ENDED, screen)
 
 
@@ -351,7 +522,8 @@ def main():
         missing = [tool for tool in TOOLS if not shutil.which(tool)]
         missing += [str(path) for path in (
             app_binary, bin_dir / "tuna-assisted",
-            bin_dir / "examples" / "assist-net-proof-side") if not path.is_file()]
+            bin_dir / "examples" / "assist-net-proof-side",
+            bin_dir / "examples" / "assist-apps-proof-eis") if not path.is_file()]
         if not any(Path(path).is_file() for path in A11Y_LAUNCHERS):
             missing.append("at-spi-bus-launcher")
         if "DISPLAY" not in os.environ:
@@ -369,7 +541,7 @@ def main():
         code = subprocess.run([
             "unshare", *user, "--net", "--mount", sys.executable, "-I", "-B",
             os.path.abspath(__file__), "--inside", "--bin-dir", str(bin_dir),
-            "--artifacts", str(artifacts)], timeout=300).returncode
+            "--artifacts", str(artifacts)], timeout=480).returncode
         return code
 
     # Never in a network namespace with a link to anywhere.
@@ -386,13 +558,17 @@ def main():
     (artifacts / "assertions.txt").write_text(
         "G-ASSIST-APPS-JOINED pass The built tuna-assist-app, as host and as helper, against "
         "two built tuna-assisted in their own network namespaces (no stand-in "
-        "org.tunaos.Assist1; a stand-in identity service, ScreenCast portal and screen saver, "
-        "and a test picture on a private PipeWire daemon): the helper finds the host and pairs "
-        "with its code, the host's prompt shows the helper's identity key, View only asks the "
-        "portal for the screen, the helper's app shows a decoded picture of the source's size, "
-        "and End from the host and, in a second session, from the helper reaches the other app "
-        "and closes the portal session. Control is not requested, and the picture's content is "
-        "not compared\n")
+        "org.tunaos.Assist1; a stand-in identity service, ScreenCast and RemoteDesktop portals, "
+        "screen saver, monitor layout and EIS server, and a test picture on a private PipeWire "
+        "daemon): the helper finds the host and pairs with its code, the host's prompt shows "
+        "the helper's identity key, View only asks the portal for the screen, the helper's app "
+        "shows a decoded picture of the source's size, Request control asks no RemoteDesktop "
+        "portal before the host presses Allow control, a click and a key over the helper's "
+        "picture then reach the EIS server, Stop control from the helper and, in a second "
+        "session, from the host closes the RemoteDesktop session, keeps the view and lets no "
+        "later input through, and End from the host and, in the second session, from the helper "
+        "reaches the other app and closes the portal session. No input reaches a compositor, "
+        "and the picture's content is not compared\n")
     return 0
 
 

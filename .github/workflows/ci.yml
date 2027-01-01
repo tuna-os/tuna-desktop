@@ -543,6 +543,7 @@ jobs:
       - run: python3 scripts/tests/test_crate_boundaries.py
       # No visible Tuna launcher names a -symbolic icon (#3728).
       - run: python3 scripts/tests/test_launcher_icons.py
+      - run: python3 scripts/tests/test_restore_login_time.py
       - run: python3 scripts/tests/test_assist_net_capture.py
       # One pinned Rust release for every lane and the runner image (#2859).
       - run: python3 scripts/tests/test_rust_toolchain.py
@@ -839,18 +840,20 @@ jobs:
       - run: /usr/bin/python3 scripts/tests/test_stock_slideshow_proof.py
       # The slowest suites, longest first, on all cores: one after another they
       # took 9 of this job's 13 min, and every merge waits for this job.
+      # The four slowest tests (the VM harness and media ones; one alone
+      # takes six minutes) are left out of a pull request into main and run
+      # in its merge group, where the required ci-gate waits for check-scripts.
       - name: Run the slow script tests side by side
+        env:
+          QUEUE_TESTS: ${{ github.event_name != 'pull_request' || github.base_ref != 'main' }}
         run: |
-          scripts/ci-side-by-side <<'TESTS'
-          python3 scripts/lib/vm-boot-tests.py
-          python3 scripts/lib/maintained-media-tests.py
-          python3 scripts/lib/menu-close-pixels-tests.py
+          {
+          cat <<'TESTS'
           python3 scripts/tests/test_sh_syntax.py
           python3 scripts/tests/test_proof_shard_helpers.py
           python3 scripts/tests/test_vm_native_await.py
           python3 scripts/tests/test_vm_lock_fprint.py
           python3 scripts/tests/test_vm_retention.py
-          python3 scripts/tests/test_vm_app_integration.py
           python3 scripts/tests/test_overview_recording.py
           python3 scripts/lib/tuna-walkthrough-freshness-tests.py
           python3 scripts/tests/test_reaper.py
@@ -866,6 +869,15 @@ jobs:
           python3 scripts/tests/test_wb_shell_contract.py
           python3 scripts/tests/test_state_snapshot.py
           TESTS
+          if [ "$QUEUE_TESTS" = true ]; then
+            cat <<'TESTS'
+          python3 scripts/lib/maintained-media-tests.py
+          python3 scripts/lib/menu-close-pixels-tests.py
+          python3 scripts/lib/vm-boot-tests.py
+          python3 scripts/tests/test_vm_app_integration.py
+          TESTS
+          fi
+          } | scripts/ci-side-by-side
       - name: Test polkit helper stub protocol
         run: python3 scripts/tests/test_tuna_polkit_helper_stub.py
 
@@ -1664,7 +1676,7 @@ jobs:
         with:
           tool: gtk4-layer-shell
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py scripts/lib/tuna_tablet_cycle.py scripts/lib/tuna-uinput-tablet.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-session-restore-outputs-proof scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py scripts/lib/tuna_tablet_cycle.py scripts/lib/tuna-uinput-tablet.py
       - run: python3 scripts/tests/test_display_state_watch.py
       - run: python3 scripts/tests/test_tablet_cycle.py
       - run: python3 scripts/tests/test_dock_monitors_welcome.py
@@ -1672,6 +1684,8 @@ jobs:
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       # D-TOPLEVEL-DRAG-MONITOR's client (tuna-dock-monitors-proof).
       - run: cargo build -p tuna-compositor --example protocol-probe
+      # G-SESSION-RESTORE-OUTPUTS-*'s client.
+      - run: cargo build -p tuna-compositor --example tuna-session-restore-client
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth
         run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts
       # Tuna's built-in Dash to Dock on real DRM outputs
@@ -1695,6 +1709,11 @@ jobs:
         env:
           TUNA_HW_CURSOR: "1"
         run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts/stress-hw-cursor
+      # Window sessions across logins on two outputs: both connected, one
+      # unplugged, the primary changed and another scale (#4017).
+      - name: Session restore on two outputs
+        if: ${{ !cancelled() }}
+        run: scripts/tuna-session-restore-outputs-proof --out hotplug-artifacts/session-restore-outputs
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -2812,7 +2831,21 @@ jobs:
           cargo build --locked -p tuna-extension -p tuna-extension-ports --bins
           runa/setup
           cd runa && cargo build --locked --bin runa-tuna
+      # The time from login to a usable desktop, with ten apps coming back and
+      # with none (#4019, P-SY-08), and all ten back where they were.
+      - name: Time a login that brings ten apps back
+        timeout-minutes: 15
+        run: |
+          mkdir -p "$RUNNER_TEMP/runa-switcher"
+          s=0
+          scripts/tuna-restore-login-time-proof --artifacts "$RUNNER_TEMP/restore-login-time" \
+            --shell runa/target/debug/runa-tuna > "$RUNNER_TEMP/runa-switcher/restore-login-time.log" 2>&1 || s=$?
+          cat "$RUNNER_TEMP/runa-switcher/restore-login-time.log"
+          cat "$RUNNER_TEMP/restore-login-time/assertions.txt" >>"$RUNNER_TEMP/runa-switcher/assertions.txt"
+          cp "$RUNNER_TEMP/restore-login-time/receipt.json" "$RUNNER_TEMP/runa-switcher/restore-login-time.json"
+          exit "$s"
       - name: Alt+Tab lists the floating layer apart
+        if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: |
           mkdir -p "$RUNNER_TEMP/runa-switcher"
@@ -2980,8 +3013,9 @@ jobs:
     # The anchor's safeguards stay: fork pull requests never reach the
     # pool, merge groups stay hosted (this lane is skipped there anyway),
     # and CI_RUNNERS=hosted still keeps the job hosted, so the rollback
-    # switch in docs/ci-runners.md covers this job too.
-    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
+    # switch in docs/ci-runners.md covers this job too. CI_RUNNERS=opt-in
+    # (a trial) sends only `self-hosted` labelled pull requests to the pool.
+    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNERS != 'opt-in' || contains(github.event.pull_request.labels.*.name, 'self-hosted')) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     # Starts beside check, as every proof lane does; the authentication
     # admission that requires check's success runs in the gtk-shell job.
     needs: [select-lanes]
@@ -4319,7 +4353,10 @@ jobs:
     # Beside check, like journey: it builds its own binaries from the
     # group's head and reads nothing check produces.
     needs: [select-lanes]
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke') }}
+    # Not on a pull request into main: its merge group runs this, and the
+    # required ci-gate waits for it there. Every other pull request keeps
+    # it, since release/** branches have no queue.
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && (github.event_name != 'pull_request' || github.base_ref != 'main') && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -4609,6 +4646,18 @@ jobs:
           test -n "$package"
           tar --zstd -xf "$package" -C "$RUNNER_TEMP/candidate"
 
+      # G-RESTORE-TRANSFER: no package has the transfer app yet, so
+      # arch-package builds it for this lane.
+      - name: Download the transfer app
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: transfer-app-candidate
+          path: ${{ runner.temp }}/transfer-app
+      - name: Add the transfer app beside the candidate
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
+        run: install -Dm0755 "$RUNNER_TEMP/transfer-app/tuna-transfer-app" "$RUNNER_TEMP/candidate/proof/tuna-transfer-app"
+
       # G-ASSIST-CONSENT drives the packaged tuna-assisted with the pairing
       # proof's test programs, which arch-package builds.
       - name: Download the attended-help test programs
@@ -4748,6 +4797,8 @@ jobs:
           shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/*.sh
           scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
             --extensions "$RUNNER_TEMP/candidate/usr/bin/tuna-extensions" \
+            --transfer "$RUNNER_TEMP/candidate/proof/tuna-transfer-app" \
+            --assist "$RUNNER_TEMP/candidate/usr/bin/tuna-assist-app" \
             --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full
           podman rmi --force localhost/tuna-session-restore-full || true
           rm -rf session-restore-gtk-artifacts/full/home session-restore-gtk-artifacts/full/schemas
@@ -4893,6 +4944,23 @@ jobs:
           path: |
             target/ci-arch/release/examples/protocol-probe
             target/ci-arch/release/examples/shortcut-inhibit-client
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # G-RESTORE-TRANSFER's app (#4014), which no package has yet: its own
+      # artifact, never in the package or tuna-arch.
+      - name: Build the transfer app for the session restore proof
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+        run: |
+          su builder -c "cd '$GITHUB_WORKSPACE' && . /etc/makepkg.conf \
+            && for conf in /etc/makepkg.conf.d/*.conf; do if [ -r \"\$conf\" ]; then . \"\$conf\"; fi; done \
+            && export CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS \
+            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' \
+               cargo build --locked --release -p tuna-transfer-app"
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+        with:
+          name: transfer-app-candidate
+          path: target/ci-arch/release/tuna-transfer-app
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # G-ASSIST-CONSENT's host and helper driver (#1825), a CI fixture for
@@ -6731,6 +6799,7 @@ jobs:
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
             --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
+            --assertions ledger-in/hotplug/session-restore-outputs/assertions.txt \
             --assertions ledger-in/hw-cursor-lanes/assertions.txt \
             --assertions ledger-in/marlin-vm/assertions.txt \
             --assertions ledger-in/marlin-vm/smartcard-image-probe/assertions.txt \
@@ -6969,8 +7038,9 @@ jobs:
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
     # 28229332): the lane selection, check's three jobs, Ratchet (a pull
-    # request that does not select Ratchet skips it) and, in a merge group
-    # that touches what Runa is built from, runa-tests. Nothing else, so
+    # request that does not select Ratchet skips it) and, in a merge group,
+    # gtk-shell-smoke when selected and, if it touches what Runa is built
+    # from, runa-tests. Nothing else, so
     # a pull request merges as soon as they are green, without waiting on the proof
     # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
@@ -6979,11 +7049,11 @@ jobs:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'ci-gate' || 'pr-gate' }}
     timeout-minutes: 5
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-    needs: [select-lanes, check, check-scripts, check-lint, ratchet, runa-tests]
+    needs: [select-lanes, check, check-scripts, check-lint, gtk-shell-smoke, ratchet, runa-tests]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped")) and (.["runa-tests"].result == "success" or (.["runa-tests"].result == "skipped" and (env.GITHUB_EVENT_NAME == "pull_request" or (.["select-lanes"].outputs.workflows // "[]" | fromjson | index("runa")) == null)))' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and (.ratchet.result == "success" or (env.GITHUB_EVENT_NAME == "pull_request" and .ratchet.result == "skipped")) and (.["runa-tests"].result == "success" or (.["runa-tests"].result == "skipped" and (env.GITHUB_EVENT_NAME == "pull_request" or (.["select-lanes"].outputs.workflows // "[]" | fromjson | index("runa")) == null))) and (env.GITHUB_EVENT_NAME == "pull_request" or .["gtk-shell-smoke"].result == "success" or (.["gtk-shell-smoke"].result == "skipped" and (.["select-lanes"].outputs.lanes // "[]" | fromjson | index("gtk-shell-smoke")) == null))' <<<"$RESULTS" >/dev/null

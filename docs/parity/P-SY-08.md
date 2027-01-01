@@ -4,7 +4,7 @@
 
 **Status:** deviation
 
-**Owner:** Deliberate difference: Tuna reopens apps and their windows after a login by default (`org.tuna.desktop.session app-restore` and `restore-windows`, #4019), where GNOME 51 has app save and restore switched off; turning off "Reopen Windows After Login" (`save-restore`) turns both off. Store is JSON at `$XDG_DATA_HOME/tuna/` rather than Mutter's `session.gvdb`; also kept: output name and place, and the floating rectangle under maximized/tiled/fullscreen; at most 256 sessions (least recently used go) of 256 toplevels; `remove_toplevel` forgets unheld names; `already_added`, `invalid_reason` and `rename` honoured (Mutter 51 does not); a rectangle no output shows moves onto one; sessions are bound to their Flatpak sandbox (#1633, owner-accepted deviation): a session created inside a `wp_security_context_v1` context is stored with its sandbox engine and app id and opens again only for a client of the same engine and app id, an unsandboxed session only for an unsandboxed client, and any other id is treated as unknown (a new session, no error, no `replaced`), where Mutter 51 lets any client holding an id take the session over; a Flatpak app that changes engine or app id loses its layout; sessions stored by an earlier build have no `sandbox` key and load as `Host`, so a Flatpak app's old session is refused to that app once (a one-time layout loss) and stays claimable by any unsandboxed client until it is replaced; app relaunch (#1634): with Tuna's `org.tuna.desktop.session app-restore` on, the compositor's `org.gnome.SessionManager` reports `RestoreSupported` true and serves gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds` (store `$XDG_STATE_HOME/tuna/app-sessions.json`, sealed when the end of the session is asked for, discarded when `save-restore` is false; an app that takes the session down as it is reopened is not reopened at the next login), and relaunches the apps open at logout through `gio launch` of their desktop files; unlike gnome-session, XDG autostart still runs when apps are relaunched (G-APP-RESTORE*, docs/design/session-restore.md decisions); multi-output hardware restore (#4017), reopening on an installed image and a stock GTK 4.26 app are later, unproven scope. Owner: #338, #1633
+**Owner:** Deliberate difference: Tuna reopens apps and their windows after a login by default (`org.tuna.desktop.session app-restore` and `restore-windows`, #4019), where GNOME 51 has app save and restore switched off; turning off "Reopen Windows After Login" (`save-restore`) turns both off. Store is JSON at `$XDG_DATA_HOME/tuna/` rather than Mutter's `session.gvdb`; also kept: output name and place, and the floating rectangle under maximized/tiled/fullscreen; at most 256 sessions (least recently used go) of 256 toplevels; `remove_toplevel` forgets unheld names; `already_added`, `invalid_reason` and `rename` honoured (Mutter 51 does not); a window returns to its saved output while that is connected and otherwise moves wholly onto one; sessions are bound to their Flatpak sandbox (#1633, owner-accepted deviation): a session created inside a `wp_security_context_v1` context is stored with its sandbox engine and app id and opens again only for a client of the same engine and app id, an unsandboxed session only for an unsandboxed client, and any other id is treated as unknown (a new session, no error, no `replaced`), where Mutter 51 lets any client holding an id take the session over; a Flatpak app that changes engine or app id loses its layout; sessions stored by an earlier build have no `sandbox` key and load as `Host`, so a Flatpak app's old session is refused to that app once (a one-time layout loss) and stays claimable by any unsandboxed client until it is replaced; app relaunch (#1634): with Tuna's `org.tuna.desktop.session app-restore` on, the compositor's `org.gnome.SessionManager` reports `RestoreSupported` true and serves gnome-session 51's private `RegisterRestore`, `UnregisterRestore` and `DeletedInstanceIds` (store `$XDG_STATE_HOME/tuna/app-sessions.json`, sealed when the end of the session is asked for, discarded when `save-restore` is false; an app that takes the session down as it is reopened is not reopened at the next login), and relaunches the apps open at logout through `gio launch` of their desktop files; unlike gnome-session, XDG autostart still runs when apps are relaunched (G-APP-RESTORE*, docs/design/session-restore.md decisions); multi-output hardware restore (#4017), reopening on an installed image and a stock GTK 4.26 app are later, unproven scope. Owner: #338, #1633
 
 **Approved:** James, 2026-12-31
 
@@ -19,6 +19,7 @@
 - proof:G-WINDOW-MEMORY-STRIP
 - proof:G-WINDOW-MEMORY-AUTOSTART
 - cargo:an_app_that_autostart_opens_is_not_opened_again
+- cargo:an_app_that_autostart_starts_here_is_left_to_it
 - cargo:apps_that_took_the_session_down_are_not_opened_at_the_next_login
 - cargo:prompts_and_other_hidden_entries_are_not_opened
 - cargo:a_new_window_takes_its_title_first_then_the_apps_first_and_only_at_login
@@ -27,6 +28,12 @@
 - proof:G-SESSION-RESTORE-GTK-PRISTINE
 - proof:G-SESSION-RESTORE-GTK424
 - proof:G-SESSION-RESTORE-QT
+- proof:G-SESSION-RESTORE-OUTPUTS-BOTH
+- proof:G-SESSION-RESTORE-OUTPUTS-MISSING
+- proof:G-SESSION-RESTORE-OUTPUTS-PRIMARY
+- proof:G-SESSION-RESTORE-OUTPUTS-SCALE
+- cargo:a_restored_window_returns_to_its_saved_output_when_the_layout_moved
+- cargo:a_window_from_a_missing_output_lands_wholly_on_screen
 - cargo:a_restarted_compositor_puts_session_windows_back
 - cargo:a_window_closed_just_before_its_client_exits_is_still_recorded
 - cargo:restoring_a_toplevel_already_mapped_but_not_committed_still_applies
@@ -62,7 +69,12 @@
 - proof:G-RESTORE-SLOW-SAVE
 - cargo:a_confirmed_logout_waits_for_apps_to_save_but_not_for_ones_that_left_or_never_answer
 - cargo:sleep_and_an_outside_reboot_wait_for_apps_to_save
+- proof:G-RESTORE-LOGIN-TIME
 - proof:G-RESTORE-EXTENSIONS
+- proof:G-RESTORE-TRANSFER
+- proof:G-RESTORE-ASSIST
+- cargo:a_page_and_its_file_come_back
+- cargo:remote_help_saves_nothing
 - cargo:state_saved_through_the_interface_comes_back_after_a_logout_or_crash
 - cargo:an_ordinary_launch_restores_nothing
 - cargo:stock_gtk_has_no_api_so_the_helper_is_inactive
@@ -71,6 +83,7 @@
 - proof:G-RESTORE-FLATPAK-CRASH
 - proof:G-RESTORE-FLATPAK-SLOW-SAVE
 - proof:G-RESTORE-FLATPAK-ISOLATION
+- proof:G-RESTORE-LOGIN-TIME
 - cargo:a_column_comes_back_with_its_windows_order_width_and_tabs
 - cargo:a_place_in_the_strip_survives_the_file_and_bad_ones_are_dropped
 - cargo:the_portal_registers_into_the_same_store_and_close2_tells_quits_from_crashes
@@ -103,13 +116,17 @@ No recording on disconnect was needed, so the semantics of a normal quit are unc
 That build predates the compositor's exit lines (commit 9b85cd06a), so the manifest has no count of windows recorded at exit (`recorded_at_exit` is null), and its `left_unrecorded` of 0 means only that no such line was found; a Marlin image with a later build can show the order in the journal.
 A second run on main the same day, [run 51561302989](https://github.com/tuna-os/tuna-desktop/actions/runs/51561302989), on the same image and package, also passed all 12 steps with the same order and basis.
 History: [run 51517969749](https://github.com/tuna-os/tuna-desktop/actions/runs/51517969749) (2026-12-24), on the same image, failed only `sr-reboot-power-menu`, on `shutdown ordering measured` (order `unknown`), because the journal of that build cannot show the order and the journey did not yet compare the stores.
+Two outputs (#4017): G-SESSION-RESTORE-OUTPUTS-* (`scripts/tuna-session-restore-outputs-proof`, hotplug job) runs the compositor on two vkms connectors, saves a window on each, and logs in again with both connected, with the second unplugged, with the primary changed and with another scale.
+A window returns to its saved output while that is connected, even when a changed layout puts its old position on the other one;
+otherwise it moves wholly onto a connected output and takes a click.
 Later scope, not proven by this row:
-multi-output restore on real hardware has not been measured,
-and it belongs to hardware qualification (docs/design/session-restore.md and [#4017](https://github.com/tuna-os/tuna-desktop/issues/4017));
+restore on real hardware with several monitors has not been measured (docs/design/session-restore.md and [#4017](https://github.com/tuna-os/tuna-desktop/issues/4017));
 a stock GTK 4.26 app is to be checked once GTK ships the API again;
 no GNOME 51 app can opt in,
 so the real-app proof uses the pinned GTK 4.23.2 build.
+Tuna's own `restore-windows` (#4012), for apps with no session support: G-WINDOW-MEMORY* (`scripts/tuna-session-restore-proof`, gtk-shell job) starts the app again at the next nested login, places its window, brings back strip column order, widths and tile order, and leaves an autostarted app to autostart (played by the proof); the installed journey (`scripts/tuna-corral-journey --session-restore`, `sr-memory-*`) now has logout and reboot steps for it, but no run has passed them yet.
 Beyond GNOME 51 (docs/design/session-restore.md, full session restore): scroll mode puts a window back into its strip column, and the compositor serves the SaveRestore portal backend. G-RESTORE-* (`scripts/tuna-session-restore-full-proof`, session-restore-gtk job) builds GTK 4.24.1 and xdg-desktop-portal 1.22.1 with `patches/`, and restores a real app with its windows, columns and text after logout and login, and after a kill.
 G-RESTORE-FLATPAK-* run the same journey with that app as a Flatpak that bundles the patched GTK, on a runtime with no patches: it registers through the portal from the sandbox, its stored window session is bound to `org.flatpak` and its app ID, and a second Flatpak given the session id and state file path gets a new, empty session and cannot read the file.
 That runtime is made from the proof container's own libraries, so that CI does not wait for Flathub; with `--gnome-runtime` the script does the same with the app built on Flathub's GNOME 51 runtime with `packaging/flatpak/gtk-session-restore.json`, and it passed by hand on 2026-12-31 ([run 53046325728](https://github.com/tuna-os/tuna-desktop/actions/runs/53046325728), all five gates); no installed image or multi-output hardware is covered.
 G-RESTORE-EXTENSIONS, in the run without a Flatpak, gets the packaged `tuna-extensions` back at the same size on the same page, leaves its search service unregistered, and recovers the page in a window a search opens after a crash; it finds the API at run time (`crates/restorable`).
+G-RESTORE-TRANSFER and G-RESTORE-ASSIST, in the same run, get `tuna-transfer-app` back on the review of the same list file with nothing applied, and `tuna-assist-app` back with its window only: after a typed code, an invitation and a consent, against a stand-in `org.tunaos.Assist1`, no state file holds any of them.

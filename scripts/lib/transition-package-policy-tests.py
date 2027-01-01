@@ -67,18 +67,22 @@ SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
+SPEAKER_PLUGIN = 'usr/libexec/tuna-audio/libtuna_speaker_dsp.so'
+MIC_PLUGIN = 'usr/libexec/tuna-audio/libtuna_mic_dsp.so'
+MIC_MODEL_FILES = ('dpdfnet2_48khz_hr.f32', 'dpdfnet2_48khz_hr.f32.LICENSE')
 DICTATION_MODELS = 'usr/share/tuna-dictation/models'
 # What the package must carry of the speech model; stand-ins in fixtures.
 DICTATION_MODEL_FILES = ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE')
-# scripts/tuna-dictation-model without the download.
-DICTATION_MODEL_STUB = f'''#!/bin/sh
+# The scripts that download models, without the download.
+MODEL_STUBS = {script: f'''#!/bin/sh
 set -eu
 install -d -m0755 "$(dirname "$1")" "$1"
-for name in {' '.join(DICTATION_MODEL_FILES)}; do
+for name in {' '.join(files)}; do
     printf '%s\\n' "$name" >"$1/$name"
     chmod 0644 "$1/$name"
 done
-'''
+''' for script, files in (('tuna-dictation-model', DICTATION_MODEL_FILES),
+                          ('tuna-mic-model', MIC_MODEL_FILES))}
 NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
 NAUTILUS_CLOUDDRIVE = 'usr/share/nautilus-python/extensions/tuna-clouddrive.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
@@ -145,14 +149,15 @@ def replace(entries, name, replacement=None):
 
 
 def stub_scripts(tree):
-    """tree/scripts: the checkout's, but for the model downloader (no network here)."""
+    """tree/scripts: the checkout's, but for the model downloaders (no network here)."""
     (tree / 'scripts').mkdir()
     for script in (ROOT / 'scripts').iterdir():
-        if script.name != 'tuna-dictation-model':
+        if script.name not in MODEL_STUBS:
             (tree / 'scripts' / script.name).symlink_to(script)
-    stub = tree / 'scripts/tuna-dictation-model'
-    stub.write_text(DICTATION_MODEL_STUB)
-    stub.chmod(0o755)
+    for name, text in MODEL_STUBS.items():
+        stub = tree / 'scripts' / name
+        stub.write_text(text)
+        stub.chmod(0o755)
 
 
 class GenuineTransitionPackages(unittest.TestCase):
@@ -236,6 +241,11 @@ Provides: roost
         (cls.stage / 'usr/libexec').mkdir()
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', cls.stage / 'usr/libexec/tuna-geoclue-agent-policy')
         shutil.copyfile(cls.elf, cls.stage / DICTATION_ENGINE)
+        (cls.stage / SPEAKER_PLUGIN).parent.mkdir()
+        shutil.copyfile(cls.elf, cls.stage / SPEAKER_PLUGIN)
+        shutil.copyfile(cls.elf, cls.stage / MIC_PLUGIN)
+        for name in MIC_MODEL_FILES:
+            (cls.stage / MIC_PLUGIN).with_name(name).write_text(name + '\n')
         for path in cls.stage.rglob('*'):
             if not path.is_symlink():
                 executable = path.parent in (cls.stage / 'usr/bin', cls.stage / 'usr/libexec')
@@ -295,7 +305,7 @@ Provides: roost
         target.mkdir(parents=True)
         runa = work / 'target/runa/release'
         runa.mkdir(parents=True)
-        for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine'):
+        for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
             shutil.copyfile(self.elf, (runa if name in ('runa-tuna', 'tuna-settings') else target) / name)
         (work / 'runa').mkdir()
         (work / 'runa/setup').write_text(RUNA_SETUP_STUB)
@@ -308,7 +318,7 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app'
+            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-speaker-dsp -p tuna-mic-dsp'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
@@ -627,7 +637,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
-                     'tuna-portal-accounts', 'tuna-read-aloud'):
+                     'tuna-portal-accounts', 'tuna-read-aloud', 'libtuna_speaker_dsp.so', 'libtuna_mic_dsp.so'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()

@@ -11,11 +11,14 @@ $GITHUB_STEP_SUMMARY). docs/release.md "Automatic betas" is the contract:
   1. The last release tag (vX.Y.Z-beta.N or -rc.N) must have its GitHub
      Release. A final vX.Y.Z ends the automatic track: the next series is a
      maintainer's call.
-  2. Candidate: the newest commit on main with a successful nested-stress
-     run (stress.yml, schedule or dispatch) and whose latest full ci run
-     (push, schedule or dispatch; parity-ledger passed) succeeded with ci-gate
-     green, with no failed ci run after it: ADR 0008's "green main CI at the
-     tagged commit, including nested stress". A light push and a skipped
+  2. Candidate: when the branch release/<next tag> exists, its newest commit
+     and no other, so a fix there cannot be left out while its runs are
+     pending; else the newest commit on main. It needs a successful
+     nested-stress run (stress.yml, schedule or dispatch) and its latest full ci run
+     (push, schedule or dispatch; parity-ledger passed) must have succeeded with
+     ci-gate green, with no failed ci run after it: ADR 0008's "green CI at the
+     tagged commit, including nested stress". The last tag must be in the
+     branch's history: a release branch is merged back after its release. A light push and a skipped
      nightly are not full runs: they prove no lane and hold no frames.
   3. A user-facing change since the last tag: crates/, share/, packaging/,
      third-party/, Cargo.toml, Cargo.lock or scripts/tuna-release, without
@@ -82,6 +85,19 @@ def is_ancestor(a: str, b: str) -> bool:
     return subprocess.run(["git", "merge-base", "--is-ancestor", a, b]).returncode == 0
 
 
+def release_branch(tag: str) -> str | None:
+    """The branch that TAG is being prepared on, or None when main is."""
+    name = f"release/{tag}"
+    ref = f"refs/remotes/origin/{name}"
+    return name if subprocess.run(["git", "show-ref", "--verify", "--quiet", ref]).returncode == 0 else None
+
+
+def already_released(commit: str, base: str) -> bool:
+    """COMMIT is a merge that only brings back what the release BASE has."""
+    second = run("git", "rev-parse", "--verify", "--quiet", f"{commit}^2", check=False).strip()
+    return bool(second) and is_ancestor(second, base)
+
+
 def pr_of(sha: str, subject: str, repo: str) -> int | None:
     m = re.match(r"Merge pull request #(\d+)", subject) or re.search(r"\(#(\d+)\)$", subject)
     if m:
@@ -94,6 +110,8 @@ def pr_of(sha: str, subject: str, repo: str) -> int | None:
 def user_facing_units(base: str, head: str, repo: str, notes: list[str]) -> int:
     counted = 0
     for c in run("git", "rev-list", "--first-parent", "--reverse", f"{base}..{head}").split():
+        if already_released(c, base):
+            continue
         parent = run("git", "rev-parse", f"{c}^1").strip()
         files = [f for f in run("git", "diff", "--name-only", parent, c).splitlines()
                  if USER_FACING.match(f) and not NOT_USER_FACING.search(f)]
@@ -183,7 +201,16 @@ def plan(repo: str, min_days: int, now: dt.datetime) -> tuple[dict[str, str], li
     if min_days and now - published < dt.timedelta(days=min_days):
         return done("nothing", f"{prev} was published {(now - published).days} d ago; the cadence is {min_days} d")
 
-    stress = gh_json("api", f"repos/{repo}/actions/workflows/stress.yml/runs?branch=main&status=success&per_page=20")
+    branch = release_branch(tag) or "main"
+    out["branch"] = branch
+    head = run("git", "rev-parse", f"refs/remotes/origin/{branch}").strip()
+    summary.append(f"- branch `{branch}` at `{head[:8]}`")
+    if not is_ancestor(prev, head):
+        return done("stop", f"{prev} is not in the history of {branch}; merge release/{prev} back into main "
+                            "with a merge commit (docs/release.md, \"Release branches\")")
+    # By commit for a release branch: the commit it was cut at may have its runs on main.
+    of = "branch=main" if branch == "main" else f"head_sha={head}"
+    stress = gh_json("api", f"repos/{repo}/actions/workflows/stress.yml/runs?{of}&status=success&per_page=20")
     candidates: list[tuple[str, int]] = []
     for r in stress["workflow_runs"]:
         if r["event"] in ("schedule", "workflow_dispatch") and r["head_sha"] not in [c for c, _ in candidates]:
@@ -206,7 +233,8 @@ def plan(repo: str, min_days: int, now: dt.datetime) -> tuple[dict[str, str], li
             return done("needs-review", f"{counted} user-facing change(s) at `{sha[:8]}` are green, but "
                                         f"docs/reviews/{tag}.md is {state} at that commit")
         return done("release", f"{counted} user-facing change(s), green ci {ci} and nested stress {stress_id} at `{sha[:8]}`")
-    return done("nothing", "no main commit since the last tag has a green ci-gate and a green nested-stress run")
+    return done("nothing", f"no commit on {branch} since the last tag has a green ci-gate and a green nested-stress run"
+                if branch == "main" else f"the newest commit on {branch} has no green ci-gate and green nested-stress run yet")
 
 
 def main() -> int:

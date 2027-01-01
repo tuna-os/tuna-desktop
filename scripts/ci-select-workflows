@@ -89,6 +89,8 @@ WORKFLOWS = {
              "share/xdg-desktop-portal/portals/tuna.portal",
              "packaging/marlin/tuna-portals.conf",
              "scripts/lib/tuna-matrix-stubs.py",
+             # runa/microphones plays through these.
+             "third-party/dpdfnet/**", "scripts/tuna-mic-model",
              # What Runa's transition tests embed (P-AN-07).
              "tests/gnome-reference/overview-transitions-reference.json",
              "tests/gnome-reference/overview-dash-reference.json",

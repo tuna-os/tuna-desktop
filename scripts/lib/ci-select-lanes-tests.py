@@ -58,6 +58,13 @@ def pr(*changed, run=0, size=2):
 
 
 class Selection(unittest.TestCase):
+    def test_the_restore_login_time_proof_runs_where_it_is_timed(self):
+        for path in ("scripts/tuna-restore-login-time-proof", "scripts/lib/restore_login_time.py"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["desktop-proofs"])
+        # Its client is also the one of the gtk-shell restore proof.
+        self.assertEqual(pr("crates/compositor/examples/tuna-session-restore-client.rs"),
+                         ["hotplug", "desktop-proofs", "gtk-shell"])
     def test_the_animation_policys_files_run_their_drm_gate(self):
         # D-ANIMATIONS-SOFTWARE (#1542), whatever the rotation picked.
         for path in ("crates/shell-control-schema/src/motion.rs",
@@ -623,6 +630,12 @@ class Selection(unittest.TestCase):
                      "share/glib-2.0/schemas/org.tuna.shell.gschema.xml"):
             self.assertIn("session-restore-gtk", pr(path), path)
         self.assertNotIn("session-restore-gtk", pr("crates/compositor/src/occlusion.rs", run=0))
+        # G-SESSION-RESTORE-OUTPUTS-* (#4017): the compositor's side and the
+        # proof's client, which the nested proof in gtk-shell uses too.
+        self.assertIn("hotplug", pr("crates/compositor/src/xdg_session.rs", run=0))
+        client = pr("crates/compositor/examples/tuna-session-restore-client.rs", run=0)
+        self.assertTrue({"hotplug", "gtk-shell"} <= set(client), client)
+        self.assertEqual(pr("scripts/tuna-session-restore-outputs-proof"), ["hotplug"])
         self.assertEqual(pr("scripts/tuna-orca-speech-proof"), ["orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-orca-speech.py"), ["orca-speech"])
         # The VM lane's host-side gate modules, their guest probes and V-TRAY's fixture.
@@ -1252,6 +1265,11 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # #4014: G-RESTORE-TRANSFER and G-RESTORE-ASSIST.
+        for path in ("crates/transfer-app/src/restore.rs", "crates/assist-app/src/main.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn('session-restore-gtk', pr(path, run=run))
 
     def test_the_assist_host_app_runs_the_lanes_that_prove_and_package_it(self):
         # #1825, ADR 0028 step 5: G-ASSIST-HOST-APP-LOGIC runs in
@@ -2982,8 +3000,8 @@ class FastRequiredGate(unittest.TestCase):
 
     def test_the_required_gate_waits_only_for_selection_check_ratchet_and_runas_tests(self):
         gate = self.jobs["pr-gate"]
-        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint", "ratchet",
-                                              "runa-tests"})
+        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint",
+                                              "gtk-shell-smoke", "ratchet", "runa-tests"})
         self.assertNotIn("pr-gate", {need for job in self.jobs.values() for need in
                                      ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
         self.assertLessEqual(gate["timeout-minutes"], 5)
@@ -3053,6 +3071,38 @@ class FastRequiredGate(unittest.TestCase):
                 must = event == "merge_group" and "runa" in workflows
                 with self.subTest(event=event, workflows=workflows, result=result):
                     self.assertEqual(passed, result == "success" or (result == "skipped" and not must))
+
+    @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
+    def test_the_required_gate_holds_a_red_smoke_in_a_merge_group(self):
+        # A pull request into main leaves the smoke to its merge group, so
+        # the group must not merge without it when it is selected.
+        expression = re.search(r"jq -e '([^']+)'", self.jobs["pr-gate"]["steps"][0]["run"]).group(1)
+        for event, lanes in (("pull_request", '["gtk-shell-smoke"]'), ("merge_group", "[]"),
+                             ("merge_group", '["gtk-shell-smoke"]')):
+            for result in ("success", "failure", "cancelled", "skipped"):
+                results = {name: {"result": "success", "outputs": {}} for name in self.jobs["pr-gate"]["needs"]}
+                results["select-lanes"]["outputs"]["lanes"] = lanes
+                results["gtk-shell-smoke"]["result"] = result
+                passed = subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
+                                        capture_output=True,
+                                        env={**os.environ, "GITHUB_EVENT_NAME": event}).returncode == 0
+                must = event == "merge_group" and "smoke" in lanes
+                with self.subTest(event=event, lanes=lanes, result=result):
+                    self.assertEqual(passed, event == "pull_request" or result == "success"
+                                     or (result == "skipped" and not must))
+
+    def test_only_a_pull_request_into_main_leaves_work_to_the_queue(self):
+        # release/** branches have no merge queue: their pull requests keep
+        # the smoke and every script test.
+        here = "github.event_name != 'pull_request' || github.base_ref != 'main'"
+        self.assertIn(f"&& ({here}) &&", self.jobs["gtk-shell-smoke"]["if"])
+        step = next(step for step in self.jobs["check-scripts"]["steps"]
+                    if step.get("name") == "Run the slow script tests side by side")
+        self.assertEqual(step["env"]["QUEUE_TESTS"], "${{ " + here + " }}")
+        left = step["run"].split('if [ "$QUEUE_TESTS" = true ]; then')[1]
+        self.assertIn("scripts/tests/test_vm_app_integration.py", left)
+        # The test that pins this workflow stays on every pull request.
+        self.assertNotIn("ci-select-lanes-tests.py", left)
 
     def test_the_ledger_reads_runas_tests_wherever_it_runs(self):
         # Its runa:<name> references resolve against what runa-tests lists.

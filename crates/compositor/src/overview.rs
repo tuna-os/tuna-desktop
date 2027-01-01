@@ -1310,6 +1310,9 @@ fn blend_beside_strip(
 /// GNOME's `BACKGROUND_MARGIN` (shell-workspace-background.c): what the
 /// window picker's card leaves free above and below in its workspace box.
 const BACKGROUND_MARGIN: f64 = 12.0;
+/// How near the next whole pixel a card's top on the way to the app grid
+/// is taken as that pixel.
+const TOP_SNAP: f64 = 0.05;
 
 /// Shape the cards of a `scene` [`blend`]ed `p` of the way from `from` to
 /// `to`, the window picker and the app grid in either order, as GNOME 51
@@ -3102,7 +3105,9 @@ impl CardRow {
             (card_w, card_h).into(),
         );
         let mut card = scale_exact_about_center(card, k);
-        card.loc.y = card.loc.y.floor();
+        // Down to the whole pixel, but for a top all but on the next one: the
+        // card nearly at rest is drawn at rest, as GNOME's 107.98 is.
+        card.loc.y = (card.loc.y + TOP_SNAP).floor();
         card
     }
 
@@ -5233,12 +5238,34 @@ mod tests {
         ),
     ];
 
+    /// The release of the same swipe, in the capture from main after
+    /// #4053 (run 53102721115, GNOME 51.2, image
+    /// 71201c39af68fb8658efe5d9ed0f2105fe280a529285ade7b156c49a06d1b546,
+    /// artifact `gnome51-overview-transitions`, not committed). Per sample
+    /// of `app_grid_swipe.release`: time since the release (ms), state,
+    /// active card `[x, y, w, h]`, and the corner radius fitted to the two
+    /// top corners of `overview-app-grid-swipe-release-*.png` (their mean;
+    /// the corners differ by at most 1 px).
+    const RELEASED_APP_GRID_SWIPE_FRAMES: [(u32, f64, [f64; 4], f64); 9] = [
+        (0, 1.4, [277.1875, 101.7188, 639.625, 384.3594], 5.05),
+        (50, 1.268, [243.707, 104.0391, 734.5859, 441.1367], 8.8),
+        (100, 1.1688, [218.7969, 105.3047, 804.4062, 483.418], 13.5),
+        (150, 1.0977, [202.2891, 106.3555, 854.4219, 512.4609], 16.75),
+        (200, 1.05, [191.0625, 107.1289, 887.875, 532.3398], 18.75),
+        (250, 1.0211, [184.1523, 106.625, 907.6953, 545.0039], 20.1),
+        (300, 1.0063, [179.7227, 107.8867, 917.5547, 551.3008], 20.85),
+        (350, 1.0008, [178.9766, 107.9844, 922.0469, 553.0391], 21.65),
+        (400, 1.0, [179.0078, 108.0, 921.9844, 553.0], 21.6),
+    ];
+
     /// A held three-finger swipe from the window picker toward the app
     /// grid (`app-grid-swipe-return`, GNOME 51.2 run 52026252748):
     /// replaying the `BEGIN`/`UPDATE`/`END` events through `TouchpadSwipe`
     /// and `OverviewMotion` matches GNOME's `tracker_progress`, active card
     /// rectangle, corner radius (within 0.75 px), shadow profile (within
     /// two 8-bit levels), and release target/duration (`1.0`, `400 ms`).
+    /// Each sampled frame of the release ([`RELEASED_APP_GRID_SWIPE_FRAMES`])
+    /// matches in state, card rectangle (0.9 px) and corner radius (0.75 px).
     #[test]
     fn an_app_grid_swipe_draws_the_card_and_releases_as_the_gnome_51_capture() {
         use crate::touchpad_swipe::{Step, TouchpadSwipe, TOUCHPAD_BASE_HEIGHT};
@@ -5375,7 +5402,38 @@ mod tests {
         let (target, duration) = released.unwrap();
         assert_eq!(target, 1.0);
         assert!((duration - 400.0).abs() <= 1.0, "release ms {duration}");
-        motion.step_progress(duration, true, FULL);
+        let mut at = 0;
+        for (time, gnome_state, gnome_rect, gnome_radius) in RELEASED_APP_GRID_SWIPE_FRAMES {
+            motion.step_progress(f64::from(time - at), true, FULL);
+            at = time;
+            let name = format!("app-grid swipe released, {time} ms");
+            let state = motion.controls_state(false);
+            assert!(
+                (state - gnome_state).abs() <= 0.001,
+                "{name}: state {state}, GNOME {gnome_state}"
+            );
+            let base = resting(&motion);
+            let scene = motion.scene(&base, None, AWAY, output(), 32, &[]);
+            let card = scene.cards.iter().find(|c| c.active).unwrap();
+            let drawn = [
+                card.rect.loc.x,
+                card.rect.loc.y,
+                card.rect.size.w,
+                card.rect.size.h,
+            ];
+            let radius = scene.card_style(card, 1.0).radius;
+            for (ours, theirs) in drawn.into_iter().zip(gnome_rect) {
+                assert!(
+                    (f64::from(ours) - theirs).abs() <= 0.9,
+                    "{name}: rect {drawn:?}, GNOME {gnome_rect:?}"
+                );
+            }
+            assert!(
+                (radius - gnome_radius).abs() <= 0.75,
+                "{name}: radius {radius}, GNOME {gnome_radius}"
+            );
+        }
+        motion.step_progress(duration - f64::from(at), true, FULL);
         assert_eq!(motion.controls_state(false), 1.0);
         let settled = resting(&motion);
         let scene = motion.scene(&settled, None, AWAY, output(), 32, &[]);

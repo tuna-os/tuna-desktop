@@ -11,8 +11,9 @@ only the window-placement half, and no stock GNOME 51 app uses it. The
 app-relaunch half is postponed to GNOME 52 or later. Tuna already ships
 the window-placement half (P-SY-08), proven with a real GTK app (a pinned
 GTK 4.23.2 build, nested, #1631) and across logout and reboot of the
-installed image (#1632). What is left is to prove it on multi-output
-hardware and with a stock GTK 4.26 app, harden it, and get ready for the
+installed image (#1632). Two outputs are proven on virtual
+ones (#4017). What is left is to prove it on real hardware with several
+monitors and with a stock GTK 4.26 app, harden it, and get ready for the
 relaunch half so Tuna can turn it on the day those apps ask for it.
 
 Labels used below: **shipped** (in a stable release), **merged** (on a
@@ -47,7 +48,7 @@ user runs), **proposed** (an open merge request, draft or discussion),
   reports `RestoreSupported` false. The ledger row
   [P-SY-08](../parity/P-SY-08.md) is **pass** for GNOME 51 parity. A
   pinned GTK 4.23.2 app (nested) and the installed logout and reboot path
-  are proven; multi-output hardware and a stock GTK 4.26 app are later,
+  are proven; real hardware with several monitors (#4017) and a stock GTK 4.26 app are later,
   unproven scope.
 - **Recommendation:** finish and prove the compositor half now (slices 1
   to 3, about 1.5 weeks). Build the relaunch half behind an off switch
@@ -106,14 +107,28 @@ where the saved one of the same title was, else the app's first.
 - **With `app-restore`.** Both can be on. An app that registers to be
   restored is started once, by the relaunch store, and one with a window
   session places its own windows; this list then leaves it alone.
-- **With autostart.** An app that has an active autostart entry is not started
-  again. Its windows are still put back when it opens them.
+- **With autostart.** An app that systemd's autostart generator starts from
+  `autostart/<app-id>.desktop` is not started again; its windows are still put
+  back when it opens them. The generator starts no entry that is `Hidden`, has
+  `X-systemd-skip` or any `X-GNOME-Autostart-Phase`, is excluded by
+  `OnlyShowIn`/`NotShowIn`, is not `Type=Application`, has no `Exec` or names a
+  missing `TryExec`, so this list starts those apps.
+  `X-GNOME-Autostart-enabled` and `X-GNOME-HiddenUnderSystemd` do not count:
+  the generator reads neither. Not checked: whether the program of `Exec`
+  exists, and `AutostartCondition` or `X-KDE-autostart-condition`. An entry
+  under another file name is not recognised.
+- **`save-restore`.** Both switches also need GNOME's
+  `org.gnome.desktop.session save-restore` (true by default), and both are
+  read at login.
 - **Limits.** What a window showed is lost. Several windows of an app return
   only if the app opens them. An app whose ID has no desktop file is not
   started. The list holds window titles, unlike the window-session store.
 
 Proven nested (`scripts/tuna-session-restore-proof`, G-WINDOW-MEMORY*) in both
-floating and scroll mode; an installed logout and reboot are not.
+floating and scroll mode. The installed journey
+(`scripts/tuna-corral-journey --session-restore`, steps `sr-memory-*`,
+[corral-journey.md](../corral-journey.md)) now has steps for a real logout and
+reboot in floating mode, but no run has passed them yet.
 
 Not proven: real hardware and more than one output, the
 installed image, and any shipped GNOME app (none calls the save API).
@@ -123,14 +138,18 @@ open, in its place, after logout and on the next launch after a kill
 and not yet through the patched portal). Its half is in
 hanthor/rune-adwaita, whose README says how another Rune app opts in.
 A GTK app keeps only what it implements `GtkRestorable` for; other GTK
-apps are relaunched with their windows at most. Of Tuna's GTK apps, only
-Extensions saves state: its open page, beside its window
-(G-RESTORE-EXTENSIONS). It finds the API at run time (`crates/restorable`),
-so the same binary runs on stock GTK and saves nothing there. GTK registers
+apps are relaunched with their windows at most. Tuna's GTK apps find the API
+at run time (`crates/restorable`), so the same binaries run on stock GTK and
+save nothing there. Extensions saves its open page, beside its window
+(G-RESTORE-EXTENSIONS). The transfer app saves its page and the list under
+review: restoring reads and checks that file again and never applies it, an
+apply is not restored, a missing file gives the start page, and a file named
+on the command line wins (G-RESTORE-TRANSFER). The remote help app saves its
+window only, never an invitation, code, consent, chosen host or session
+(G-RESTORE-ASSIST). GTK registers
 an app for restore as it starts, so the run D-Bus starts for the overview's
 search does not turn saving on: asked for a window, it leaves and starts an
-ordinary run, which restores as any launch does. The transfer
-and remote help apps do not use it yet (#4014).
+ordinary run, which restores as any launch does.
 
 ## Where upstream is
 
@@ -358,7 +377,8 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   toplevels each.
   - Data newer than format version 1 restores nothing.
   - A field with the wrong type is skipped, not the whole toplevel.
-  - A rectangle that no output shows any more is moved onto one.
+  - A window returns to its saved output while that is connected, and is
+    otherwise moved wholly onto a connected one (matching rule 4).
 - Unlike Mutter 51, `already_added`, `invalid_reason` and `rename` are
   honoured.
 - `crates/compositor/src/session_manager.rs` reports `RestoreSupported`
@@ -368,12 +388,15 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   G-SESSION-RESTORE, -STATE, -OPTIN, -ORDER, -CRASH) and `crates/compositor/tests/xdg_session.rs`.
   The client in those proofs is Tuna's own Rust example
   (`crates/compositor/examples/tuna-session-restore-client.rs`), not GTK.
+  `scripts/tuna-session-restore-outputs-proof` (hotplug lane,
+  G-SESSION-RESTORE-OUTPUTS-*) covers two vkms outputs: both, one
+  missing, the primary changed and another scale.
   `scripts/tuna-session-restore-gtk-proof` (G-SESSION-RESTORE-GTK*) uses
   a real GTK 4.23.2 app, and the `session-restore-journey` workflow
   covers logout and reboot of the installed session. The same script
   drives a Qt 6.12 app (G-SESSION-RESTORE-QT).
-- Not proven: multi-output hardware and a stock GTK 4.26 app. Those are
-  the gaps in #338.
+- Not proven: real hardware with several monitors (#4017) and a stock
+  GTK 4.26 app.
 
 ## Design
 
@@ -419,7 +442,9 @@ synced, then renamed over the old one, in a `0700` directory
 4. Output: the saved output name, if that output is connected. The
    rectangle moves with it when it stands elsewhere now. If not,
    the output that holds most of the saved rectangle. If none does, the
-   primary output; the rectangle is moved onto it.
+   primary output. The rectangle is kept as saved when the saved output
+   still shows its centre; otherwise it is moved wholly into the chosen
+   output's work area, shrinking to fit.
 5. Workspace: the saved index, if it exists. Under dynamic workspaces, a
    larger index goes to the last non-empty workspace plus one, as when a
    window is moved there. Check this against Mutter's behaviour before
@@ -677,8 +702,8 @@ for GNOME 51 parity: the ledger row cites their assertions. Slices 4 and
 5 go beyond GNOME 51 and keep their own ledger notes until GNOME enables
 the feature.
 
-Multi-output restore on real hardware stays a hardware-qualification
-item (#4017), not a slice.
+Restore with several monitors on real hardware is still unproven
+(#4017); it needs a person and is not a slice.
 
 ## Risks
 
@@ -728,7 +753,16 @@ asked, the choice and why.
    `RestoreSupported` on.
    **Changed by the owner on 2026-12-31 (#4019): both switches,
    `app-restore` and `restore-windows`, are on by default.** Turning off
-   "Reopen Windows After Login" turns both off.
+   "Reopen Windows After Login" turns both off. The verification still
+   owed for that default:
+   - [ ] The installed Ohio proof passes
+   - [ ] `restore-windows` passes a real logout and reboot
+   - [ ] Logout waits for apps to save
+   - [ ] Several monitors are proven
+   - [ ] The time from login to a usable desktop, with ten apps coming
+     back, is measured against none (nested only so far,
+     [below](#login-time-with-ten-apps-coming-back))
+   - [ ] Someone has used it daily for a week
 2. **The switch is `org.tuna.desktop.session app-restore`, a boolean,
    default true since 2026-12-31**, in Tuna's own schema file
    (`share/glib-2.0/schemas/org.tuna.shell.gschema.xml`, which already
@@ -774,6 +808,38 @@ Implementation notes for slice 4, where it narrows the design above:
 - The store is sealed when an end of the session is asked for (before
   the dialog), for logout, power off and restart alike, and unsealed on
   cancel.
+
+## Login time with ten apps coming back
+
+**Nested results, not an installed image or hardware.**
+`scripts/tuna-restore-login-time-proof` (G-RESTORE-LOGIN-TIME, runa-switcher
+job) runs the compositor and Runa on Xvfb with `restore-windows` and
+`save-restore` on, and times a login with nothing saved and one that brings
+ten saved apps back. Times are from compositor start. "Usable" is the first
+popover opened by a click on the top bar's clock.
+
+Five runs on 2026-12-31, in a 2-CPU container with software rendering and
+debug builds, after an untimed login that fills the caches:
+
+| Seconds, median (range) of 5 | Nothing saved | Ten apps |
+|---|---|---|
+| Usable desktop | 0.48 (0.45 to 0.51) | 0.45 (0.44 to 0.55) |
+| Tenth window placed | | 6.65 (6.63 to 6.68) |
+
+- The ten apps made no measurable difference to the time to a usable
+  desktop. The first relaunch waits 2 s after login, so the desktop is
+  usable before any app starts. Responsiveness while they start was not
+  measured.
+- About 6.5 s of the 6.65 s is deliberate pacing: the 2 s delay and 0.5 s
+  between apps.
+- The apps are one-window Wayland test clients that start almost at once.
+  Real apps will take longer and compete for the CPU and disk.
+- A nested compositor keeps windows only with `TUNA_RESTORE_WINDOWS=1`, so
+  the proof sets it as well as the two keys. It does not show that the keys
+  alone turn restore on in an installed session.
+
+Each CI run records its own times in `restore-login-time.json` in the
+`runa-switcher` artifact. No time has a limit.
 
 ## Sources
 

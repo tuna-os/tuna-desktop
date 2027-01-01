@@ -1,11 +1,12 @@
 name: beta release
 
-# Cuts the next v1.0.0-beta.N prerelease from green main with no person in
-# the loop, under the owner's standing approval (docs/release.md "Automatic
+# Cuts the next v1.0.0-beta.N prerelease from green main, or from its release
+# branch release/<tag> when there is one (docs/release.md "Release branches"),
+# with no person in the loop, under the owner's standing approval (docs/release.md "Automatic
 # betas"). scripts/tuna-beta-plan decides; every gate is the one a manual
 # beta already had:
 #
-#   plan:    last tag released; a main commit with a green ci-gate AND a
+#   plan:    last tag released; a commit there with a green ci-gate AND a
 #            green nested-stress run (ADR 0008); a user-facing change since
 #            the last tag; the filled visual review docs/reviews/<tag>.md at
 #            that commit (scripts/tuna-release refuses a tag without it).
@@ -59,6 +60,7 @@ jobs:
       tag: ${{ steps.target.outputs.tag }}
       sha: ${{ steps.target.outputs.sha }}
       prev: ${{ steps.plan.outputs.prev }}
+      branch: ${{ steps.plan.outputs.branch }}
       publish: ${{ steps.target.outputs.publish }}
     env:
       GH_TOKEN: ${{ github.token }}
@@ -104,6 +106,7 @@ jobs:
           CI_RUN: ${{ steps.plan.outputs.ci_run }}
           STRESS_RUN: ${{ steps.plan.outputs.stress_run }}
           CHANGES: ${{ steps.plan.outputs.changes }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
         run: |
           set -euo pipefail
           title="Release $TAG: visual review needed"
@@ -112,7 +115,7 @@ jobs:
           \`beta-release.yml\` found $CHANGES user-facing change(s) since the last beta, green at \`$SHA\`:
           ci run [$CI_RUN]($url/actions/runs/$CI_RUN) (ci-gate) and nested stress run [$STRESS_RUN]($url/actions/runs/$STRESS_RUN).
 
-          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it with no TBD left. The frames to review are also in the small \`visual-review-gtk-shell\` and \`visual-review-journey\` artifacts of that ci run. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: highlights for the release page in \`docs/releases/$TAG.md\`; its pictures and list of changes are generated.
+          The one missing gate is the visual review. Copy \`docs/reviews/TEMPLATE.md\` to \`docs/reviews/$TAG.md\`, compare the \`gtk-shell\` and \`journey-shots\` frames of ci run $CI_RUN with the GNOME 51 baseline bundle, and merge it into \`$BRANCH\` with no TBD left. The frames to review are also in the small \`visual-review-gtk-shell\` and \`visual-review-journey\` artifacts of that ci run. The next run whose candidate commit contains it cuts $TAG ([docs/release.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/release.md#automatic-betas)). Optional: highlights for the release page in \`docs/releases/$TAG.md\`; its pictures and list of changes are generated.
           EOF
           )"
           num="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
@@ -248,6 +251,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.plan.outputs.tag }}
       SHA: ${{ needs.plan.outputs.sha }}
+      BRANCH: ${{ needs.plan.outputs.branch }}
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -281,12 +285,15 @@ jobs:
       - name: Create the prerelease
         run: |
           set -euo pipefail
-          # main must not have moved away from the plan's commit history.
-          gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status | grep -Eqx 'ahead|identical'
+          # The branch must not have moved away from the plan's commit history.
+          gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...$BRANCH" --jq .status | grep -Eqx 'ahead|identical'
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease \
             --title "Tuna Desktop ${TAG#v}" --notes-file page/notes.md \
             dist/*.deb page/CHANGELOG.md page/runa-screens.zip
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq '"- released: \(.url)"' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$BRANCH" != main ]; then
+            echo "- next: merge \`$BRANCH\` back into main with a merge commit; the next beta waits for it" >> "$GITHUB_STEP_SUMMARY"
+          fi
           # The review issue for this tag is done.
           title="Release $TAG: visual review needed"
           for n in $(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title \
