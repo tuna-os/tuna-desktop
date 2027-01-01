@@ -7749,7 +7749,10 @@ dependencies = [
  "sha2 0.11.3",
  "swarm-discovery",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "tuna-assist",
+ "url",
  "zbus",
  "zeroize",
 ]

@@ -1,6 +1,9 @@
 # ADR 0037: Remote assistance over the internet
 
-- Status: Proposed. No internet use is built, and nothing here is accepted
+- Status: Proposed, not accepted as a whole. Questions 1 to 3 are accepted with
+  the proposed answers for delivery step 2 only, by an agent's ruling on the
+  maintainer's behalf, not an independent audit. Questions 4 to 7 are not
+  decided. Only step 2's library is built; internet use is not
 - Date: 2026-12-30
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -168,6 +171,10 @@ directory. The simulated NATs do not show how often hole punching works.
 ## What must be decided to accept this
 
 Decisions 4 to 6 are security policy, which is the owner's.
+
+Questions 1, 2 and 3 are accepted with the proposed answers for delivery step 2, the library with no
+network use ([#1825](https://github.com/tuna-os/tuna-desktop/issues/1825)). This is an agent's ruling
+on the maintainer's behalf, not an independent audit. Questions 4, 5, 6 and 7 are **not** decided.
 
 | # | Question | Proposed answer |
 |---|---|---|
