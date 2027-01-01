@@ -8083,6 +8083,7 @@ dependencies = [
  "glib",
  "gtk4",
  "libadwaita",
+ "roxmltree",
  "serde_json",
  "tempfile",
  "tuna-transfer-list",

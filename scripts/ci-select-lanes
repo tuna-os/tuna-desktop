@@ -994,12 +994,14 @@ OWNED = [
     ("crates/assist-app/*", ["journey", "arch-package", "desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-assist-host-app-proof", ["gtk-shell"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
-    # G-TRANSFER-APP. Nothing packages them yet.
+    # G-TRANSFER-APP. The packages build and install the app.
+    ("crates/transfer-list/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("crates/transfer-app/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/applications/org.tunaos.TransferApp.desktop", ["journey", "arch-package"]),
+    ("share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg", ["journey", "arch-package"]),
     # Apps' saved state: only session-restore-gtk has a GTK that saves it
     # (G-RESTORE-EXTENSIONS); the packages build it into tuna-extensions.
     ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "session-restore-gtk"]),
-    ("crates/transfer-list/*", ["desktop-proofs"]),
-    ("crates/transfer-app/*", ["desktop-proofs"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-viewer-proof", ["desktop-proofs", "gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),

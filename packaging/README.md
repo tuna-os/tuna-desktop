@@ -2,6 +2,7 @@
 
 | Target | Path | Built by |
 |---|---|---|
+| Flatpak that saves a transfer list on any GNOME computer (not published) | `packaging/flatpak/org.tunaos.TransferApp.yml` | Not in CI |
 | Debian / Ubuntu `.deb` (Ubuntu 26.04) | `scripts/tuna-release` | CI `journey` job |
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
 | AUR recipe `tuna-desktop-git` (not published yet) | `scripts/tuna-aur-recipe OUTDIR`, which derives it from `packaging/arch/PKGBUILD` | CI `aur-package` job, which builds it with `makepkg` and runs the nested smoke proof on the installed package (#1365) |
@@ -43,7 +44,9 @@ The `.deb` requires `libgtk-4-1 (>= 4.14)` (`tuna-shell-gtk` builds with
 `/usr/libexec/tuna-geoclue-agent-policy` image-construction helper. GeoClue
 is optional: the `.deb` recommends `geoclue-2.0` and the PKGBUILD lists
 `geoclue` in `optdepends`. Without the service the shell's location agent
-hides its panel indicator and the session otherwise runs normally. An image
+hides its panel indicator and the session otherwise runs normally. Flatpak
+is optional too (suggested, or in `optdepends`): without it `tuna-transfer-app`
+carries settings and no apps. An image
 that runs the helper must install GeoClue itself, because the helper reads
 GeoClue's packaged `/etc/geoclue/geoclue.conf`; the Marlin `Containerfile`
 does so explicitly. The helper checks that file against the pacman, dpkg, rpm

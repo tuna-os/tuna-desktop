@@ -91,7 +91,11 @@ fn what_is_written_is_read_back() {
         .unwrap(),
         Account::new("matrix", Some("https://example.org"), "@sam:example.org").unwrap(),
     ];
-    let list = read(&write(&accounts, &apps, &settings).unwrap(), &installed).unwrap();
+    let list = read(
+        &write(&accounts, &apps, &[], &settings).unwrap(),
+        &installed,
+    )
+    .unwrap();
     assert_eq!(list.refused, []);
     assert_eq!(list.accounts, accounts);
     assert_eq!(list.apps, apps);
@@ -580,4 +584,116 @@ fn the_installed_registry_is_read() {
     assert_eq!(xkb.layout_title("ara"), Some("Arabic"));
     assert_eq!(xkb.layout_title("us+dvorak"), Some("English (Dvorak)"));
     assert!(!xkb.add("not xml"));
+}
+
+#[test]
+fn an_extension_name_is_only_a_name() {
+    for bad in [
+        "",
+        "caffeine",
+        "@patapon.info",
+        "caffeine@",
+        "../../evil@x",
+        "a@b/c",
+        "a@b@c",
+        "a b@c",
+        "<b>@c",
+        "a\u{202e}@c",
+    ] {
+        refused("extensions", json!(bad), Why::Extension);
+    }
+    refused("extensions", json!(7), Why::Malformed);
+    refused(
+        "extensions",
+        json!(format!("{}@x", "a".repeat(200))),
+        Why::TooLong,
+    );
+}
+
+#[test]
+fn extensions_are_read_back_and_matched_from_our_own_table() {
+    let names = [
+        "gsconnect@andyholmes.github.io",
+        "ding@rastersoft.com",
+        "dash-to-dock@micxgx.gmail.com",
+    ];
+    let extensions: Vec<Extension> = names.iter().map(|n| Extension::new(n).unwrap()).collect();
+    let list = read_ok(&write(&[], &[], &extensions, &[]).unwrap());
+    assert_eq!(list.extensions, extensions);
+    assert_eq!(
+        list.extensions[0].equivalent().unwrap().on,
+        On::Port("org.tuna.extensions.Valent")
+    );
+    assert!(list.extensions[1].equivalent().is_none());
+    let list = read_ok(&file("extensions", json!([names[0], names[0]])));
+    assert_eq!(list.extensions.len(), 1);
+    assert_eq!(list.refused[0].why, Why::Repeated);
+}
+
+/// The table and the manifests of Tuna's ports name the same GNOME extensions.
+#[test]
+fn every_port_is_in_the_table() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/tuna/extensions");
+    let mut ports = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let manifest = std::fs::read_to_string(&path).unwrap();
+        let Some(line) = manifest.lines().find(|l| l.starts_with("gnome-uuid")) else {
+            continue;
+        };
+        let id = path.file_stem().unwrap().to_str().unwrap();
+        for uuid in line.split('"').skip(1).step_by(2) {
+            let found = Extension::new(uuid).unwrap().equivalent();
+            assert_eq!(
+                found.map(|f| f.on),
+                Some(On::Port(match id {
+                    "org.tuna.extensions.Valent" => "org.tuna.extensions.Valent",
+                    "org.tuna.extensions.BudsLink" => "org.tuna.extensions.BudsLink",
+                    "org.tuna.extensions.CommandMenu" => "org.tuna.extensions.CommandMenu",
+                    "org.tuna.extensions.Syncthing" => "org.tuna.extensions.Syncthing",
+                    "org.tuna.extensions.Tailscale" => "org.tuna.extensions.Tailscale",
+                    "org.tuna.extensions.PowerStatus" => "org.tuna.extensions.PowerStatus",
+                    other => panic!("{other} is not in the table"),
+                })),
+                "{uuid}"
+            );
+        }
+        // What the Extensions window asks about is asked about here too.
+        let sensitive = manifest.contains("add-search-provider");
+        for uuid in line.split('"').skip(1).step_by(2) {
+            let found = Extension::new(uuid).unwrap().equivalent().unwrap();
+            assert_eq!(!found.consent.is_empty(), sensitive, "{uuid}");
+        }
+        ports += 1;
+    }
+    assert!(ports > 0);
+}
+
+#[test]
+fn a_pinned_app_is_a_launcher_name_and_never_a_path() {
+    let key = |value| setting("org.gnome.shell", "favorite-apps", value);
+    let list = read_ok(&file(
+        "settings",
+        json!([key(json!(["org.gnome.Nautilus.desktop"]))]),
+    ));
+    assert_eq!(list.settings.len(), 1);
+    for bad in [
+        "/tmp/x.desktop",
+        "../x.desktop",
+        "x",
+        "-x.desktop",
+        "<b>.desktop",
+    ] {
+        refused("settings", key(json!([bad])), Why::Value);
+    }
+}
+
+#[test]
+fn no_setting_carries_a_command() {
+    assert!(KEYS.iter().all(|k| !k.schema.contains("custom-command")
+        && !k.schema.contains("keybindings")
+        && !k.name.starts_with("command")));
 }

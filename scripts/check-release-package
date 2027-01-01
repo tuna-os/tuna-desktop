@@ -46,6 +46,9 @@ for path in \
     usr/share/dbus-1/services/org.tunaos.Assist1.service \
     usr/bin/tuna-assist-app \
     usr/share/applications/org.tunaos.AssistApp.desktop \
+    usr/bin/tuna-transfer-app \
+    usr/share/applications/org.tunaos.TransferApp.desktop \
+    usr/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg \
     usr/share/applications/org.tunaos.Settings.desktop \
     usr/share/polkit-1/actions/org.tunaos.settings.disk.policy \
     usr/share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg \
@@ -166,7 +169,7 @@ DROP_IN="$(find "$DIR" -name 'tuna-clouddrive.service.d' -o -name 'placeholders.
 ACTIVATION="$(grep -rlE '^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$' \
     "$DIR/usr/share/dbus-1" || true)"
 [ -z "$ACTIVATION" ] || fail "the package must not activate org.tuna.CloudDrive over D-Bus"
-for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted tuna-assist-app; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted tuna-assist-app tuna-transfer-app; do
     [ -f "$DIR/usr/bin/$bin" ] && [ ! -L "$DIR/usr/bin/$bin" ] && [ -x "$DIR/usr/bin/$bin" ] || fail "invalid executable $bin"
     (ulimit -f 8; timeout 10 "$DIR/usr/bin/$bin" --version) >"$DIR/version-output" || fail "$bin version command failed"
     printf '%s\n' "$bin $SEMVER" >"$DIR/version-expected"

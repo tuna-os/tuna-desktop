@@ -101,6 +101,8 @@ Suggests:       orca
 # pw-record for the opt-in Dictation input source (#1915).
 Suggests:       pipewire-utils
 Suggests:       gdm
+# The apps in tuna-transfer-app's list for a new computer.
+Suggests:       flatpak
 
 %description
 Tuna Desktop is a GNOME-style Wayland desktop session: a Smithay
@@ -114,20 +116,20 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-read-aloud
 # The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
 runa/setup
 cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
 install -m0755 target/runa/release/runa-tuna target/runa/release/tuna-settings target/release/
 
 %check
-for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-transfer-app tuna-read-aloud; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-transfer-app tuna-read-aloud; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -146,6 +148,9 @@ install -Dpm0644 share/systemd/user/tuna-assisted.service %{buildroot}%{_useruni
 install -Dpm0644 share/dbus-1/services/org.tunaos.Assist1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Assist1.service
 # The host's app for it (ADR 0028 step 5b), hidden from the app grid.
 install -Dpm0644 share/applications/org.tunaos.AssistApp.desktop %{buildroot}%{_datadir}/applications/org.tunaos.AssistApp.desktop
+# The app that takes a list of apps and settings to a new computer (#3569, ADR 0036).
+install -Dpm0644 share/applications/org.tunaos.TransferApp.desktop %{buildroot}%{_datadir}/applications/org.tunaos.TransferApp.desktop
+install -Dpm0644 share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg
 # The cloud drive service (#1977, ADR 0020): nothing enables or starts it.
 install -Dpm0644 share/systemd/user/tuna-clouddrive.service %{buildroot}%{_userunitdir}/tuna-clouddrive.service
 install -Dpm0644 share/systemd/user/tuna-read-aloud.service %{buildroot}%{_userunitdir}/tuna-read-aloud.service
@@ -255,6 +260,8 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-assisted.service
 %{_datadir}/dbus-1/services/org.tunaos.Assist1.service
 %{_datadir}/applications/org.tunaos.AssistApp.desktop
+%{_datadir}/applications/org.tunaos.TransferApp.desktop
+%{_datadir}/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg
 %{_userunitdir}/tuna-clouddrive.service
 %{_userunitdir}/tuna-crash-agent.service
 %{_userunitdir}/tuna-read-aloud.service

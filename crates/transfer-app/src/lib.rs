@@ -8,5 +8,6 @@
 //! [ADR 0036]: ../../../docs/adr/0036-new-device-setup-threat-model.md
 
 pub mod file;
+pub mod sandbox;
 pub mod system;
 pub mod ui;

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Move to a New Computer: an arrow from a small screen to a large one, on a green tile. Original Tuna Desktop art. -->
+  <rect x="8" y="12" width="112" height="112" rx="24" fill="#1b7f4b"/>
+  <rect x="8" y="6" width="112" height="112" rx="24" fill="#2ec27e"/>
+  <path fill="#26a269" d="M22 51h28v22H22zM62 37h44v36H62zM16 78h40v6H16zM56 78h56v6H56z" transform="translate(0 5)"/>
+  <path fill="#deddda" d="M20 47h32a2 2 0 0 1 2 2v24H18V49a2 2 0 0 1 2-2z"/>
+  <path fill="#ffffff" d="M62 33h44a3 3 0 0 1 3 3v37H59V36a3 3 0 0 1 3-3z"/>
+  <path fill="#c0bfbc" d="M14 75h44v5a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3z"/>
+  <path fill="#f6f5f4" d="M54 75h60v5a4 4 0 0 1-4 4H58a4 4 0 0 1-4-4z"/>
+  <path fill="#f8e45c" d="M30 56h42V46l18 15-18 15V66H30z"/>
+</svg>

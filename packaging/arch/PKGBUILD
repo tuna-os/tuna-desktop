@@ -90,6 +90,7 @@ optdepends=(
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
+    'flatpak: apps in the list for a new computer (tuna-transfer-app)'
     'python-gobject: portal screenshots from the tuna-desktop agent skill'
     # Optional: only the cloud drive's placeholders (opt-in) need FUSE.
     'fuse3: cloud drive placeholders (tuna-clouddrive --placeholders)'
@@ -145,7 +146,7 @@ build() {
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp \
         -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive \
-        -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+        -p tuna-assisted -p tuna-assist-app -p tuna-transfer-app -p tuna-read-aloud
     # The default shell and its settings app. Beside the GTK shell's build, so
     # that neither rebuilds what the other made with other features.
     cargo build --frozen --release --manifest-path runa/Cargo.toml --target-dir "$CARGO_TARGET_DIR/runa"
@@ -160,7 +161,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-read-aloud; do
+    for bin in tuna-compositor tuna-session runa-tuna tuna-settings tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive tuna-assisted tuna-assist-app tuna-transfer-app tuna-read-aloud; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -197,6 +198,13 @@ package() {
     install -Dm0755 "$target/tuna-assist-app" "$pkgdir/usr/bin/tuna-assist-app"
     install -Dm0644 "$root/share/applications/org.tunaos.AssistApp.desktop" \
         "$pkgdir/usr/share/applications/org.tunaos.AssistApp.desktop"
+    # The app that takes a list of apps and settings to a new computer (#3569,
+    # ADR 0036).
+    install -Dm0755 "$target/tuna-transfer-app" "$pkgdir/usr/bin/tuna-transfer-app"
+    install -Dm0644 "$root/share/applications/org.tunaos.TransferApp.desktop" \
+        "$pkgdir/usr/share/applications/org.tunaos.TransferApp.desktop"
+    install -Dm0644 "$root/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg"
     # The cloud drive service (#1977, ADR 0020): shipped, but nothing
     # enables or starts it.
     install -Dm0755 "$target/tuna-clouddrive" "$pkgdir/usr/bin/tuna-clouddrive"

@@ -9,7 +9,7 @@ use serde_json::Value as Json;
 use crate::account::RawAccount;
 use crate::app::RawApp;
 use crate::setting::{RawSetting, Written, KEYS};
-use crate::{Account, App, Installed, Setting, Why};
+use crate::{Account, App, Extension, Installed, Setting, Why};
 
 const FORMAT: &str = "org.tunaos.TransferList";
 const VERSION: u64 = 1;
@@ -18,6 +18,7 @@ const VERSION: u64 = 1;
 pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_ACCOUNTS: usize = 64;
 const MAX_APPS: usize = 1000;
+const MAX_EXTENSIONS: usize = 128;
 
 /// Why no part of a file is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,7 @@ pub enum Refused {
     /// The item's place in its part of the list, from 1.
     Account(usize),
     App(usize),
+    Extension(usize),
     Setting(usize),
     /// A setting that can be carried, with a value that can't. By its title.
     KnownSetting(&'static str),
@@ -60,6 +62,7 @@ impl fmt::Display for Refused {
         match self {
             Self::Account(place) => write!(f, "Account {place}"),
             Self::App(place) => write!(f, "App {place}"),
+            Self::Extension(place) => write!(f, "Extension {place}"),
             Self::Setting(place) => write!(f, "Setting {place}"),
             Self::KnownSetting(title) => f.write_str(title),
         }
@@ -78,6 +81,7 @@ pub struct RefusedItem {
 pub struct List {
     pub accounts: Vec<Account>,
     pub apps: Vec<App>,
+    pub extensions: Vec<Extension>,
     pub settings: Vec<Setting>,
     pub refused: Vec<RefusedItem>,
 }
@@ -100,6 +104,8 @@ struct Body {
     #[serde(default)]
     apps: Vec<Json>,
     #[serde(default)]
+    extensions: Vec<Json>,
+    #[serde(default)]
     settings: Vec<Json>,
 }
 
@@ -109,6 +115,7 @@ struct Output<'a> {
     version: u64,
     accounts: &'a [Account],
     apps: &'a [App],
+    extensions: Vec<&'a str>,
     settings: Vec<Written>,
 }
 
@@ -129,6 +136,7 @@ pub fn read(bytes: &[u8], installed: &Installed) -> Result<List, Unreadable> {
     let body: Body = serde_json::from_slice(bytes).map_err(|_| Unreadable::NotAList)?;
     if body.accounts.len() > MAX_ACCOUNTS
         || body.apps.len() > MAX_APPS
+        || body.extensions.len() > MAX_EXTENSIONS
         || body.settings.len() > KEYS.len()
     {
         return Err(Unreadable::TooManyItems);
@@ -148,6 +156,13 @@ pub fn read(bytes: &[u8], installed: &Installed) -> Result<List, Unreadable> {
         match app.and_then(|app| once(list.apps.iter().all(|a| a.id() != app.id()), app)) {
             Ok(app) => list.apps.push(app),
             Err(why) => list.refuse(Refused::App(index + 1), why),
+        }
+    }
+    for (index, item) in body.extensions.into_iter().enumerate() {
+        let extension = raw::<String>(item).and_then(|uuid| Extension::new(&uuid));
+        match extension.and_then(|new| once(!list.extensions.contains(&new), new)) {
+            Ok(extension) => list.extensions.push(extension),
+            Err(why) => list.refuse(Refused::Extension(index + 1), why),
         }
     }
     for (index, item) in body.settings.into_iter().enumerate() {
@@ -176,9 +191,14 @@ pub fn read(bytes: &[u8], installed: &Installed) -> Result<List, Unreadable> {
 pub fn write(
     accounts: &[Account],
     apps: &[App],
+    extensions: &[Extension],
     settings: &[Setting],
 ) -> Result<Vec<u8>, Unreadable> {
-    if accounts.len() > MAX_ACCOUNTS || apps.len() > MAX_APPS || settings.len() > KEYS.len() {
+    if accounts.len() > MAX_ACCOUNTS
+        || apps.len() > MAX_APPS
+        || extensions.len() > MAX_EXTENSIONS
+        || settings.len() > KEYS.len()
+    {
         return Err(Unreadable::TooManyItems);
     }
     let output = Output {
@@ -186,6 +206,7 @@ pub fn write(
         version: VERSION,
         accounts,
         apps,
+        extensions: extensions.iter().map(Extension::uuid).collect(),
         settings: settings.iter().map(Setting::written).collect(),
     };
     let mut bytes = serde_json::to_vec_pretty(&output).map_err(|_| Unreadable::NotAList)?;
