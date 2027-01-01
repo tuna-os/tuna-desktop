@@ -28,6 +28,7 @@ members = [
     "crates/read-aloud",
     "crates/restorable",
     "crates/output",
+    "crates/passkeys",
     "crates/portal-accounts",
     "crates/shell-agents",
     "crates/shell-control-schema",

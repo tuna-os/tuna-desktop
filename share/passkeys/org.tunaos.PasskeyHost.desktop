@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+Comment=Names your browser when a website asks for a passkey
+Icon=web-browser
+Exec=/bin/false
+NoDisplay=true

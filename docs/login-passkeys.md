@@ -6,7 +6,7 @@ add a key, and the password always works beside it.
 
 Organisation accounts have a passkey of SSSD's, which is another thing and works
 as before ([greeter.md](greeter.md)). Passkeys for websites are also apart from
-this.
+this: [passkeys.md](passkeys.md).
 
 ## Use it
 
