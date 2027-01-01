@@ -21,8 +21,9 @@ Source of truth, read before you write code:
   the code wins. Fix this skill in the same PR.
 - References: `crates/extension/src/bin/hello.rs` (the sample: an
   indicator, a toggle with a menu, a notification) and
-  `crates/extension-ports/src/power_status.rs` with
-  `src/bin/power_status.rs` (the smallest complete port).
+  `crates/extension-ports/src/agent_quota.rs` with
+  `src/bin/agent_quota.rs`. Ports of Dakota's GNOME extensions are in
+  tuna-os/ohio `extensions/`.
 
 ## 1. Decide where the behaviour belongs
 
@@ -49,8 +50,9 @@ If the request needs anything else, it is not a v1 extension.
 
 ## 2. Where the code goes
 
-- **A port of a GNOME Shell extension, or one Tuna ships:** the
-  `tuna-extension-ports` crate.
+- **An extension for Bluefin or Dakota parity:** tuna-os/ohio's
+  `extensions/`, never this repository. The layout is the same.
+- **One Tuna itself ships:** the `tuna-extension-ports` crate.
   - Logic goes in `crates/extension-ports/src/<name>.rs`, as pure
     functions with unit tests.
   - A thin binary goes in `crates/extension-ports/src/bin/<name>.rs`,
@@ -194,7 +196,7 @@ Event-loop rules:
 - **Text is plain and bounded:** 256 bytes, notification bodies 1024. No
   markup, control characters or bidi controls.
 - **Icons are themed names only** (`*-symbolic`), never paths. Ship your
-  own under `share/tuna/extensions/icons/hicolor/scalable/status/`. They
+  own under `/usr/share/tuna/extensions/icons/hicolor/scalable/status/`. They
   add names; they never override the theme.
 - **`Event::Shutdown` and EOF both mean exit now.** `next_event*` returns
   `None` for both.

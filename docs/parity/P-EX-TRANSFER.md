@@ -13,7 +13,7 @@
 - cargo:what_is_written_is_read_back
 - cargo:an_extension_name_is_only_a_name
 - cargo:extensions_are_read_back_and_matched_from_our_own_table
-- cargo:every_port_is_in_the_table
+- cargo:ohios_extensions_are_in_the_table
 - cargo:a_pinned_app_is_a_launcher_name_and_never_a_path
 - cargo:no_setting_carries_a_command
 - cargo:apps_are_read_from_an_installation

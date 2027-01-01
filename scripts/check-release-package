@@ -77,7 +77,6 @@ for path in \
     usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32 \
     usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32.LICENSE \
     usr/libexec/tuna-geoclue-agent-policy \
-    usr/share/nautilus-python/extensions/tuna-tailscale.py \
     usr/share/nautilus-python/extensions/tuna-clouddrive.py \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do
@@ -182,11 +181,10 @@ done
 HELPER="$DIR/usr/libexec/tuna-geoclue-agent-policy"
 [ -f "$HELPER" ] && [ ! -L "$HELPER" ] && [ -x "$HELPER" ] || fail "invalid executable tuna-geoclue-agent-policy"
 [ "$(head -n 1 "$HELPER")" = '#!/usr/bin/python3' ] || fail "tuna-geoclue-agent-policy interpreter is not the declared python3"
-# The Files menus of the Tailscale extension (docs/extension-ports.md
-# "Tailscale") and of the cloud drive (docs/adr/0020-cloud-drive-service.md):
-# plain Python data for nautilus-python, not executables. The journey job
-# runs each plugin's suite against this packaged copy.
-for name in tuna-tailscale.py tuna-clouddrive.py; do
+# The Files menus of the cloud drive (docs/adr/0020-cloud-drive-service.md):
+# plain Python data for nautilus-python, not an executable. The journey job
+# runs the plugin's suite against this packaged copy.
+for name in tuna-clouddrive.py; do
     PLUGIN="$DIR/usr/share/nautilus-python/extensions/$name"
     [ -f "$PLUGIN" ] && [ ! -L "$PLUGIN" ] && [ ! -x "$PLUGIN" ] || fail "invalid Nautilus plugin $name"
     python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$PLUGIN" \

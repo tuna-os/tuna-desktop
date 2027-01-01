@@ -10,8 +10,6 @@
 
 - proof:G-DECORATE-SHELL
 - proof:G-EXT-POWER-STATUS
-- cargo:power_status_thresholds
-- cargo:power_status_turns_red_once_an_update_has_waited_a_week
 - cargo:the_allowlist_is_one_anchor_and_clock_is_not_on_it
 - cargo:tones_are_accent_warning_error_only
 - cargo:badges_are_a_dot_or_at_most_two_digits
@@ -21,6 +19,7 @@
 
 **Evidence:**
 
+Ohio ships Power Status (tuna-os/ohio `extensions/`) and runs its unit tests; the proofs here run it at a pinned commit.
 One allowlisted anchor, `quick-settings-power` (`crates/extension/src/decoration.rs`);
 the shell renders the tone, badge and accessible description "marked by <extension>" (`crates/shell-gtk/src/extensions/mod.rs`);
 the most recently enabled extension owns the anchor;

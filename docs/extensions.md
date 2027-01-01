@@ -545,7 +545,12 @@ dbus-talk = ["org.freedesktop.UPower"]  # optional; well-known names only
 `org.freedesktop.systemd1` and `org.freedesktop.Flatpak`, which can start
 programs outside the sandbox.
 
-#### In-tree extensions
+<a id="in-tree-extensions"></a>
+
+#### Ohio's extensions and Agent Quota
+
+Agent Quota is in this repository; the others are
+[Ohio's](extension-ports.md#ohios-extensions).
 
 | Extension | Sandbox | Why |
 |---|---|---|
@@ -733,11 +738,12 @@ file = "org.tuna.extensions.Tailscale/menu.png"
 caption = "Exit nodes and Taildrive files in Quick Settings"
 ```
 
-The shipped ports' pictures are generated, never drawn by hand:
+The pictures of Ohio's extensions are generated, never drawn by hand:
 `scripts/tuna-gtk-shell-proof --extensions-only` takes each one inside its
 port's gate, against stand-in services, and
 `scripts/tuna-extension-screenshots collect <artifacts>` copies the changed
-ones into `share/tuna/extensions/screenshots`. CI's gtk-shell lane runs
+ones into the Ohio checkout under `target/ohio-extensions`, to commit to
+tuna-os/ohio. CI's gtk-shell lane runs
 both: it fails when a named picture was not taken, and uploads changed
 pictures as the `extension-screenshots` artifact to commit. A new port adds
 an `extension_shot` call to its gate (`scripts/lib/tuna-extension-shots.sh`)

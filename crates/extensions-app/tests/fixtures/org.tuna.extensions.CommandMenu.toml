@@ -1,4 +1,4 @@
-# Custom Command Menu as a Tuna extension (docs/extension-ports.md).
+# Custom Command Menu as a Tuna extension (extensions/README.md).
 # Reads org.gnome.shell.extensions.custom-command-list in place.
 id = "org.tuna.extensions.CommandMenu"
 name = "Custom Command Menu"
@@ -10,7 +10,7 @@ license = "GPL-3.0-or-later"
 url = "https://github.com/StorageB/custom-command-menu"
 gnome-uuid = ["custom-command-list@storageb.github.com"]
 
-# The Extensions window's settings page (docs/extensions.md): only keys
+# The Extensions window's settings page (tuna-desktop docs/extensions.md): only keys
 # the port reads (`refresh-enabled-setting` is unused).
 [settings]
 schema = "org.gnome.shell.extensions.custom-command-list"

@@ -75,13 +75,14 @@ jobs:
         run: |
           cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host
           cargo build --release --locked -p tuna-extension -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation --bins
+          scripts/tuna-ohio-extensions --release
           cargo build --release --locked -p tuna-compositor --example shortcut-inhibit-client
           cargo build --release --locked -p tuna-portal-accounts
           cargo build --release --locked -p tuna-speaker-dsp -p tuna-mic-dsp
           scripts/tuna-mic-model bin
           mkdir -p bin/examples
           cp target/release/examples/shortcut-inhibit-client bin/examples/
-          cp target/release/tuna-compositor target/release/tuna-session target/release/tuna-portal-accounts target/release/tuna-shell-gtk target/release/tuna-ibus-bridge target/release/tuna-extension-hello target/release/tuna-ext-{valent,command-menu,budslink,tailscale,power-status,agent-quota} target/release/tuna-extensions target/release/tuna-dictation-engine target/release/libtuna_{speaker,mic}_dsp.so /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
+          cp target/release/tuna-compositor target/release/tuna-session target/release/tuna-portal-accounts target/release/tuna-shell-gtk target/release/tuna-ibus-bridge target/release/tuna-extension-hello target/release/tuna-ext-agent-quota target/ohio-extensions/extensions/target/release/tuna-ext-{valent,command-menu,budslink,tailscale,power-status} target/release/tuna-extensions target/release/tuna-dictation-engine target/release/libtuna_{speaker,mic}_dsp.so /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
       - if: matrix.shell == 'runa'
         run: |
           mkdir bin

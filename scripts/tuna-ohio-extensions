@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Fetch and build Ohio's Tuna extensions, which the extension proofs run.
+#
+# Usage: scripts/tuna-ohio-extensions [--fetch | CARGO_BUILD_ARGUMENT...]
+#
+# Valent, Custom Command Menu, BudsLink, Tailscale, Sync Folder and Power
+# Status are Ohio's (https://github.com/tuna-os/ohio, extensions/), not part of
+# Tuna Desktop. The proofs run them against stand-ins to show that both shells
+# work with extensions built elsewhere, against an SDK of their own choosing.
+# They come from the commit below, into target/ohio-extensions, and their
+# programs go beside Tuna's, in target/debug. With --release they go in
+# target/ohio-extensions/extensions/target/release instead: the package recipes
+# ship every tuna-ext-* in target/release.
+# --fetch only brings the source: manifests, schemas, icons and fixtures.
+#
+# Move the commit when Ohio's extensions gain something the proofs should see.
+set -euo pipefail
+commit=045dd1e67e630b8c6e8d3ae60a2a36aadfad7c95
+root=$(cd "$(dirname "$0")/.." && pwd)
+source=$root/target/ohio-extensions
+
+if [ "$(git -C "$source" rev-parse --verify -q HEAD 2>/dev/null)" != "$commit" ] ||
+    [ "$(git -C "$source" rev-parse --show-toplevel)" != "$source" ]; then
+    rm -rf "$source"
+    git init -q "$source"
+    git -C "$source" sparse-checkout set extensions
+    git -C "$source" fetch -q --depth 1 --filter=blob:none https://github.com/tuna-os/ohio "$commit"
+    git -C "$source" -c advice.detachedHead=false checkout -q FETCH_HEAD
+fi
+[ "${1:-}" != --fetch ] || exit 0
+cd "$root"
+target=$root/target
+[[ " $* " != *" --release "* ]] || target=$source/extensions/target
+exec cargo build --locked --manifest-path "$source/extensions/Cargo.toml" --target-dir "$target" --bins "$@"

@@ -5265,18 +5265,34 @@ EXT
     pass G-EXTENSIONS-CRASH-GUARD "a shell killed while drawing a busy extension restarts with that extension held back and an idle one running; Restart brings it back"
 }
 
-# Valent's Quick Settings tile (docs/extension-ports.md, "Valent") against
+# The gates for Ohio's extensions (scripts/tuna-ohio-extensions). No Tuna
+# package ships them, so an installed-package run has nothing to prove.
+PORTS="$ROOT/target/ohio-extensions/extensions"
+PORTS_BUILT=0
+# ports_skip GATE: say so and succeed where GATE does not run. Else build the
+# extensions, once; TUNA_PROOF_BIN_DIR has them already.
+ports_skip() {
+    if [ "$INSTALLED_PACKAGE" = 1 ] || [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: $1 skipped (source build only)"
+        return 0
+    fi
+    if [ "$PORTS_BUILT" = 0 ]; then
+        if [ -n "${TUNA_PROOF_BIN_DIR:-}" ]; then
+            "$ROOT/scripts/tuna-ohio-extensions" --fetch || fail "$1" "could not fetch Ohio's extensions"
+        else
+            "$ROOT/scripts/tuna-ohio-extensions" --quiet || fail "$1" "could not build Ohio's extensions"
+        fi
+        PORTS_BUILT=1
+    fi
+    return 1
+}
+
+# Valent's Quick Settings tile (Ohio's extensions/README.md, "Valent") against
 # a stand-in Valent on the session bus (scripts/lib/tuna-valent-mock.py):
 # "Pixel 8" connected at 64% and charging, "Galaxy Tab" disconnected.
 valent_gate() {
+    ports_skip G-VALENT-QS && return 0
     VALENT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-valent"
-    if [ ! -x "$VALENT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
-        VALENT_BIN=/usr/libexec/tuna-extensions/tuna-ext-valent
-    fi
-    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
-        echo "tuna-gtk-shell-proof: G-VALENT-QS skipped in the grid comparison slice"
-        return 0
-    fi
     [ -x "$VALENT_BIN" ] || fail G-VALENT-QS "no Valent extension at $VALENT_BIN"
     VALENT_LOG="$ARTIFACTS/valent-mock.log"
     VALENT_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Valent.toml"
@@ -5297,7 +5313,7 @@ valent_gate() {
         >"$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
     valent_schemas="$ARTIFACTS/valent-schemas"
     mkdir -p "$valent_schemas"
-    cp "$ROOT/share/tuna/extensions/schemas/org.tuna.extensions.valent.gschema.xml" "$valent_schemas/"
+    cp "$PORTS/share/tuna/extensions/schemas/org.tuna.extensions.valent.gschema.xml" "$valent_schemas/"
     glib-compile-schemas "$valent_schemas"
     printf '#!/bin/sh\nexport TUNA_EXTENSION_SCHEMA_DIR="%s" GSETTINGS_BACKEND="%s"\nexec "%s"\n' \
         "$valent_schemas" "$GSETTINGS_BACKEND" "$VALENT_BIN" >"$valent_schemas/wrapper"
@@ -5306,7 +5322,7 @@ valent_gate() {
     # settings (all under $ARTIFACTS), and the built binary.
     sed -e "s|^exec = .*|exec = \"$valent_schemas/wrapper\"|" \
         -e "s|^fs-read = \[|&\"$ARTIFACTS\", \"$(dirname "$VALENT_BIN")\", |" \
-        "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
+        "$PORTS/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
     # Open Quick Settings, then the tile's menu.
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -5394,25 +5410,19 @@ valent_gate() {
 # shellcheck source=lib/tuna-extension-shots.sh
 . "$ROOT/scripts/lib/tuna-extension-shots.sh"
 
-# Custom Command Menu's placement (docs/extension-ports.md): the port reads
+# Custom Command Menu's placement (Ohio's extensions/README.md): the port reads
 # the upstream extension's menulocation-setting/menuposition-setting and
 # the shell adds the menu where Main.panel.addToStatusArea would. Bluefin's
 # common sets left, position 0: the menu sits ahead of Activities, presses
 # on it open the menu and never the overview, and Activities still toggles
 # it. Moving the setting to the right box moves the menu there live.
 command_menu_gate() {
+    ports_skip G-PANEL-EXT-PLACEMENT && return 0
     CMD_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-command-menu"
-    if [ ! -x "$CMD_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
-        CMD_BIN=/usr/libexec/tuna-extensions/tuna-ext-command-menu
-    fi
-    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
-        echo "tuna-gtk-shell-proof: G-PANEL-EXT-PLACEMENT skipped in the grid comparison slice"
-        return 0
-    fi
     [ -x "$CMD_BIN" ] || fail G-PANEL-EXT-PLACEMENT "no command menu extension at $CMD_BIN"
     CMD_SCHEMAS="$ARTIFACTS/command-menu-schemas"
     mkdir -p "$CMD_SCHEMAS" "$XDG_DATA_HOME/tuna/extensions"
-    cp "$ROOT/share/tuna/extensions/schemas/org.gnome.shell.extensions.custom-command-list.gschema.xml" "$CMD_SCHEMAS/"
+    cp "$PORTS/share/tuna/extensions/schemas/org.gnome.shell.extensions.custom-command-list.gschema.xml" "$CMD_SCHEMAS/"
     glib-compile-schemas "$CMD_SCHEMAS" || fail G-PANEL-EXT-PLACEMENT "the upstream schema did not compile"
     CMD_WRAP="$ARTIFACTS/command-menu-wrapper"
     # Extensions inherit only PASSED_ENV (crates/extension/src/supervisor.rs):
@@ -5422,7 +5432,7 @@ command_menu_gate() {
         "$CMD_SCHEMAS" "${GSETTINGS_BACKEND:-dconf}" "$CMD_BIN" >"$CMD_WRAP"
     chmod +x "$CMD_WRAP"
     CMD_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.CommandMenu.toml"
-    sed "s|^exec = .*|exec = \"$CMD_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.CommandMenu.toml" >"$CMD_MANIFEST"
+    sed "s|^exec = .*|exec = \"$CMD_WRAP\"|" "$PORTS/share/tuna/extensions/org.tuna.extensions.CommandMenu.toml" >"$CMD_MANIFEST"
     cmd_set() { gsettings --schemadir "$CMD_SCHEMAS" set org.gnome.shell.extensions.custom-command-list "$1" "$2"; }
     CMD_DUMP="$ARTIFACTS/a11y-command-menu.json"
     cmd_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$CMD_DUMP" 20 >/dev/null 2>&1; }
@@ -5516,21 +5526,15 @@ EOF_CENTRE
     pass G-PANEL-EXT-PLACEMENT "Custom Command Menu's left, position 0 puts it ahead of Activities, where a press opens the menu and Activities still toggles the overview; moving it to the right box moves it past the clock live"
 }
 
-# The Tailscale extension's top-bar icons (docs/extension-ports.md,
-# "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
+# The Tailscale extension's top-bar icons (Ohio's
+# extensions/README.md, "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
 # serving the unit tests' fixtures: connected, no exit node. G-TAILSCALE-DROP
 # (below, in the same session) leaves a file in the stand-in's Taildrop
 # inbox and checks it lands in Downloads, leaves the inbox and posts a
 # notification.
 tailscale_gate() {
+    ports_skip G-TAILSCALE-INDICATOR && return 0
     TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
-    if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
-        TS_BIN=/usr/libexec/tuna-extensions/tuna-ext-tailscale
-    fi
-    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
-        echo "tuna-gtk-shell-proof: G-TAILSCALE-INDICATOR skipped in the grid comparison slice"
-        return 0
-    fi
     [ -x "$TS_BIN" ] || fail G-TAILSCALE-INDICATOR "no Tailscale extension at $TS_BIN"
     TS_DIR="$ARTIFACTS/tailscale-mock"
     # A Unix socket path is limited to 107 bytes; the installed-package run's
@@ -5574,7 +5578,7 @@ tailscale_gate() {
             | map({key: ("nodekey:" + .[2]), value: {ID: ("n" + .[2] + "CNTRL"), HostName: ((.[0] | ascii_downcase) + "-wg-001"),
                 Online: true, ExitNodeOption: true, Tags: ["tag:mullvad-exit-node"],
                 Location: {Country: .[1], CountryCode: .[0], City: .[2], Priority: 100}}}) | from_entries)' \
-        "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" >"$TS_DIR/status.json"
+        "$PORTS/src/tailscale/fixtures/status.json" >"$TS_DIR/status.json"
     # The user's Public and Downloads folders in the artifacts, before the
     # shell starts the extension (glib reads user-dirs.dirs once; the
     # shell already has its own folders).
@@ -5591,7 +5595,7 @@ tailscale_gate() {
     TS_LINE="dav://100.100.100.100:8080/user@example.com/ Tailnet"
     # This session's user is the operator, so the toggle is live.
     jq --arg u "$(id -un)" '.OperatorUser = $u' \
-        "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
+        "$PORTS/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
     printf '%s' '[{"ID": "ab12", "Name": "user@example.com", "NetworkProfile": {"DomainName": "example.ts.net"}},
         {"ID": "cd34", "Name": "user@work.example", "NetworkProfile": {"DomainName": "work.ts.net"}}]' >"$TS_DIR/profiles.json"
     printf 'ab12' >"$TS_DIR/profile"
@@ -5643,11 +5647,11 @@ tailscale_gate() {
         # socket path, so there is nothing to point.
         printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
         chmod +x "$TS_WRAP"
-        sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
+        sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$PORTS/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
     fi
     # The logo, where an image installs it under its data dir.
     mkdir -p "$TS_ICONS"
-    cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
+    cp -a "$PORTS/share/tuna/extensions/icons/." "$TS_ICONS/"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
     # Wait (the stand-in's IPN bus prompts a poll) until `$1` (showing|hidden) holds for `$2`.
     ts_wait() {

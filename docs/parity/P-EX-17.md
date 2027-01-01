@@ -10,7 +10,6 @@
 
 - proof:G-SYSTEM-STATUS
 - proof:G-EXT-POWER-STATUS
-- cargo:status_events_age_without_being_sent_again
 - cargo:each_restart_marker_is_detected_with_its_mtime
 - cargo:a_staged_bootc_deployment_is_detected_without_inventing_since
 - cargo:nothing_staged_or_a_failing_bootc_is_not_pending
@@ -22,6 +21,7 @@
 
 **Evidence:**
 
+Ohio ships Power Status (tuna-os/ohio `extensions/`) and runs its unit tests; the proofs here run it at a pinned commit.
 The host that owns the extensions detects and polls (`crates/extension/src/system_status.rs`), in the shell and in the standalone broker alike;
 in the nested proof a fixture `reboot-required` marker appears and the sample extension receives `restart-pending` with the marker's time as `since`, then the all-clear when it goes, and nothing once the capability is revoked.
 Power Status shows a restart icon toned from these topics, checked in pixels.

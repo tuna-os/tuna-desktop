@@ -3,8 +3,9 @@
 //!
 //! The module is included by path (the `tuna-extensions` binary owns
 //! it); its own unit tests compile into this target too. The schemas are
-//! the repository's own (`share/glib-2.0/schemas`, and the ports' under
-//! `share/tuna/extensions/schemas`), compiled into a temporary directory,
+//! the repository's own (`share/glib-2.0/schemas`) and Custom Command
+//! Menu's, whose manifest and schema in `fixtures` are copies of Ohio's
+//! (tuna-os/ohio, `extensions/share/tuna/extensions`), compiled into a temporary directory,
 //! over a memory backend. Without a display the widget test skips, unless
 //! `TUNA_REQUIRE_DISPLAY` is set, as CI does under xvfb-run.
 
@@ -26,14 +27,17 @@ fn repo() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
+fn fixtures() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
 /// The repository's schemas, compiled, and a memory-backed store.
 fn store() -> (tempfile::TempDir, Store, gio::SettingsBackend) {
     let dir = tempfile::tempdir().unwrap();
-    let mut xml = vec![repo().join("share/glib-2.0/schemas/org.tuna.shell.gschema.xml")];
-    for entry in std::fs::read_dir(repo().join("share/tuna/extensions/schemas")).unwrap() {
-        xml.push(entry.unwrap().path());
-    }
-    for path in xml {
+    for path in [
+        repo().join("share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        fixtures().join("org.gnome.shell.extensions.custom-command-list.gschema.xml"),
+    ] {
         std::fs::copy(&path, dir.path().join(path.file_name().unwrap())).unwrap();
     }
     let status = std::process::Command::new("glib-compile-schemas")
@@ -53,7 +57,7 @@ fn settle() {
 }
 
 fn command_menu_spec() -> tuna_extension::manifest::SettingsSpec {
-    let path = repo().join("share/tuna/extensions/org.tuna.extensions.CommandMenu.toml");
+    let path = fixtures().join("org.tuna.extensions.CommandMenu.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     Manifest::parse(&text, &path, true)
         .unwrap()

@@ -1298,7 +1298,6 @@ tuna-deb-installed-proof	controls/assertions.txt	G-OVERLAY-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-OVERVIEW-EASING
 tuna-deb-installed-proof	controls/assertions.txt	G-OVERVIEW-STATE-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-PANEL
-tuna-deb-installed-proof	controls/assertions.txt	G-PANEL-EXT-PLACEMENT
 tuna-deb-installed-proof	controls/assertions.txt	G-PANEL-FOCUS
 tuna-deb-installed-proof	controls/assertions.txt	G-PANEL-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-PANEL-MENU-KEYS
@@ -1456,10 +1455,6 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-GROUP
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-SWITCHER-WORKSPACE
 tuna-deb-installed-proof	controls/assertions.txt	G-SYSTEM-ACTIONS-SEARCH
-tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-DROP
-tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-FILES
-tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-INDICATOR
-tuna-deb-installed-proof	controls/assertions.txt	G-TAILSCALE-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TILE-PREVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-TOUR-SEARCH
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK
@@ -1478,7 +1473,6 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-X11
 tuna-deb-installed-proof	controls/assertions.txt	G-UNLOCK
-tuna-deb-installed-proof	controls/assertions.txt	G-VALENT-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-VISUAL-BELL
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-COLORS
 tuna-deb-installed-proof	controls/assertions.txt	G-WALLPAPER-CROSSFADE

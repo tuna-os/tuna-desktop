@@ -1,15 +1,12 @@
-//! Every shipped port manifest parses as a system manifest and names a
+//! Every shipped manifest parses as a system manifest and names a
 //! binary this crate builds (docs/extension-ports.md).
 
 use std::path::Path;
 
 use tuna_extension::Manifest;
 
-/// Tuna's own extensions in this crate: no GNOME extension to name.
-const NATIVE: &[&str] = &["org.tuna.extensions.AgentQuota"];
-
 #[test]
-fn shipped_manifests_are_valid_and_name_a_port_binary() {
+fn shipped_manifests_are_valid_and_name_a_binary() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/tuna/extensions");
     let cargo =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
@@ -31,11 +28,6 @@ fn shipped_manifests_are_valid_and_name_a_port_binary() {
         assert!(
             cargo.contains(&format!("name = \"{bin}\"")),
             "{bin} is not a [[bin]] of tuna-extension-ports"
-        );
-        assert!(
-            !m.gnome_uuids.is_empty() || NATIVE.contains(&m.id.as_str()),
-            "{}: ports name their GNOME uuid",
-            m.id
         );
         seen += 1;
     }
@@ -85,55 +77,14 @@ fn settings_rows_name_shipped_keys() {
         for row in &spec.rows {
             match row.key.as_deref() {
                 Some(key) => assert!(schema.has_key(key), "{}: no key {key}", m.id),
-                None => assert!(schema.has_key("command1") && schema.has_key("command-order")),
+                None => panic!("{}: a row without a key", m.id),
             }
         }
     }
-    assert!(with_settings >= 4);
+    assert!(with_settings > 0);
 }
 
-/// Every package recipe that ships the extension ports ships the Tailscale
-/// extension's Nautilus plugin beside them, as data under nautilus-python's
-/// system extension directory (docs/extension-ports.md "Tailscale").
-#[test]
-fn recipes_shipping_ports_install_the_tailscale_nautilus_plugin() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let plugin = "share/nautilus-python/extensions/tuna-tailscale.py";
-    assert!(root.join(plugin).is_file(), "{plugin} is missing");
-    let mut shipping = 0;
-    for recipe in [
-        "packaging/arch/PKGBUILD",
-        "packaging/copr/tuna-desktop.spec",
-        "scripts/tuna-release",
-    ] {
-        let text = std::fs::read_to_string(root.join(recipe)).unwrap();
-        if !text.contains("tuna-ext-") {
-            continue;
-        }
-        shipping += 1;
-        // The RPM spec writes the same install with `-p` and rpm's macro.
-        let joined = text
-            .replace("\\\n", " ")
-            .replace("install -Dpm", "install -Dm")
-            .replace("%{_datadir}", "/usr/share");
-        assert!(
-            joined.lines().any(|line| {
-                let line = line.trim_start();
-                line.starts_with("install -Dm0644 ")
-                    && line.contains(plugin)
-                    && line.contains("/usr/share/nautilus-python/extensions/tuna-tailscale.py")
-            }),
-            "{recipe} ships the extension ports but not {plugin}"
-        );
-    }
-    assert_eq!(
-        shipping, 3,
-        "the .deb, Arch and Fedora recipes ship the ports"
-    );
-}
-
-/// Every port has a listing picture, and every one it names is shipped as
-/// a PNG (scripts/tuna-extension-screenshots).
+/// Every picture a manifest names is shipped as a PNG.
 #[test]
 fn listing_screenshots_are_shipped() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/tuna/extensions");
@@ -143,11 +94,6 @@ fn listing_screenshots_are_shipped() {
             continue;
         }
         let m = Manifest::parse(&std::fs::read_to_string(&path).unwrap(), &path, true).unwrap();
-        // Agent Quota has no nested proof gate to take its picture in
-        // yet (docs/parity/P-EX-10.md).
-        if m.id != "org.tuna.extensions.AgentQuota" {
-            assert!(!m.screenshots.is_empty(), "{}: no screenshot", m.id);
-        }
         for shot in &m.screenshots {
             let data = std::fs::read(&shot.file)
                 .unwrap_or_else(|e| panic!("{}: {e}", shot.file.display()));

@@ -150,11 +150,19 @@ fn a_decoration_takes_the_items_place() {
 
 #[test]
 fn an_extensions_own_icon_is_drawn_beside_what_it_found() {
-    let ours = concat!(env!("CARGO_MANIFEST_DIR"), "/../share/tuna/extensions");
-    let has = |name| icon(name, 48, [(PathBuf::from(ours), ())]).is_some();
-    assert!(has("tailscale-symbolic"));
+    let ours = std::env::temp_dir().join(format!("runa-ext-icon-{}", std::process::id()));
+    let status = ours.join("icons/hicolor/scalable/status");
+    std::fs::create_dir_all(&status).unwrap();
+    std::fs::write(
+        status.join("runa-test-symbolic.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="9" height="9"/></svg>"#,
+    )
+    .unwrap();
+    let has = |name| icon(name, 48, [(ours.clone(), ())]).is_some();
+    assert!(has("runa-test-symbolic"));
     assert!(!has("no-such-icon-symbolic"));
-    assert!(icon("tailscale-symbolic", 48, [(PathBuf::from("/nowhere"), ())]).is_none());
+    assert!(icon("runa-test-symbolic", 48, [(PathBuf::from("/nowhere"), ())]).is_none());
+    std::fs::remove_dir_all(&ours).unwrap();
 }
 
 #[test]

@@ -22,7 +22,6 @@
 - proof:G-PANEL-EXT-PLACEMENT
 - cargo:placement_inserts_at_the_position_like_add_to_status_area
 - cargo:activities_bounds_move_the_strip_past_a_menu_ahead_of_it
-- cargo:placement_follows_the_upstream_extension
 - proof:V-PANEL-LAYOUT
 - proof:V-PANEL-STATUS-CLICK
 - proof:V-RUNA-PANEL
@@ -31,6 +30,7 @@
 
 **Evidence:**
 
+Ohio ships Custom Command Menu (tuna-os/ohio `extensions/`) and runs its unit tests; the proofs here run it at a pinned commit.
 GTK shell panel, the default shell (ADR 0006, `SHELL_BINARIES` in `crates/compositor/src/runtime.rs`);
 the bar has GNOME's left, center and right boxes, and extension panel menus go in at `addToStatusArea`'s box and position (a menu ahead of Activities keeps its presses: `SetActivitiesBounds`, control 0.78);
 recorded against GNOME 51 in `docs/gnome-parity.md`: top bar 0.7% off (the clock's minutes);

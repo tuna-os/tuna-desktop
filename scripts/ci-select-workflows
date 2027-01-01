@@ -92,6 +92,8 @@ WORKFLOWS = {
              "share/xdg-desktop-portal/portals/tuna.portal",
              "packaging/marlin/tuna-portals.conf",
              "scripts/lib/tuna-matrix-stubs.py",
+             # runa/extensions and runa/marks run Ohio's extensions.
+             "scripts/tuna-ohio-extensions", "scripts/lib/tuna-tailscale-mock.py",
              # runa/microphones plays through these.
              "third-party/dpdfnet/**", "scripts/tuna-mic-model",
              # What Runa's transition tests embed (P-AN-07).

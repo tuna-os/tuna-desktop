@@ -3,13 +3,10 @@
 //! One request per connection (`Connection: close`), a fixed timeout,
 //! and a response cap, so a wedged or hostile local daemon can neither
 //! hang nor flood an extension. Chunked responses are decoded; nothing
-//! else of HTTP beyond what Tailscale's LocalAPI and Syncthing's REST
-//! API answer with is supported.
+//! else of HTTP beyond what such a daemon's API answers with is supported.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Largest response read.
@@ -67,19 +64,6 @@ impl Request<'_> {
     }
 }
 
-/// Send `request` over the Unix socket at `socket`.
-pub fn unix(socket: &Path, request: &Request) -> io::Result<Response> {
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    exchange(
-        &mut stream,
-        request,
-        TOTAL_TIMEOUT,
-        UnixStream::set_read_timeout,
-    )
-}
-
 /// Send `request` over TCP to `addr` (a loopback daemon).
 pub fn tcp(addr: SocketAddr, request: &Request) -> io::Result<Response> {
     let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT)?;
@@ -91,177 +75,6 @@ pub fn tcp(addr: SocketAddr, request: &Request) -> io::Result<Response> {
         TOTAL_TIMEOUT,
         TcpStream::set_read_timeout,
     )
-}
-
-// Streaming bodies, for files too big for [`MAX_RESPONSE`]. Reading
-// stops at the end of the body; a connection that closes before it is
-// complete is `UnexpectedEof`, so a short transfer is never mistaken
-// for a whole one.
-
-enum Body {
-    Length(u64),
-    Chunked { left: u64, done: bool },
-    Close,
-}
-
-/// The reader over the socket plus bytes already read past the header.
-pub struct StreamBody<R: Read> {
-    inner: io::Chain<io::Cursor<Vec<u8>>, R>,
-    kind: Body,
-}
-
-impl<R: Read> Read for StreamBody<R> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let eof = || io::Error::new(io::ErrorKind::UnexpectedEof, "body ended early");
-        let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad chunked body");
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        match &mut self.kind {
-            Body::Length(left) => {
-                if *left == 0 {
-                    return Ok(0);
-                }
-                let want = buf.len().min(*left as usize);
-                let n = self.inner.read(&mut buf[..want])?;
-                if n == 0 {
-                    return Err(eof());
-                }
-                *left -= n as u64;
-                Ok(n)
-            }
-            Body::Close => self.inner.read(buf),
-            Body::Chunked { left, done } => {
-                if *done {
-                    return Ok(0);
-                }
-                if *left == 0 {
-                    // A chunk-size line: hex digits, optional extension.
-                    let mut line = Vec::new();
-                    let mut b = [0u8; 1];
-                    while !line.ends_with(b"\r\n") {
-                        if self.inner.read(&mut b)? == 0 {
-                            return Err(eof());
-                        }
-                        line.push(b[0]);
-                        if line.len() > 64 {
-                            return Err(bad());
-                        }
-                    }
-                    let text = std::str::from_utf8(&line[..line.len() - 2]).map_err(|_| bad())?;
-                    let size = u64::from_str_radix(text.split(';').next().unwrap_or("").trim(), 16)
-                        .map_err(|_| bad())?;
-                    if size == 0 {
-                        *done = true;
-                        return Ok(0);
-                    }
-                    *left = size;
-                }
-                let want = buf.len().min(*left as usize);
-                let n = self.inner.read(&mut buf[..want])?;
-                if n == 0 {
-                    return Err(eof());
-                }
-                *left -= n as u64;
-                if *left == 0 {
-                    // The CRLF after the chunk data.
-                    let mut crlf = [0u8; 2];
-                    self.inner.read_exact(&mut crlf).map_err(|_| eof())?;
-                    if &crlf != b"\r\n" {
-                        return Err(bad());
-                    }
-                }
-                Ok(n)
-            }
-        }
-    }
-}
-
-/// Send `request` over the Unix socket and return once the headers are
-/// in; the body streams from the returned reader, each read bounded by
-/// [`TIMEOUT`]. Nothing is capped here: the caller decides what to keep.
-pub fn unix_stream(socket: &Path, request: &Request) -> io::Result<(u16, StreamBody<UnixStream>)> {
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    stream.write_all(&request.encode())?;
-    open(stream)
-}
-
-/// [`unix_stream`] for a feed that is quiet until it has news: once the
-/// headers are in, reads wait for as long as it takes.
-pub fn unix_watch(socket: &Path, request: &Request) -> io::Result<(u16, StreamBody<UnixStream>)> {
-    let stream = UnixStream::connect(socket)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    // The same socket, to lift the timeout after the head is read.
-    let handle = stream.try_clone()?;
-    let mut writer = &stream;
-    writer.write_all(&request.encode())?;
-    let answer = open(stream)?;
-    handle.set_read_timeout(None)?;
-    Ok(answer)
-}
-
-/// Read the response head from `stream` and wrap what follows.
-pub fn open<R: Read>(mut stream: R) -> io::Result<(u16, StreamBody<R>)> {
-    let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_string());
-    let mut raw = Vec::new();
-    let mut b = [0u8; 1024];
-    let split = loop {
-        if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i;
-        }
-        if raw.len() > 64 * 1024 {
-            return Err(bad("header too large"));
-        }
-        let n = stream.read(&mut b)?;
-        if n == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "no header end",
-            ));
-        }
-        raw.extend_from_slice(&b[..n]);
-    };
-    let head = std::str::from_utf8(&raw[..split]).map_err(|_| bad("header not UTF-8"))?;
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| bad("bad status line"))?;
-    let mut chunked = false;
-    let mut length = None;
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-        if k == "transfer-encoding" && v.eq_ignore_ascii_case("chunked") {
-            chunked = true;
-        } else if k == "content-length" {
-            length = v.parse::<u64>().ok();
-        }
-    }
-    let kind = if chunked {
-        Body::Chunked {
-            left: 0,
-            done: false,
-        }
-    } else if let Some(n) = length {
-        Body::Length(n)
-    } else {
-        Body::Close
-    };
-    let rest = raw[split + 4..].to_vec();
-    Ok((
-        status,
-        StreamBody {
-            inner: io::Cursor::new(rest).chain(stream),
-            kind,
-        },
-    ))
 }
 
 struct ByDeadline<'a, S> {
@@ -365,6 +178,8 @@ fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+
     use super::*;
 
     #[test]
@@ -380,37 +195,9 @@ mod tests {
     }
 
     #[test]
-    fn streams_length_and_chunked_bodies_and_flags_short_ones() {
-        let read = |raw: &[u8]| -> io::Result<Vec<u8>> {
-            let (_, mut body) = open(raw)?;
-            let mut out = Vec::new();
-            body.read_to_end(&mut out)?;
-            Ok(out)
-        };
-        assert_eq!(
-            read(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA").unwrap(),
-            b"hello"
-        );
-        assert_eq!(
-            read(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n")
-                .unwrap(),
-            b"abcde"
-        );
-        let short = read(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhello").unwrap_err();
-        assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
-        let cut =
-            read(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel").unwrap_err();
-        assert_eq!(cut.kind(), io::ErrorKind::UnexpectedEof);
-        let (status, _) =
-            open(&b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"[..]).unwrap();
-        assert_eq!(status, 404);
-    }
-
-    #[test]
-    fn round_trip_over_a_unix_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("d.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    fn round_trip_over_tcp() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
@@ -420,12 +207,12 @@ mod tests {
                 .unwrap();
             req
         });
-        let r = unix(
-            &path,
+        let r = tcp(
+            addr,
             &Request {
                 method: "PATCH",
-                path: "/localapi/v0/prefs",
-                host: "local-tailscaled.sock",
+                path: "/readings",
+                host: "127.0.0.1",
                 body: Some(br#"{"WantRunning":true}"#.to_vec()),
                 ..Default::default()
             },
@@ -433,7 +220,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.json().unwrap()["ok"], true);
         let sent = server.join().unwrap();
-        assert!(sent.starts_with("PATCH /localapi/v0/prefs HTTP/1.1\r\n"));
+        assert!(sent.starts_with("PATCH /readings HTTP/1.1\r\n"));
         assert!(sent.contains("Content-Length: 20"));
     }
 

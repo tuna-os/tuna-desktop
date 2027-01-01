@@ -1247,7 +1247,7 @@ class Selection(unittest.TestCase):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
         # lanes every Nautilus plugin selects.
         plugins = "share/nautilus-python/extensions/"
-        others = pr(plugins + "tuna-tailscale.py")
+        others = pr(plugins + "other.py")
         self.assertNotIn('desktop-proofs', others)
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):

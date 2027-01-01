@@ -693,6 +693,8 @@ OWNED = [
     ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
     # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
     ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
+    # Ohio's extensions, which those gates and runa/extensions run.
+    ("scripts/tuna-ohio-extensions", ["gtk-shell", "desktop-proofs"]),
     # The extension gates and their listing screenshots.
     ("scripts/lib/tuna-extension-shots.sh", ["gtk-shell"]),
     ("scripts/lib/tuna-budslink-mock.py", ["gtk-shell"]),
@@ -905,18 +907,13 @@ OWNED = [
     ("scripts/lib/release-deb-ownership*", ["journey"]),
     ("scripts/lib/transition-package-policy*", ["journey"]),
     ("scripts/lib/legacy-upgrade-*", ["journey"]),
-    # The Tailscale extension's Nautilus plugin: check runs its suite on the
-    # source, journey on the copy in the built .deb, and the
-    # Arch package ships it too.
-    # The cloud drive's plugin beside it also runs in desktop-proofs, against
+    # The cloud drive's Nautilus plugin runs in desktop-proofs, against
     # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). The packages install
     # it, and journey tests the copy in the .deb (G-CLOUDDRIVE-FILES-DEB).
     ("share/nautilus-python/extensions/tuna-clouddrive.py",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
-    ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
     ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
-    ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
     # The launcher icons (#3728) and their check, which journey runs on the
     # built .deb; the Arch package ships them too.
