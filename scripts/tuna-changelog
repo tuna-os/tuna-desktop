@@ -120,9 +120,13 @@ def merged(prev: str, sha: str) -> list[dict]:
     """The first-parent commits from PREV to SHA, oldest first, each with its files."""
     units = []
     log = run("git", "log", "--first-parent", "--reverse", "--diff-merges=first-parent", "--name-only",
-              "--format=%x01%H%x02%s%x02", f"{prev}..{sha}")
+              "--format=%x01%H%x02%P%x02%s%x02", f"{prev}..{sha}")
     for block in log.split("\x01")[1:]:
-        commit, subject, files = block.split("\x02", 2)
+        commit, parents, subject, files = block.split("\x02", 3)
+        # A release branch merged back brings only what PREV's page has.
+        if any(subprocess.run(["git", "merge-base", "--is-ancestor", p, prev]).returncode == 0
+               for p in parents.split()[1:]):
+            continue
         number = re.match(r"Merge pull request #(\d+)", subject) or re.search(r"\(#(\d+)\)$", subject)
         units.append({"sha": commit, "title": re.sub(r"\s*\(#\d+\)$", "", subject),
                       "number": int(number.group(1)) if number else None,
