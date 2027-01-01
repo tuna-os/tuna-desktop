@@ -187,7 +187,8 @@ ask default-apps
 check "Default Apps has the coding agent" shows 'combo box "Coding Agent"'
 agent click "combo box:Coding Agent" >/dev/null
 check "which is OpenCode Desktop when that is set" shows 'list item "OpenCode Desktop"' '[selected]'
-if agent snapshot | grep -q '(Terminal)'; then fail "no agent there opens in a terminal"; fi
+snap=$(agent snapshot)
+if grep -q '(Terminal)' <<<"$snap"; then fail "no agent there opens in a terminal"; fi
 echo "ok: no agent there opens in a terminal"
 agent key Escape >/dev/null
 coding_agent reset
