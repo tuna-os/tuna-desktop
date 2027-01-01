@@ -47,10 +47,11 @@ place of the old backend and is shaped like the OneDrive one, which gvfs
 maintains. It is more work, and Ohio carries the patch until upstream takes
 it. Every library it needs is maintained.
 
-**C. Rely only on the `tuna-clouddrive` service proposed in #1977**, for
-example with rclone. That is an offline layer: it would complement a plain
-Files location, not replace one. It is still undecided, and this ADR does
-not decide it.
+**C. Rely only on the `tuna-clouddrive` service proposed in #1977.** That is
+an offline layer: it would complement a plain Files location, not replace
+one. This ADR does not decide it.
+[ADR 0020](0020-cloud-drive-service.md#onedrive-and-google-drive) has since
+decided a read-only Google Drive engine for it, which is not implemented.
 
 **D. Leave Drive out.** No work and no risk, but an account that people
 already have in Online Accounts keeps showing no files, while Microsoft 365

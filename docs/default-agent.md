@@ -23,6 +23,10 @@ gsettings reset org.tuna.shell default-agent        # turn off
 Tuna Settings has the same choice in Apps > Default Apps > Coding Agent,
 OpenCode Desktop included.
 
+Both offer only desktop apps, because nothing in normal use may lead to a
+terminal. A CLI below runs only when someone sets its id with `gsettings`;
+Settings then names it in the list.
+
 Two kinds of agent, with the same ids in every TunaOS repo.
 
 **Desktop apps** (Flatpaks, and OpenCode's AppImage or deb), offered when their desktop file is installed:
@@ -54,7 +58,7 @@ Where the links come from:
   (`packages/desktop`, `deep_link.rs`). It asks before opening the folder, which
   must be absolute and not `/home`. `--prompt` is the CLI's, not the app's.
 
-**CLIs**, offered when their command is found, run in a terminal with the
+**CLIs**, never offered in Setup or Settings, run in a terminal with the
 prompt:
 
 | Id | Agent | Command | Prompt |
