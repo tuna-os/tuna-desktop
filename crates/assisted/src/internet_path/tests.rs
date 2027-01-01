@@ -213,6 +213,50 @@ async fn a_pairing_and_session_run_through_the_relay_alone_after_a_wrong_code() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn connections_that_never_start_are_refused_once_an_invitation_has_served_enough() {
+    let relay = TestRelay::start().await;
+    let setting = relay.setting();
+    let (host, id, code) = relay.host(&setting).await;
+    let host_key = host.endpoint_key();
+    let running = tokio::spawn(host.run_session(Timing::default(), |_| {}));
+
+    let (url, builder) = {
+        let (r, b) = relay.builder(&setting, Vec::new());
+        (r.url().clone(), b)
+    };
+    let hostile = bind(builder).await.unwrap();
+    let address =
+        EndpointAddr::new(iroh::EndpointId::from_bytes(&host_key).unwrap()).with_relay_url(url);
+    // Each one is dropped with no message 1.
+    let mut served = 0;
+    let refused = timeout(WAIT, async {
+        while let Ok(connection) = hostile.connect(address.clone(), SESSION_ALPN).await {
+            served += 1;
+            connection.close(0u8.into(), b"");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(refused.is_ok(), "no connection was refused");
+    assert_eq!(served, MAX_UNSTARTED_TOTAL);
+    assert!(!running.is_finished(), "the invitation is still waiting");
+
+    // The limit is the invitation's, so the right helper is refused as well.
+    let refused = relay.join(host_key, id, &code, &key()).await;
+    assert!(refused.is_err());
+    hostile.close().await;
+}
+
+#[test]
+fn the_endpoint_accepts_only_the_least_addresses_for_nat_traversal() {
+    let config = format!("{:?}", transport());
+    assert!(
+        config.contains("max_remote_nat_traversal_addresses: Some(8)"),
+        "{config}"
+    );
+}
+
 /// What was logged on this thread.
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
@@ -321,4 +365,43 @@ async fn an_internet_endpoint_listens_on_the_default_route() {
     let sockets = endpoint.bound_sockets();
     assert!(sockets.iter().any(|s| s.ip() == Ipv4Addr::UNSPECIFIED));
     endpoint.close().await;
+}
+
+/// On one thread, so that the log holds everything iroh's tasks say, at every
+/// level, of a run through the relay with its token.
+#[tokio::test]
+async fn an_internet_pairing_logs_neither_the_token_nor_the_code() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let relay = TestRelay::start().await;
+    let setting = relay.setting();
+    let (host, id, code) = relay.host(&setting).await;
+    let host_key = host.endpoint_key();
+    let running = tokio::spawn(host.run_session(Timing::default(), |_| {}));
+    let helper = key();
+    let refused = relay.join(host_key, id, &wrong(&code), &helper).await;
+    assert!(refused.is_err());
+    let (paired, mut there) = relay.join(host_key, id, &code, &helper).await.unwrap();
+    let (_, here) = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
+    // A session holds the endpoint, whose configuration holds the token.
+    let (sender, receiver) = (here.frame_sender(), there.take_frames());
+    let shown = format!("{here:?} {there:?} {paired:?} {sender:?} {receiver:?}");
+    there.end();
+    there.closed().await;
+    here.closed().await;
+
+    assert!(log.text().contains("relay"), "nothing was logged");
+    let log = log.text() + &shown;
+    let plain = code.replace('-', "");
+    for secret in [TOKEN, code.as_str(), plain.as_str()] {
+        let at = log.find(secret);
+        let line = at.map(|at| log[..at].rsplit('\n').next().unwrap_or(""));
+        assert!(at.is_none(), "a secret is logged after: {line:?}");
+    }
 }

@@ -4,11 +4,23 @@
 use rune::{ElementInfo, Env, Runtime, TextStyle, col, text};
 
 use super::*;
+use crate::app_menu;
+use crate::audio_selection_service::Device;
+use crate::banner::{self, Banner};
+use crate::device_dialog;
+use crate::drag::Links;
+use crate::layout_guide::{self, Card};
+use crate::layout_mode::Layout;
+use crate::matrix_setup::{self, Account, Screen};
+use crate::notices::{Notice, Styled};
+use crate::resize_popup;
 use crate::session::{Files, RunCommand};
 use crate::shared::welcome_offers::Offer;
+use crate::sheet::{self, Sheet};
+use crate::spot::Spot;
 use crate::welcome::{self, Welcome};
 
-const SCREEN: (f32, f32) = (1920.0, 1080.0);
+pub(crate) const SCREEN: (f32, f32) = (1920.0, 1080.0);
 const LARGE: f32 = 1.5;
 /// Where two sizes or edges are the same.
 const HAIR: f32 = 0.5;
@@ -87,10 +99,29 @@ fn label_fits(what: &str, label: &str, all: &[ElementInfo], field: &ElementInfo)
 /// Checks one dialog as it is drawn, with the buttons that answer it.
 fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
     let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
-    let card = all.iter().find(|e| key_of(e) == Some("dialog"));
+    check_card(what, all, "dialog", screen, |_| true, answers);
+}
+
+/// Whether it is the element with this key, or in it.
+pub(crate) fn within(all: &[ElementInfo], e: &ElementInfo, key: &str) -> bool {
+    let up = |e: &&ElementInfo| e.parent.map(|at| &all[at]);
+    std::iter::successors(Some(e), up).any(|e| key_of(e) == Some(key))
+}
+
+/// [`check`], of a card with any key that has to stay in `bounds`, and of what `ours` says is its.
+pub(crate) fn check_card(
+    what: &str,
+    all: &[ElementInfo],
+    card: &str,
+    bounds: [f32; 4],
+    ours: impl Fn(&ElementInfo) -> bool,
+    answers: &[&str],
+) {
+    let card = all.iter().find(|e| key_of(e) == Some(card));
     let card = card.unwrap_or_else(|| panic!("{what}: no card")).rect;
-    assert!(inside(card, screen), "{what}: the card is {card:?}");
-    for e in all.iter().filter(|e| !e.exiting && e.text.is_some()) {
+    assert!(inside(card, bounds), "{what}: the card is {card:?}");
+    let ours = |e: &&ElementInfo| !e.exiting && ours(e);
+    for e in all.iter().filter(ours).filter(|e| e.text.is_some()) {
         assert!(!e.text_cut, "{what}: cut: {e:?}");
         let [x, y, w, h] = e.rect;
         if let Some([long, high]) = e.text_size {
@@ -113,15 +144,15 @@ fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
         }
     }
     // What is typed in a field is all in its entry.
-    let fields = |e: &&ElementInfo| !e.exiting && e.role == "textbox";
-    for e in all.iter().filter(fields) {
+    let fields = |e: &&ElementInfo| e.role == "textbox";
+    for e in all.iter().filter(ours).filter(fields) {
         assert!(
             inside(e.rect, room(all, e)),
             "{what}: cut by its entry: {e:?}"
         );
     }
     // Buttons, check boxes, options and fields. Those that don't scroll are all in sight.
-    for e in all.iter().filter(|e| !e.exiting && e.focusable) {
+    for e in all.iter().filter(ours).filter(|e| e.focusable) {
         if !scrolled(all, e) {
             assert!(
                 inside(e.rect, card),
@@ -141,14 +172,25 @@ fn check(what: &str, all: &[ElementInfo], answers: &[&str]) {
 
 /// [`check`]s what `draw` draws at both scales, and that all of its text grows.
 fn grows(what: &str, answers: &[&str], draw: impl Fn() -> Vec<ElementInfo>) {
+    let check = |what: &str, all: &[ElementInfo]| check(what, all, answers);
+    grows_checked(what, check, draw);
+}
+
+/// [`grows`], with another check.
+pub(crate) fn grows_checked(
+    what: &str,
+    check: impl Fn(&str, &[ElementInfo]),
+    draw: impl Fn() -> Vec<ElementInfo>,
+) {
     let [usual, large] = [1.0, LARGE].map(|text_scale| {
         shell::set_look(Look {
             text_scale,
             ..Look::default()
         });
         let all = draw();
+        // Under the same look, which the sizes of some surfaces follow.
+        check(&format!("{what} at {text_scale}"), &all);
         shell::set_look(Look::default());
-        check(&format!("{what} at {text_scale}"), &all, answers);
         words(&all)
     });
     assert!(!usual.is_empty(), "{what}: no words");
@@ -504,4 +546,632 @@ fn the_welcome_dialog_fits_with_large_text() {
         };
         popped(welcome::view, false, s)
     });
+}
+
+#[test]
+fn a_vpn_password_dialog_fits_with_large_text() {
+    prompted("VPN", &OK, || Prompt {
+        title: "Authentication Required".into(),
+        body: "Authentication is required to connect to “University of Southern California \
+               Research Network (Full Tunnel)”"
+            .into(),
+        user: None,
+        fields: vec![
+            field("Password", Needs::Something),
+            field("Group Password", Needs::Something),
+            field("Private Key Password", Needs::Something),
+        ],
+        ok: "Connect".into(),
+        ..authentication(3)
+    });
+}
+
+#[test]
+fn the_audio_device_dialog_fits_with_large_text() {
+    let all = [Device::Headphones, Device::Headset, Device::Microphone];
+    for devices in [&all[..], &all[..2]] {
+        grows("audio device", &["cancel", "settings"], || {
+            let s = Session {
+                devices: Some(devices.to_vec()),
+                ..session()
+            };
+            popped(device_dialog::view, false, s)
+        });
+    }
+}
+
+#[test]
+fn the_matrix_setup_prompts_fit_with_large_text() {
+    let account = || Account {
+        user_id: "@grace.brewster.hopper:matrix.averylongorganisation.example.org".into(),
+        set_up: false,
+        published: false,
+        has_key: true,
+    };
+    let asked = |screen: Screen| move || matrix_setup::prompt(&screen);
+    // An id, as the prompts' board gives one: the dialog takes no fields of the one it has.
+    let shown = |screen: Screen| {
+        let prompt = asked(screen);
+        move || Prompt { id: 3, ..prompt() }
+    };
+    let key = shown(Screen::Key(account()));
+    prompted("recovery key", &OK, &key);
+    prompted("wrong recovery key", &OK, || Prompt {
+        error: Some(matrix_setup::recovery_error("org.tunaos.Identity1.Error.Conflict").into()),
+        ..key()
+    });
+    for (what, screen) in [
+        ("publish", Screen::Publish(account())),
+        ("published", Screen::Published(account())),
+    ] {
+        prompted(what, &["choice-0", "choice-1"], shown(screen));
+    }
+    for (what, screen) in [
+        ("unavailable", Screen::Unavailable),
+        ("no account", Screen::NoAccount),
+    ] {
+        prompted(what, &["choice-0"], shown(screen));
+    }
+}
+
+#[test]
+fn the_layout_tours_cards_fit_with_large_text() {
+    let tour = |what: &str, answers: &[&str], card: Card| {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let surface = layout_guide::size();
+            assert!(surface.0 <= SCREEN.0 && surface.1 <= SCREEN.1, "{what}");
+            let bounds = [0.0, 0.0, surface.0, surface.1];
+            check_card(what, all, "tour", bounds, |_| true, answers);
+        };
+        grows_checked(what, check, || {
+            let s = on_screen(Session {
+                layout_tour: Some(card.clone()),
+                ..session()
+            });
+            let make = |session, cmds| Popup {
+                session,
+                cmds,
+                shown: true,
+                alt: false,
+            };
+            let ui = Surface::new(make, layout_guide::view, layout_guide::size(), s);
+            ui.runtime.elements()
+        });
+    };
+    let offer = |part| Card::Offer {
+        layout: Layout::Scrolling,
+        part,
+        note: "These are practice windows. Yours stay where they are.",
+    };
+    tour("offer", &["skip", "take"], offer(None));
+    tour(
+        "a part's offer",
+        &["skip", "next", "take"],
+        offer(Some((2, 3))),
+    );
+    let step = Card::Step {
+        layout: Layout::Scrolling,
+        part: Some((2, 3)),
+        step: "Part 2 of 3: Scrolling, step 11 of 12".into(),
+        prompt: "Put two windows in one column: Super+I or Super+Shift+[; or drag one's title bar \
+                 to the other's top or bottom edge"
+            .into(),
+        note: "These are practice windows. Yours stay where they are.",
+    };
+    tour("step", &["skip", "next"], step);
+    let _guard = crate::test_dispatch_guard();
+    let (_, finished) = crate::layout_guide::tests::finished();
+    tour("done", &["done"], finished);
+}
+
+/// The lock screen with `view`, of which the card `card` and what is in it is checked.
+fn locked_grows(what: &str, card: &str, answers: &[&str], view: impl Fn() -> LockView) {
+    let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+    let check = |what: &str, all: &[ElementInfo]| {
+        check_card(what, all, card, screen, |e| within(all, e, card), answers);
+        // The question is in a scroller, which has nothing to scroll on this screen.
+        for e in all.iter().filter(|e| within(all, e, card)) {
+            if e.text.is_some() || e.focusable {
+                assert!(inside(e.rect, e.visible), "{what}: clipped: {e:?}");
+            }
+        }
+        if let Some(field) = all.iter().find(|e| key_of(e) == Some("answer")) {
+            label_fits(what, "Password", all, field);
+        }
+    };
+    grows_checked(what, check, || {
+        let make = |session, cmds| {
+            let mut screen = LockScreen::new(cmds);
+            screen.set(session);
+            screen
+        };
+        let s = on_screen(locked(view()));
+        Surface::new(make, lock::view, SCREEN, s).runtime.elements()
+    });
+}
+
+#[test]
+fn the_lock_screens_question_fits_with_large_text() {
+    let found = |all: &[ElementInfo]| all.iter().any(|e| key_of(e) == Some("submit"));
+    assert!(found(
+        &crate::tests::lock_screen(asked_question())
+            .runtime
+            .elements()
+    ));
+    locked_grows("lock question", "question", &[], asked_question);
+}
+
+fn asked_question() -> LockView {
+    LockView {
+        name: "Grace Brewster Murray Hopper".into(),
+        question: "Password".into(),
+        message: Some(("Sorry, that didn’t work. Please try again.".into(), true)),
+        open: true,
+        ..crate::tests::asked()
+    }
+}
+
+#[test]
+fn the_lock_screens_end_session_approval_fits_with_large_text() {
+    locked_grows("parent's approval", "dialog", &OK, || LockView {
+        limit: true,
+        approval: Some(Prompt {
+            body: "Authentication is required to change the screen time limits of another user"
+                .into(),
+            user: Some(("Grace Brewster Hopper".into(), true)),
+            ..authentication(3)
+        }),
+        ..crate::tests::asked()
+    });
+    locked_grows("end session over the lock", "dialog", &TWO, || LockView {
+        ending: Some(asked_to_end()),
+        ..crate::tests::asked()
+    });
+}
+
+fn asked_to_end() -> Dialog {
+    asked(
+        "Power Off",
+        "Other users are logged in. Powering off now may lose their unsaved work.",
+        ["Cancel", "Power Off"],
+    )
+}
+
+// Surfaces that are not dialogs: a banner, an app's menu, the switchers, the pad's screen and the
+// resize popup. Those without a card of their own are checked against their own surface.
+
+/// A surface on its own, at the origin of its own bounds, that is itself on the screen.
+fn on_the_screen(what: &str, (width, height): (f32, f32)) -> [f32; 4] {
+    assert!(
+        width <= SCREEN.0 && height <= SCREEN.1,
+        "{what}: the surface is {width}x{height}"
+    );
+    [0.0, 0.0, width, height]
+}
+
+/// Text that is a line too long for its place ends in an ellipsis, as it does in GNOME. It is cut at
+/// both sizes, and all of what is drawn is in its row, which is in the card.
+fn elided(what: &str, all: &[ElementInfo], card: &str, cut: &[&str]) {
+    let card = all.iter().find(|e| key_of(e) == Some(card));
+    let card = card.unwrap_or_else(|| panic!("{what}: no card")).rect;
+    for text in cut {
+        let mut found = all
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(text));
+        let e = found
+            .next()
+            .unwrap_or_else(|| panic!("{what}: {text:?} went"));
+        assert!(
+            e.text_cut,
+            "{what}: {text:?} is not cut, so it is not long: {e:?}"
+        );
+        let holder = &all[e.parent.expect("it is in a row")];
+        assert!(
+            inside(e.rect, holder.rect),
+            "{what}: {text:?} leaves {holder:?}"
+        );
+        assert!(inside(e.rect, card), "{what}: {text:?} leaves {card:?}");
+        assert!(
+            inside(e.rect, e.visible),
+            "{what}: {text:?} is clipped: {e:?}"
+        );
+    }
+}
+
+/// Everything but the text that is cut.
+fn except<'a>(cut: &'a [&str]) -> impl Fn(&ElementInfo) -> bool + 'a {
+    move |e| !e.text.as_deref().is_some_and(|t| cut.contains(&t))
+}
+
+fn long_notice() -> Notice {
+    Notice {
+        id: 7,
+        app: "GNU Image Manipulation Program".into(),
+        source: "gimp".into(),
+        title: "Export of “Holiday photographs 2026.xcf” has finished".into(),
+        body: Styled::read(
+            "All 214 layers were flattened and saved as a PNG file in your Pictures folder. \
+             Open the folder to share the result, or keep editing the original image and export \
+             it again whenever you like.",
+        ),
+        actions: vec![
+            ("show".into(), "Show in Folder".into()),
+            ("share".into(), "Share the Image".into()),
+            ("undo".into(), "Undo the Export".into()),
+        ],
+        has_default: true,
+        expanded: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_notification_banner_fits_with_large_text() {
+    let with_reply = |n: Notice| Notice {
+        reply: Some(("reply".into(), "Write a Reply".into())),
+        ..n
+    };
+    let notices = [
+        ("banner", long_notice(), ["action-show", "action-undo"]),
+        (
+            "banner with a reply",
+            with_reply(Notice {
+                actions: vec![("show".into(), "Show in Folder".into())],
+                ..long_notice()
+            }),
+            ["answer", "action-show"],
+        ),
+    ];
+    for (what, notice, answers) in notices {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let bounds = on_the_screen(what, banner::size());
+            // Without its first line, which is there, unseen, under all of it while that is shown.
+            let seen = |e: &ElementInfo| !e.inert;
+            check_card(what, all, "banner", bounds, seen, &answers);
+        };
+        grows_checked(what, check, || {
+            let make = |session, cmds| {
+                let mut banner = Banner::new(cmds);
+                banner.set(session);
+                banner.shown = true;
+                banner
+            };
+            let s = Session {
+                banner: Some(notice.clone()),
+                ..on_screen(session())
+            };
+            Surface::new(make, banner::view, banner::size(), s)
+                .runtime
+                .elements()
+        });
+    }
+}
+
+/// The menu of an app's icon, in the dash (above it) or in the app grid (beside it).
+fn menu_of(icon: [f32; 4], side: app_menu::Side, rows: Vec<app_menu::Row>) -> Session {
+    let mut s = on_screen(session());
+    s.launcher.menu = Some(app_menu::Menu {
+        app: "gimp".into(),
+        rows,
+        at: app_menu::Anchor {
+            on: Spot::primary(SCREEN),
+            icon,
+            what: crate::zoom::What::Tile(96.0),
+            side,
+            keyboard: false,
+        },
+    });
+    s
+}
+
+fn menu_facts(windows: [&str; 2]) -> app_menu::Facts {
+    app_menu::Facts {
+        windows: vec![(3, windows[0].into()), (4, windows[1].into())],
+        installed: true,
+        can_open_new_window: true,
+        actions: vec![
+            (
+                "new-image".into(),
+                "Create a New Image from the Clipboard".into(),
+            ),
+            ("open-recent".into(), "Open a Recently Used Image".into()),
+            ("new-window".into(), "Open an Empty Window".into()),
+        ],
+        favorite: Some(true),
+        dual_gpu: true,
+        software: true,
+        store_page: true,
+        ..Default::default()
+    }
+}
+
+/// The menu at the places an icon can be: in the dash, and in the grid at the left and at the
+/// right, where there is no room beside it.
+fn menus(what: &str, rows: &[app_menu::Row], cut: &[&str]) {
+    // The first window and Quit.
+    let last = format!("menu-{}", rows.len() - 1);
+    let at = [
+        ("dash", [900.0, 980.0, 76.0, 76.0], app_menu::Side::Above),
+        (
+            "grid, left",
+            [150.0, 300.0, 96.0, 96.0],
+            app_menu::Side::Beside,
+        ),
+        (
+            "grid, right",
+            [1700.0, 300.0, 96.0, 96.0],
+            app_menu::Side::Beside,
+        ),
+    ];
+    for (place, icon, side) in at {
+        let what = format!("{what}, {place}");
+        let check = |what: &str, all: &[ElementInfo]| {
+            let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+            let answers = ["menu-1", &last];
+            check_card(what, all, "app-menu", screen, except(cut), &answers);
+            elided(what, all, "app-menu", cut);
+        };
+        grows_checked(&what, check, || {
+            let s = menu_of(icon, side, rows.to_vec());
+            let make = |session, cmds| {
+                let mut sheet = Sheet::new(cmds, Links::default());
+                sheet.shown = true;
+                sheet.set(session);
+                sheet
+            };
+            Surface::new(make, sheet::view, SCREEN, s)
+                .runtime
+                .elements()
+        });
+    }
+}
+
+#[test]
+fn an_apps_menu_fits_with_large_text() {
+    let titles = [
+        "Holiday photographs 2026.xcf – GIMP",
+        "Scanned invoice, page 2 of 14.png – GIMP",
+    ];
+    menus("app menu", &app_menu::rows(&menu_facts(titles)), &[]);
+    // A row of more than 40 letters is as wide as the menu gets, and ends in an ellipsis.
+    let long = "Scanned invoice for the new kitchen, page 2 of 14, corrected.png – GIMP";
+    let rows = app_menu::rows(&menu_facts([titles[0], long]));
+    menus("app menu with a long row", &rows, &[long]);
+}
+
+/// Apps and windows for the switchers, with long names and titles.
+fn long_titles() -> Session {
+    let names = [
+        ("gimp", "GNU Image Manipulation Program"),
+        ("writer", "LibreOffice Writer Word Processor"),
+        ("editor", "Text Editor"),
+        ("files", "Files"),
+        ("terminal", "Terminal"),
+    ];
+    let title = |id: u64| match id {
+        1 => "Holiday photographs from the mountains 2026.xcf",
+        2 => "Scanned invoice for the new kitchen, page 2 of 14.png",
+        3 => "Minutes of the annual general meeting.odt",
+        4 => "notes.txt",
+        5 => "Documents/Quarterly reports/2026 – Files",
+        _ => "grace@averylongmachinename: ~/src/projects/tuna-desktop/runa/src/tests",
+    };
+    let app = |id: u64| match id {
+        1 | 2 => names[0].0,
+        3 => names[1].0,
+        4 => names[2].0,
+        5 => names[3].0,
+        _ => names[4].0,
+    };
+    let window = |id: u64| Window {
+        id,
+        title: title(id).into(),
+        app: Some(app(id).into()),
+        focused: id == 1,
+    };
+    Session {
+        windows: (1..=6).map(window).collect(),
+        apps: Same::new(names.map(|(id, name)| crate::tests::app(id, name)).into()),
+        ..on_screen(session())
+    }
+}
+
+/// The switchers' surfaces are as big as their cards, with room for a shadow.
+fn switched(all: bool, strip: bool) -> Session {
+    let mut s = long_titles();
+    // The first window of each app, or every window.
+    let items: Vec<(u64, usize)> = match all {
+        true => (1..=6).map(|id| (id, 1)).collect(),
+        false => vec![(1, 2), (3, 1), (4, 1), (5, 1), (6, 1)],
+    };
+    s.switcher = Some(Switcher {
+        chosen: Some(1),
+        all,
+        windows: if strip { vec![1, 2] } else { Vec::new() },
+        window: strip.then_some(1),
+        items,
+        ..Default::default()
+    });
+    Follow::default().follow(&mut s, Instant::now());
+    s
+}
+
+/// One of the switchers' cards at both sizes. Each is on a surface of its own, with room around it
+/// for its shadow, which is where it is checked.
+fn switched_fits(
+    what: &str,
+    (all, strip): (bool, bool),
+    cut: &[&str],
+    view: fn(&Popup, &mut Cx<Popup>) -> El,
+    surface: fn(&Switcher) -> [f32; 4],
+) {
+    let of = |s: &Session| surface(s.switcher.as_ref().expect("a switcher"));
+    let check = |what: &str, elements: &[ElementInfo]| {
+        let [.., width, height] = of(&switched(all, strip));
+        let bounds = on_the_screen(what, (width, height));
+        check_card(what, elements, "switcher", bounds, except(cut), &[]);
+        elided(what, elements, "switcher", cut);
+    };
+    grows_checked(what, check, || {
+        let s = switched(all, strip);
+        let [x, y, width, height] = of(&s);
+        let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+        assert!(inside([x, y, width, height], screen), "{what}: {x} {y}");
+        let make = |session, cmds| Popup {
+            session,
+            cmds,
+            shown: true,
+            alt: true,
+        };
+        let ui = Surface::new(make, view, (width, height), s);
+        ui.runtime.elements()
+    });
+}
+
+#[test]
+fn the_app_and_window_switchers_fit_with_large_text() {
+    let list = |s: &Switcher| s.list.surface();
+    let below = |s: &Switcher| s.strip.as_ref().expect("windows below").surface();
+    // An app's name is a line of the width of its icon, and a window's title of its picture's.
+    let apps = [
+        "GNU Image Manipulation Program",
+        "LibreOffice Writer Word Processor",
+    ];
+    let titles = [
+        "Holiday photographs from the mountains 2026.xcf",
+        "Scanned invoice for the new kitchen, page 2 of 14.png",
+    ];
+    switched_fits("app switcher", (false, false), &apps, switcher::view, list);
+    switched_fits(
+        "windows of an app",
+        (false, true),
+        &titles,
+        switcher::windows,
+        below,
+    );
+    // The chosen window's title goes under all of them.
+    switched_fits("window switcher", (true, false), &[], switcher::view, list);
+}
+
+/// What the compositor says when a terminal, or any window with a grid, is resized.
+#[test]
+fn the_resize_popup_fits_with_large_text() {
+    let popup = tuna_shell_control::ResizePopup {
+        connector: None,
+        x: 100,
+        y: 100,
+        width: 1200,
+        height: 700,
+        columns: 999,
+        rows: 999,
+    };
+    let check = |what: &str, all: &[ElementInfo]| {
+        let bounds = on_the_screen(what, resize_popup::room());
+        check_card(what, all, "resize-popup", bounds, |_| true, &[]);
+    };
+    grows_checked("resize popup", check, || {
+        let size = resize_popup::Size {
+            text: resize_popup::text(&popup),
+        };
+        let make = |_, _| size;
+        Surface::new(make, resize_popup::view, resize_popup::room(), session())
+            .runtime
+            .elements()
+    });
+}
+
+/// A tablet's layout, with labels to the left and to the right of its picture.
+const TABLET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600">
+  <rect id="ButtonA" class="A Button" x="340" y="100" width="40" height="20"/>
+  <path id="LeaderA" class="A Leader" d="M 340 110 L 300 110"/>
+  <rect id="LabelA" class="A Label" x="290" y="104" width="4" height="4"/>
+  <rect id="ButtonB" class="B Button" x="340" y="200" width="40" height="20"/>
+  <path id="LeaderB" class="B Leader" d="M 340 210 L 300 210"/>
+  <rect id="LabelB" class="B Label" x="290" y="204" width="4" height="4"/>
+  <rect id="ButtonC" class="C Button" x="620" y="100" width="40" height="20"/>
+  <path id="LeaderC" class="C Leader" d="M 660 110 L 700 110"/>
+  <rect id="LabelC" class="C Label" x="710" y="104" width="4" height="4"/>
+  <rect id="ButtonD" class="D Button" x="620" y="200" width="40" height="20"/>
+  <path id="LeaderD" class="D Leader" d="M 660 210 L 700 210"/>
+  <rect id="LabelD" class="D Label" x="710" y="204" width="4" height="4"/>
+</svg>"#;
+
+/// The pad's screen as it is drawn when `steps` of the choice of something else are done: none,
+/// the choice of button A, its list of actions, and a keyboard shortcut for it.
+fn pad_screen(steps: usize) -> Vec<ElementInfo> {
+    use crate::pad_diagram::ACTION_KEYBINDING;
+    use crate::pad_osd::{self, PadUi, Pads};
+    use tuna_shell_control::{PadOsdEvent, PadOsdLabels};
+
+    let layout = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(layout.path(), TABLET).unwrap();
+    let mut info = pad_osd::tests::pad(false, layout.path().to_str().unwrap());
+    info.name = "Wacom Intuos Pro Medium Bluetooth Pad".into();
+    let label = |text: &str| Some(text.to_owned());
+    let button = |text: &str| tuna_shell_control::PadOsdButton {
+        label: label(text),
+        mode_switch_group: None,
+    };
+    info.labels = PadOsdLabels {
+        buttons: vec![
+            button("Switch to the next drawing tool"),
+            button("Undo the last brush stroke"),
+            button("Toggle the layers panel"),
+            button("Zoom the canvas to fit the window"),
+        ],
+        ..Default::default()
+    };
+    let pads = Pads::new(pad_osd::tests::Kept::default());
+    pads.show(info, false);
+    let make = |_, cmds| PadUi::new(cmds);
+    let mut ui = Surface::new(make, pad_osd::view, SCREEN, on_screen(session()));
+    let show = |ui: &mut Surface<PadUi>, pads: &Pads<pad_osd::tests::Kept>| {
+        let s = Session {
+            pad: pads.shown(),
+            accent: "#3584e4",
+            screen: SCREEN,
+            ..session()
+        };
+        ui.runtime.update(|p, tx| p.set(Arc::new(s), tx));
+        ui.settle();
+    };
+    show(&mut ui, &pads);
+    let ask = |ui: &mut Surface<PadUi>, key: &str| match &ui.click(key)[..] {
+        [Cmd::Pad(ask)] => _ = pads.ask(ask.clone()),
+        other => panic!("{other:?}"),
+    };
+    if steps > 0 {
+        ask(&mut ui, "pad-edit");
+        let pressed = true;
+        pads.input(3, PadOsdEvent::Button { button: 0, pressed });
+        show(&mut ui, &pads);
+    }
+    if steps > 1 {
+        ui.click("pad-action");
+    }
+    if steps > 2 {
+        ask(&mut ui, &format!("pad-action-{ACTION_KEYBINDING}"));
+        show(&mut ui, &pads);
+    }
+    if steps == 2 {
+        // Its list stays open.
+        assert!(ui.runtime.find("pad-actions").is_some());
+    }
+    ui.runtime.elements()
+}
+
+#[test]
+fn the_pads_screen_fits_with_large_text() {
+    for (what, steps, answers) in [
+        ("pad", 0, &["pad-edit"][..]),
+        ("pad being edited", 1, &["pad-done"]),
+        ("pad with its actions", 2, &["pad-done"]),
+        ("pad with a shortcut", 3, &["pad-done", "pad-keys"]),
+    ] {
+        let check = |what: &str, all: &[ElementInfo]| {
+            let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+            check_card(what, all, "pad-osd", screen, |_| true, answers);
+        };
+        grows_checked(what, check, || pad_screen(steps));
+    }
 }

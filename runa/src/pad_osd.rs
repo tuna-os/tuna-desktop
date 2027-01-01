@@ -419,11 +419,16 @@ pub fn key(p: &mut PadUi, key: &KeyEvent, _: &mut Tx) -> bool {
 
 const PADDING: f32 = 32.0;
 const GAP: f32 = 12.0;
-/// How wide a label may be, and the parts of the choice.
+/// How wide a label may be at the usual size of text, and the parts of the choice.
 const LABEL: f32 = 320.0;
 const ACTION: f32 = 230.0;
 const KEYS: f32 = 160.0;
 const DONE: f32 = 130.0;
+
+/// A width that is for the usual size of text, at the size it is now.
+fn wide(usual: f32) -> f32 {
+    (usual * shell::look().text_scale.max(1.0)).round()
+}
 const CONTROL: f32 = 34.0;
 
 fn control(key: &str, label: &str, width: f32, enabled: bool) -> El {
@@ -438,13 +443,13 @@ fn list(key: &str, label: &str, rows: impl IntoIterator<Item = El>) -> El {
 fn editor(p: &PadUi, edited: &Edited) -> (El, f32) {
     let action = ACTIONS.iter().find(|(a, _)| *a == edited.action);
     let name = tr(action.map_or(ACTIONS[0].1, |(_, name)| *name));
-    let choose = control("pad-action", &name, ACTION, true)
+    let choose = control("pad-action", &name, wide(ACTION), true)
         .expanded(p.actions)
         .on_press(|p: &mut PadUi| p.actions = !p.actions);
-    let done =
-        control("pad-done", &tr("Done"), DONE, true).on_press(|p: &mut PadUi| p.ask(PadAsk::Done));
+    let done = control("pad-done", &tr("Done"), wide(DONE), true)
+        .on_press(|p: &mut PadUi| p.ask(PadAsk::Done));
     let mut line = row().h(CONTROL).gap(GAP).items_center().child(choose);
-    let mut width = ACTION + GAP + DONE;
+    let mut width = wide(ACTION) + GAP + wide(DONE);
     if edited.action == ACTION_KEYBINDING {
         let hint = tr("New shortcut…");
         let (words, color) = match edited.keys.is_empty() {
@@ -457,7 +462,7 @@ fn editor(p: &PadUi, edited: &Edited) -> (El, f32) {
             .label(hint)
             .a11y_value(edited.keys.clone())
             .focusable(true)
-            .size(KEYS, CONTROL)
+            .size(wide(KEYS), CONTROL)
             .child(shell::line(words, shell::body()).color(color).a11y_hidden())
             .on_key(|p: &mut PadUi, key, _| {
                 if let Some(name) = accelerator(key) {
@@ -466,7 +471,7 @@ fn editor(p: &PadUi, edited: &Edited) -> (El, f32) {
                 true
             });
         line = line.child(keys);
-        width += KEYS + GAP;
+        width += wide(KEYS) + GAP;
     }
     (line.child(done), width)
 }
@@ -579,19 +584,20 @@ pub fn view(p: &PadUi, cx: &mut Cx<PadUi>) -> El {
                 continue;
             }
             let label = shell::line(action_text(&pad.labels, spot.item), shell::body());
-            let label = row().w(LABEL).h(line).items_center().child(label);
+            let room = wide(LABEL);
+            let label = row().w(room).h(line).items_center().child(label);
             let label = match spot.arrangement {
                 Arrangement::Ltr => label,
                 Arrangement::Rtl => label.justify_end(),
             };
-            page = page.child(label.absolute(beside(LABEL), y - line / 2.0));
+            page = page.child(label.absolute(beside(room), y - line / 2.0));
         }
     }
     let can = pad.can_edit && !pad.edition;
-    let edit = control("pad-edit", &tr("Edit…"), DONE, can)
+    let edit = control("pad-edit", &tr("Edit…"), wide(DONE), can)
         .opacity(if pad.edition { 0.5 } else { 1.0 })
         .on_press(|p: &mut PadUi| p.ask(PadAsk::Edit));
-    let edit = edit.absolute((width - DONE) / 2.0, edit_at);
+    let edit = edit.absolute((width - wide(DONE)) / 2.0, edit_at);
     page.child(edit).children(lists)
 }
 

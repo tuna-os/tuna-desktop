@@ -347,7 +347,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0020](adr/0020-cloud-drive-service.md) — cloud drive D-Bus contract, with
   the sync engine behind a trait. Accepted for the contract, mock,
   record store, new local files, WebDAV engine, schedule, account and service
-  process slices.
+  process slices, and for the OneDrive and Google Drive engine choice.
 - [0021](adr/0021-dynamic-screencast-target.md) — switching what a running
   screencast shows needs its own consent. Declined for now.
 - [0022](adr/0022-attended-remote-assistance.md) — attended remote help over

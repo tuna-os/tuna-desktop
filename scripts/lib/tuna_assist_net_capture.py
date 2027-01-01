@@ -316,6 +316,37 @@ def analyze_probes(packets, victim, subnet, on, off, control=False):
     return violations, reached
 
 
+def judge_probe_counts(reached, canaries, bound, ceiling):
+    """Judges how many datagrams each of `canaries` was sent against `bound`,
+    the most ADR 0023 allows for an address.
+
+    Returns what to print and the violations. A count above `bound` is
+    "over-bound". It is only a violation above `ceiling`, the count measured
+    when the bound was last known to be missed (ADR 0037, question 5), so that
+    the gate refuses a rise and says when the bound is met again. A canary
+    that was never probed is a violation in the caller, not here.
+    """
+    lines, violations = [], []
+    for canary in canaries:
+        count = reached[canary].packets
+        where = f"{canary[0]}:{canary[1]}"
+        if count <= bound:
+            lines.append(f"within-bound: {where} was sent {count} datagrams, at most {bound}")
+        elif count <= ceiling:
+            lines.append(f"over-bound: {where} was sent {count} datagrams, over {bound} "
+                         f"(known up to {ceiling}, ADR 0037 question 5)")
+        else:
+            violations.append(f"over-bound: {where} was sent {count} datagrams, over {bound} "
+                              f"and over the {ceiling} known")
+    return lines, violations
+
+
+def dropped_some(listed):
+    """Whether an `nft list` of a router's chain shows a counter that counted a
+    packet. A listing with no counter shows nothing."""
+    return any(int(count) for count in re.findall(r"counter packets (\d+) ", listed))
+
+
 # How many datagrams each way between the two NATs show a session on a direct
 # path: each side sends `alive` twice a second, so this is a few seconds of it.
 DIRECT_DATAGRAMS = 5

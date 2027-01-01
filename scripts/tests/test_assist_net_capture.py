@@ -258,6 +258,16 @@ class Probes(unittest.TestCase):
         violations, _ = self.judge((3.0, bytes(12) + b"\x86\xdd" + bytes(40)))
         self.assertEqual(self.rules(violations), {"other"})
 
+    def test_probe_counts_are_judged_against_the_bound_and_the_known_ceiling(self):
+        reached = {ON: capture.Reached(10), OFF: capture.Reached(19)}
+        lines, violations = capture.judge_probe_counts(reached, [ON, OFF], 10, 19)
+        self.assertEqual(violations, [])
+        self.assertTrue(lines[0].startswith("within-bound"))
+        self.assertTrue(lines[1].startswith("over-bound"))
+        reached[OFF].packets = 20
+        _, violations = capture.judge_probe_counts(reached, [ON, OFF], 10, 19)
+        self.assertEqual(self.rules(violations), {"over-bound"})
+
     def test_no_probe_at_all_is_not_a_pass(self):
         violations, _ = self.judge(on=False)
         self.assertEqual(self.rules(violations), {"missing-control"})
@@ -350,6 +360,18 @@ class Nat(unittest.TestCase):
             self.refused("missing-control", direct=direct, packets=packets)
         # A direct case in which nothing went between the NATs.
         self.refused("missing-control", direct=True, packets=natted(False))
+
+
+class RouterDrops(unittest.TestCase):
+    CHAIN = "chain forward {\n ct state new drop\n %s\n}"
+    RULE = 'oifname "wan" meta l4proto udp counter packets %d bytes %d drop'
+
+    def test_a_counted_drop_is_seen(self):
+        self.assertTrue(capture.dropped_some(self.CHAIN % (self.RULE % (7, 441))))
+
+    def test_nothing_dropped_or_no_counter_is_not(self):
+        self.assertFalse(capture.dropped_some(self.CHAIN % (self.RULE % (0, 0))))
+        self.assertFalse(capture.dropped_some(self.CHAIN % ""))
 
 
 class Privileges(unittest.TestCase):

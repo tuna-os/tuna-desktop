@@ -27,7 +27,7 @@ macro_rules! log {
 
 pub mod account;
 pub mod clipboard_consent;
-mod keyring_exchange;
+pub mod keyring_exchange;
 pub mod keyring_prompter;
 pub mod location;
 pub mod network_agent;

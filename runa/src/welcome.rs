@@ -410,6 +410,38 @@ mod tests {
         assert_eq!(ui.click("close"), chosen(None));
     }
 
+    #[test]
+    fn the_welcome_window_fits_with_large_text() {
+        use crate::tests::large_text::{SCREEN, check_card, grows_checked, within};
+        // The window has the size that it asks for, which has to be on the screen.
+        let window = || {
+            let shown = welcome(false, &ALL);
+            (card_width(), height(&shown))
+        };
+        let check = |what: &str, all: &[ElementInfo]| {
+            let size = window();
+            assert!(size.0 <= SCREEN.0 && size.1 <= SCREEN.1, "{what}: {size:?}");
+            let bounds = [0.0, 0.0, size.0, size.1];
+            let card = |e: &ElementInfo| within(all, e, "dialog");
+            check_card(what, all, "dialog", bounds, card, &["tour", "skip"]);
+            // The title bar is not on the card.
+            for e in all.iter().filter(|e| !within(all, e, "dialog")) {
+                assert!(!e.text_cut, "{what}: cut: {e:?}");
+                let [x, y, w, h] = e.rect;
+                let inside = x >= 0.0 && y >= 0.0 && x + w <= size.0 && y + h <= size.1;
+                assert!(inside, "{what}: outside the window: {e:?}");
+            }
+        };
+        grows_checked("welcome window", check, || {
+            let make = |_, cmds| Aside {
+                welcome: welcome(false, &ALL),
+                cmds,
+            };
+            let ui = Surface::new(make, aside, window(), Session::default());
+            ui.runtime.elements()
+        });
+    }
+
     fn greeter() -> Rc<Greeter> {
         Greeter::new("Welcome".into(), None, true)
     }

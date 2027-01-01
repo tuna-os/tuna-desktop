@@ -16,6 +16,11 @@ its preview's window rectangle and opacity. A capture that failed, lacks a
 direction, sample, frame or field, has a direction without transitions, one whose
 sampled values never move, or a preview that is missing, comes or goes, or never
 moves is rejected, so a partial capture cannot become the measured reference.
+It is shown and hidden a third time with one more window on the second
+workspace ("-neighbour"): those directions keep what the "-windows" ones do and,
+under "neighbour", that window, its workspace's card and its preview, both of
+which every sample and the settled record must have. That card or preview never
+moving is rejected too.
 
 The capture also holds a three-finger touchpad swipe from the window picker
 towards the app grid ("app_grid_swipe"; synthetic events handed to GNOME's own
@@ -32,8 +37,8 @@ of that is rejected.
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-TRANSITIONS-REFERENCE, and appends it to the step
 summary. In GitHub Actions it adds a notice for the identity and one for each
-direction, and one for the swipe, which comes before the directions as GitHub
-keeps only ten notices of a step; one too long for a notice continues in further
+direction, and one for the swipe. GitHub keeps only ten notices of a step, so
+the swipe and then the "-neighbour" directions come before the others; one too long for a notice continues in further
 ones, whose texts join to its JSON. A rejected capture still fails, after its raw
 measurements are printed on a line prefixed OVERVIEW-TRANSITIONS-RAW, and emits
 no notice.
@@ -62,6 +67,8 @@ DIRECTIONS = {
     "search-clear-app-grid": (SEARCH_TIMES, ("app_display", "search_results"), 2, False),
     "app-grid-show-windows": (GRID_TIMES, ("card", "app_display"), 2, False),
     "app-grid-hide-windows": (GRID_TIMES, ("card", "app_display"), 1, False),
+    "app-grid-show-neighbour": (GRID_TIMES, ("card", "app_display"), 2, False),
+    "app-grid-hide-neighbour": (GRID_TIMES, ("card", "app_display"), 1, False),
 }
 # The held swipe: its name, finger count, the movement of each UPDATE and the
 # times of its events (scripts/tuna-overview-transitions-reference and
@@ -74,7 +81,8 @@ RELEASE_TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400]
 # The search entry and dash are measured, and required, during the swipe only.
 SWIPE_ACTORS = (*ACTORS, "search_entry", "dash")
 SWIPE_REQUIRED = ("card", "app_display", "search_results", "search_entry", "dash")
-WINDOWED = ("app-grid-show-windows", "app-grid-hide-windows")
+NEIGHBOURING = ("app-grid-show-neighbour", "app-grid-hide-neighbour")
+WINDOWED = ("app-grid-show-windows", "app-grid-hide-windows", *NEIGHBOURING)
 NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
 TITLE = "GNOME 51 overview transitions"
 SWIPE_TITLE = f"{TITLE}: {SWIPE}"
@@ -133,17 +141,20 @@ def distil_record(where, record, required, directory, actors=ACTORS):
         name: distil_actor(where, record, name, required) for name in actors}
 
 
+def distil_window(where, window):
+    """A fixture window's stable identifier and frame."""
+    ident = number(f"{where}: window", window, "id")
+    frame = window.get("frame")
+    if not isinstance(frame, list) or len(frame) != 4 or not all(map(is_number, frame)):
+        fail(f"{where}: window {ident}: missing frame")
+    return {"id": ident, "frame": frame}
+
+
 def distil_windows(name, direction):
     """The fixture's windows: each one's stable identifier and frame."""
     if not isinstance(direction.get("windows"), list):
         fail(f"{name}: missing windows")
-    windows = []
-    for window in direction["windows"]:
-        ident = number(f"{name}: window", window, "id")
-        frame = window.get("frame")
-        if not isinstance(frame, list) or len(frame) != 4 or not all(map(is_number, frame)):
-            fail(f"{name}: window {ident}: missing frame")
-        windows.append({"id": ident, "frame": frame})
+    windows = [distil_window(name, window) for window in direction["windows"]]
     ids = [w["id"] for w in windows]
     if len(ids) < 2:
         fail(f"{name}: fewer than two windows")
@@ -167,6 +178,37 @@ def distil_previews(where, record, ids):
             fail(f"{where}: {label}: missing rect")
         result.append({"id": preview["id"]} | actor)
     return result
+
+
+def distil_neighbour_window(name, direction, ids):
+    """The window on the second workspace."""
+    window = direction.get("neighbour_window")
+    if not isinstance(window, dict):
+        fail(f"{name}: missing neighbour_window")
+    result = distil_window(f"{name}: neighbour", window)
+    where = f"{name}: neighbour: window {result['id']}"
+    workspace = number(where, window, "workspace")
+    if workspace != 1:
+        fail(f"{where}: on workspace {workspace}, not 1")
+    if result["id"] in ids:
+        fail(f"{where}: also on the active workspace")
+    return result | {"workspace": workspace}
+
+
+def distil_neighbour(where, record, ident):
+    """The second workspace's card and its window's preview."""
+    neighbour = record.get("neighbour")
+    if not isinstance(neighbour, dict):
+        fail(f"{where}: missing neighbour")
+    where = f"{where}: neighbour"
+    card = distil_actor(where, neighbour, "card", ("card",))
+    if card["rect"] is None:
+        fail(f"{where}: card: missing rect")
+    return {"card": card, "previews": distil_previews(where, neighbour, [ident])}
+
+
+def never_moves(rects):
+    return len({tuple(rect) for rect in rects}) == 1
 
 
 def preview_columns(records):
@@ -225,10 +267,24 @@ def distil_direction(direction, directory):
     ids = [w["id"] for w in windows]
     previews = preview_columns([distil_previews(f"{name} at {s['t_ms']} ms", s, ids) for s in direction["samples"]])
     for preview in previews:
-        if len({tuple(rect) for rect in preview["rect"]}) == 1:
+        if never_moves(preview["rect"]):
             fail(f"{name}: preview {preview['id']} never moves")
     settled["previews"] = distil_previews(f"{name} settled", direction["settled"], ids)
-    return result | {"windows": windows, "previews": previews}
+    result |= {"windows": windows, "previews": previews}
+    if name not in NEIGHBOURING:
+        return result
+
+    window = distil_neighbour_window(name, direction, ids)
+    records = [distil_neighbour(f"{name} at {s['t_ms']} ms", s, window["id"]) for s in direction["samples"]]
+    settled["neighbour"] = distil_neighbour(f"{name} settled", direction["settled"], window["id"])
+    card = {f: [r["card"][f] for r in records] for f in records[0]["card"]}
+    if never_moves(card["rect"]):
+        fail(f"{name}: neighbour: card never moves")
+    neighbours = preview_columns([r["previews"] for r in records])
+    for preview in neighbours:
+        if never_moves(preview["rect"]):
+            fail(f"{name}: neighbour: preview {preview['id']} never moves")
+    return result | {"neighbour": {"window": window, "card": card, "previews": neighbours}}
 
 
 def distil_release(release, held_progress, directory):
@@ -369,9 +425,11 @@ def messages(value):
 def publish(reference):
     if os.environ.get("GITHUB_ACTIONS") == "true":
         identity = {k: v for k, v in reference.items() if k not in ("directions", "app_grid_swipe")}
-        # GitHub keeps ten notices of a step, so the swipe goes before the directions.
+        # GitHub keeps ten notices of a step and drops the rest, so the swipe goes
+        # first, then the neighbouring window's directions, not captured yet.
+        directions = sorted(reference["directions"], key=lambda d: d["name"] not in NEIGHBOURING)
         for title, value in ((TITLE, identity), (SWIPE_TITLE, reference["app_grid_swipe"]),
-                             *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
+                             *((f"{TITLE}: {d['name']}", d) for d in directions)):
             parts = messages(value)
             for i, part in enumerate(parts, 1):
                 suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""

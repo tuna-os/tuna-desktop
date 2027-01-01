@@ -766,6 +766,10 @@ function load({searches = Infinity, resizable = true} = {}) {
     // The card shrinks as the overview moves up towards the app grid.
     card.get_transformed_size = () => [3 / controls._stateAdjustment.value, 4 / controls._stateAdjustment.value];
     const workspace = new Actor({children: [card]});
+    const neighbourCard = new Actor({style: 'workspace-background'});
+    // It moves as the active card shrinks.
+    neighbourCard.get_transformed_position = () => [10 * controls._stateAdjustment.value, 2];
+    const neighbour = new Actor({children: [neighbourCard]});
     const windows = [];
     const clients = [];
     const pointer = [];
@@ -774,7 +778,16 @@ function load({searches = Infinity, resizable = true} = {}) {
     const openWindow = () => {
         const id = 20 - windows.length; // newer windows list first
         let frame = {x: 0, y: 0, width: 500, height: 350};
+        let on = 0;
+        let preview = null;
         const window = {
+            get_workspace: () => ({index: () => on}),
+            change_workspace_by_index(index, append) {
+                assert.deepEqual([index, append], [1, false]);
+                on = index;
+                workspace.children.splice(workspace.children.indexOf(preview), 1);
+                neighbour.children.push(preview);
+            },
             get_title: () => 'Lifecycle normal',
             get_stable_sequence: () => id,
             get_frame_rect: () => frame,
@@ -789,7 +802,8 @@ function load({searches = Infinity, resizable = true} = {}) {
         }
         const container = new Actor();
         container.get_transformed_position = () => [id * controls._stateAdjustment.value, 2];
-        workspace.children.push(new Preview({metaWindow: window, window_container: container}));
+        preview = new Preview({metaWindow: window, window_container: container});
+        workspace.children.push(preview);
     };
     // As GNOME creates it: hidden, but opaque until a first search is cleared.
     const search = new Actor({visible: false, _searchResults: {_scrollView: {visible: true}}});
@@ -800,7 +814,7 @@ function load({searches = Infinity, resizable = true} = {}) {
     dash.get_transformed_size = () => [7, 8];
     const controls = {
         _stateAdjustment: new Adjustment(),
-        _workspacesDisplay: {_workspacesViews: [{_workspaces: [new Actor(), workspace]}]},
+        _workspacesDisplay: {_workspacesViews: [{_workspaces: [workspace, neighbour]}]},
         _appDisplay: new Actor(),
         _thumbnailsBox: null,
         _searchController: search,
@@ -931,7 +945,7 @@ function load({searches = Infinity, resizable = true} = {}) {
             }
         }, disableHelperAutoExit: async () => {}},
         global: {
-            workspace_manager: {get_active_workspace_index: () => 1},
+            workspace_manager: {get_active_workspace_index: () => 0},
             get_window_actors: () => windows.map(w => ({meta_window: w})),
             stage: {
                 context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
@@ -1018,7 +1032,21 @@ assert.deepEqual(showWindows.samples[0].previews[0],
 assert.deepEqual(showWindows.samples.map(s => s.previews[1].rect[0]), [20, 25, 30, 35, 40, 40, 40, 40, 40]);
 assert.deepEqual(hideWindows.settled.previews.map(p => p.id), [19, 20]);
 assert(!('previews' in show.samples[0]));
-assert.deepEqual(fake.clients.map(c => c.exited), [true, true]);
+assert.deepEqual(fake.clients.map(c => c.exited), [true, true, true]);
+// A third window on the second workspace, with the other two left where they were.
+const neighbours = fake.saved().directions.slice(8);
+assert.deepEqual(neighbours.map(d => d.name), ['app-grid-show-neighbour', 'app-grid-hide-neighbour']);
+for (const direction of neighbours) {
+    assert.deepEqual(direction.windows, showWindows.windows);
+    assert.deepEqual(direction.neighbour_window, {id: 18, frame: [40, 80, 480, 320], workspace: 1});
+    for (const record of [...direction.samples, direction.settled]) {
+        assert.deepEqual(record.previews.map(p => p.id), [19, 20]);
+        assert.deepEqual(record.neighbour.previews.map(p => p.id), [18]);
+        assert.equal(record.neighbour.card.rect[1], 2);
+    }
+    assert(new Set(direction.samples.map(s => s.neighbour.card.rect[0])).size > 1);
+}
+assert(!('neighbour' in showWindows.samples[0]) && !('neighbour_window' in showWindows));
 assert.deepEqual(fade.slice(0, 9), [0, 0, 0, 30, 80, 130, 180, 280, 300]);
 assert.deepEqual(show.transitions, [
     {target: 'FakeAdjustment', property: 'value', duration_ms: 200, mode: 'EASE_OUT_SINE', delay_ms: 0, since_ms: 0},
@@ -1097,8 +1125,8 @@ assert.equal(swipe.settled.state, 1);
 assert.equal(fake.swipe.handlers.size, 0);
 for (const png of [...swipe.held.map(h => h.png), swipe.settled.png])
     assert.equal(readFileSync(`${out}/${png}`, 'utf8'), 'fake frame');
-// The sampled directions are the same eight as before.
-assert.equal(fake.saved().directions.length, 8);
+// Eight directions as before, then the two with a neighbouring window.
+assert.equal(fake.saved().directions.length, 10);
 NODE
 mkdir "$TMP/fake-transitions"
 node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview-transitions.js" "$TMP/fake-transitions"

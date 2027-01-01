@@ -19,7 +19,7 @@ use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
     decode_request, DecodeError, Event, IconTone, IndicatorArea, MenuItem, MenuItemKind,
-    NotifyAction, PanelPlacement, Request, SearchResult, FEATURES,
+    NotifyAction, PanelPlacement, Request, SearchResult, SecretText, FEATURES,
 };
 use crate::system_status::{Readings, Subscriptions, Topic};
 use crate::API_VERSION;
@@ -131,6 +131,8 @@ pub enum Outcome {
     Subscribed,
     /// The rows for the search in progress: show them.
     SearchResults(Vec<SearchResult>),
+    /// Put this on the clipboard as a secret.
+    CopySecret(SecretText),
     /// Send this event back (a refusal).
     Reply(Event),
 }
@@ -253,6 +255,9 @@ pub struct Session {
     search_prefix: Option<String>,
     search_serial: u64,
     search: Option<Search>,
+    /// When the user last chose something of this extension's, until a
+    /// secret is copied for it.
+    chosen: Cell<Option<Instant>>,
 }
 
 impl Session {
@@ -278,6 +283,7 @@ impl Session {
             search_prefix: manifest.search_prefix.clone(),
             search_serial: 0,
             search: None,
+            chosen: Cell::new(None),
         }
     }
 
@@ -393,6 +399,23 @@ impl Session {
                     }
                     _ => Outcome::Nothing,
                 })
+            }
+            Request::CopySecret { text } => {
+                if text.0.is_empty() || text.0.len() > MAX_SECRET || text.0.contains('\0') {
+                    return Ok(deny(kind, "not a text the clipboard takes"));
+                }
+                // Each choice is good for one copy, so the clipboard never
+                // changes under the user.
+                let chosen = self.chosen.take();
+                Ok(
+                    if chosen.is_some_and(|at| {
+                        now.saturating_duration_since(at) <= Duration::from_secs(CHOICE_SECONDS)
+                    }) {
+                        Outcome::CopySecret(text)
+                    } else {
+                        deny(kind, "the user chose nothing to copy")
+                    },
+                )
             }
             Request::Remove { key } => Ok(if self.contributions.remove(&key).is_some() {
                 Outcome::Removed(key)
@@ -611,8 +634,10 @@ impl Session {
     /// in progress.
     pub fn activate_result(&self, id: &str) -> Option<Event> {
         let rows = self.search.as_ref()?.rows.as_ref()?;
-        rows.contains(id)
-            .then(|| Event::ActivateResult { id: id.to_owned() })
+        rows.contains(id).then(|| {
+            self.chosen.set(Some(Instant::now()));
+            Event::ActivateResult { id: id.to_owned() }
+        })
     }
 
     /// Note that the extension was sent `event`, for [`Self::heartbeat`].
@@ -686,9 +711,12 @@ impl Session {
         self.notices
             .iter()
             .find(|(known, actions)| known == id && actions.contains(action))
-            .map(|_| Event::NotificationAction {
-                id: id.to_owned(),
-                action: action.to_owned(),
+            .map(|_| {
+                self.chosen.set(Some(Instant::now()));
+                Event::NotificationAction {
+                    id: id.to_owned(),
+                    action: action.to_owned(),
+                }
             })
     }
 
@@ -696,6 +724,7 @@ impl Session {
     /// `value` is kept only for a slider.
     pub fn menu_item(&self, key: &str, item: &str, value: Option<u8>) -> Option<Event> {
         let row = self.row(key, item)?;
+        self.chosen.set(Some(Instant::now()));
         Some(Event::MenuItem {
             key: key.to_owned(),
             item: item.to_owned(),

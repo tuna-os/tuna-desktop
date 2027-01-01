@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use iroh::endpoint::{
-    presets, BindOpts, Builder, Connection, PortmapperConfig, QuicTransportConfig, RecvStream,
-    SendStream, VarInt,
+    presets, BindOpts, Builder, Connection, PortmapperConfig, QuicTransportConfig,
+    QuicTransportConfigBuilder, RecvStream, SendStream, VarInt,
 };
 use iroh::{Endpoint, RelayMode};
 use tokio::time::timeout;
@@ -119,23 +119,35 @@ fn endpoint_error(error: impl fmt::Display) -> RunError {
 }
 
 pub(crate) fn builder(alpns: Vec<Vec<u8>>) -> Builder {
-    // One stream, and no datagrams: all that pairing uses. A session's helper
-    // later allows one unidirectional stream, for frames (ADR 0028, step 4a),
-    // and its host raises its limit by one at each `control-granted`, for the
-    // helper's input (ADR 0030, step 1). The send window keeps what a host
-    // queues for the helper small.
-    let transport = QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(VarInt::from_u32(1))
-        .max_concurrent_uni_streams(VarInt::from_u32(0))
-        .datagram_receive_buffer_size(None)
-        .send_window(SEND_WINDOW)
-        .build();
+    builder_with(alpns, transport())
+}
+
+/// [`builder`] with a transport that the caller has changed from
+/// [`transport`].
+pub(crate) fn builder_with(alpns: Vec<Vec<u8>>, transport: QuicTransportConfig) -> Builder {
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .portmapper_config(PortmapperConfig::Disabled)
         .clear_address_lookup()
         .transport_config(transport)
         .alpns(alpns)
+}
+
+pub(crate) fn transport_builder() -> QuicTransportConfigBuilder {
+    // One stream, and no datagrams: all that pairing uses. A session's helper
+    // later allows one unidirectional stream, for frames (ADR 0028, step 4a),
+    // and its host raises its limit by one at each `control-granted`, for the
+    // helper's input (ADR 0030, step 1). The send window keeps what a host
+    // queues for the helper small.
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(VarInt::from_u32(1))
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .datagram_receive_buffer_size(None)
+        .send_window(SEND_WINDOW)
+}
+
+fn transport() -> QuicTransportConfig {
+    transport_builder().build()
 }
 
 pub(crate) async fn write(send: &mut SendStream, message: &[u8]) -> Result<(), RunError> {

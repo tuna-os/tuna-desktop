@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 use crate::broker::{Contribution, Session};
 use crate::capability::Capability;
 use crate::limits::MAX_FRAME;
-use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction, SearchResult};
+use crate::protocol::{
+    write_frame_within, Event, FrameReader, NotifyAction, SearchResult, SecretText,
+};
 use crate::sandbox::Status;
 use crate::supervisor::{Decision, RestartBudget};
 
@@ -93,6 +95,12 @@ pub enum ToShell {
         extension: String,
         serial: u64,
         results: Vec<SearchResult>,
+    },
+    /// A secret the user asked `extension` for, for the clipboard. As
+    /// transient as an answer to a search.
+    CopySecret {
+        extension: String,
+        text: SecretText,
     },
     /// The extension is not running (starting or restarting). Its
     /// contributions are gone.
@@ -507,7 +515,9 @@ impl ShellView {
                 self.entry(extension).contributions.remove(&key);
             }
             // Transient link events, not contribution state.
-            ToShell::Notification { .. } | ToShell::SearchResults { .. } => {}
+            ToShell::Notification { .. }
+            | ToShell::SearchResults { .. }
+            | ToShell::CopySecret { .. } => {}
             ToShell::Unavailable { extension } => {
                 *self.entry(extension) = ExtensionState::default();
             }

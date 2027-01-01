@@ -290,6 +290,11 @@ pub fn size() -> (f32, f32) {
     )
 }
 
+/// A card's buttons, on more rows where large text leaves one too narrow for them.
+fn buttons_of(buttons: impl IntoIterator<Item = El>) -> El {
+    shell::tour_buttons(buttons).flex_wrap()
+}
+
 pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
     let Some(card) = &p.session.layout_tour else {
@@ -304,15 +309,9 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let done = tr("Done");
     let note = shell::tour_note(card.note()).key("windows");
     let body = match card {
-        Card::Done(finished) => {
-            body.child(shell::tour_prompt(&finished.message()))
-                .child(shell::tour_buttons([button(
-                    "done",
-                    &done,
-                    &done,
-                    Answer::Dismiss,
-                )]))
-        }
+        Card::Done(finished) => body
+            .child(shell::tour_prompt(&finished.message()))
+            .child(buttons_of([button("done", &done, &done, Answer::Dismiss)])),
         Card::Offer { layout, part, .. } => {
             let says = words(*layout);
             let take = button("take", says.take, "Take the tour", Answer::Take(*layout));
@@ -328,10 +327,10 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
                     let end = button("skip", end, end, Answer::Skip);
                     let next = button("next", SKIP_PART, SKIP_PART, Answer::Decline);
                     let others = [Some(end), (part < parts).then_some(next)];
-                    body.child(shell::tour_buttons(others.into_iter().flatten()))
-                        .child(shell::tour_buttons([take]).key("taking"))
+                    body.child(buttons_of(others.into_iter().flatten()))
+                        .child(buttons_of([take]).key("taking"))
                 }
-                None => body.child(shell::tour_buttons([
+                None => body.child(buttons_of([
                     button("skip", says.skip, &skip, Answer::Decline),
                     take,
                 ])),
@@ -359,7 +358,7 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
             body.child(shell::tour_note(step).key("step"))
                 .child(shell::tour_prompt(prompt))
                 .child(note)
-                .child(shell::tour_buttons(buttons.into_iter().flatten()))
+                .child(buttons_of(buttons.into_iter().flatten()))
         }
     };
     let page = crate::direction::read(col()).w_full().h_full();
@@ -368,7 +367,7 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::layout_tour::{DesktopEvent, Event, MosaicEvent};
     use crate::session::Session;
@@ -687,9 +686,9 @@ mod tests {
         assert_eq!(tour.card(Vec::new), None);
     }
 
-    #[test]
-    fn the_last_step_leaves_a_card_that_says_so_until_done() {
-        let _guard = crate::test_dispatch_guard();
+    /// A tour of Mosaic taken to its end, and the card that says so. The caller holds the test
+    /// dispatch guard.
+    pub(crate) fn finished() -> (Rc<Tour>, Card) {
         let (tour, _, settings) = turned_on_with("mosaic", "user", false, false);
         tour.answer(Answer::Take(Layout::Mosaic));
         // Nothing counts until the practice windows are up.
@@ -717,6 +716,13 @@ mod tests {
             tour.guide.completion().is_some()
         });
         let shown = tour.card(Vec::new).expect("a card");
+        (tour, shown)
+    }
+
+    #[test]
+    fn the_last_step_leaves_a_card_that_says_so_until_done() {
+        let _guard = crate::test_dispatch_guard();
+        let (tour, shown) = finished();
         // The user had Mosaic on already.
         assert_eq!(
             shown.words(None),

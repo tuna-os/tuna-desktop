@@ -1179,6 +1179,48 @@ mod tests {
     }
 
     #[test]
+    fn the_share_cards_fit_with_large_text() {
+        let _one = crate::test_dispatch_guard();
+        use crate::tests::large_text::{SCREEN, check_card, grows_checked};
+        let [offer, warning] = notices();
+        let cards = [
+            ("share confirmation", content(), true),
+            ("share change", change(3, 40), true),
+            ("link offer", offer, false),
+            ("share warning", warning, false),
+        ];
+        for (what, content, asks) in cards {
+            let answers: &[&str] = match content.confirm.is_empty() {
+                true => &["cancel"],
+                false => &["cancel", "confirm"],
+            };
+            let check = |what: &str, all: &[ElementInfo]| {
+                let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+                check_card(what, all, "dialog", screen, |_| true, answers);
+            };
+            grows_checked(what, check, || {
+                let session = Session {
+                    screen: SCREEN,
+                    share: Some(Arc::new(Card {
+                        id: 1,
+                        content: content.clone(),
+                        asks,
+                    })),
+                    ..Session::default()
+                };
+                let make = |_, cmds| ShareUi {
+                    shown: true,
+                    ..ShareUi::new(cmds)
+                };
+                let mut ui = Surface::new(make, view, SCREEN, Session::default());
+                ui.runtime.update(move |ui, tx| ui.set(&session, tx));
+                ui.settle();
+                ui.runtime.elements()
+            });
+        }
+    }
+
+    #[test]
     fn names_are_plain_text() {
         let name = "<b>plan</b> &amp; [x](https://x.example)";
         let mut content = content();

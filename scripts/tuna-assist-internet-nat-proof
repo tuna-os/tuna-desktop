@@ -13,7 +13,8 @@ machine's own network. The cases:
 - direct: the session moves to a path between the two NAT addresses.
 - hostile-helper and hostile-host: a peer that never proves a code offers the
   real side canary addresses. What the real side sends them is counted on its
-  router's link to it, and recorded, not judged against a bound. A datagram
+  router's link to it, and judged against the bounds of ADR 0023 (10 for a host,
+  18 for a helper; iroh misses them, so the gate refuses only a rise). A datagram
   the script itself sends off the subnet shows that the capture would see one.
 - delay-relay and delay-direct: the two paths with a round trip of 150 ms
   added, and synthetic video at the encoder's rate. Whether the session lasts
@@ -75,6 +76,13 @@ DELAY = "75ms"
 OFF_CANARIES = ((Address("10.99.0.9"), 41002), (Address("203.0.113.9"), 41003))
 # Where the script sends a datagram of its own from the victim's machine.
 SEEN_CONTROL = (Address("203.0.113.200"), 41009)
+# The most datagrams each canary may be sent by the victim: the bounds of ADR 0023
+# (10 for a host, 18 for a helper), which iroh 1.7.0 misses. The ceilings are
+# what step 3c measured, 19 and 22: a higher count fails. Remove the ceilings
+# when the bound is met (ADR 0037, "Question 5"). The 9 probes a round per
+# address are a constant of noq-proto that iroh cannot set.
+PROBE_BOUNDS = {"host": 10, "helper": 18}
+PROBE_CEILINGS = {"host": 19, "helper": 22}
 # How long the capture goes on once the victim has given the hostile peer up.
 AFTER_HOSTILE = 5.0
 # A home router: it translates what leaves, and takes nothing in that it did
@@ -270,6 +278,12 @@ def hostile_case(case, binary, artifacts):
         print(f"violation: {violation}", flush=True)
     net.check(not violations, f"{case}: the {name} probed every canary, on its subnet and "
               "off it, before the code was proved, and the capture saw it")
+    lines, over = capture.judge_probe_counts(
+        reached, (*on, *OFF_CANARIES), PROBE_BOUNDS[name], PROBE_CEILINGS[name])
+    for line in (*lines, *over):
+        print(f"judged: {case}: {line}", flush=True)
+    net.check(not over, f"{case}: no canary was sent more than the {name}'s "
+              f"{PROBE_CEILINGS[name]} datagrams measured in step 3c")
 
 
 def nat_case(case, binary, artifacts):
@@ -318,7 +332,7 @@ def nat_case(case, binary, artifacts):
                 listed = subprocess.run(
                     [*router.enter, "nft", "list", "chain", "ip", "filter", "forward"],
                     capture_output=True, text=True, check=True, timeout=30).stdout
-                net.check("counter packets 0 " not in listed,
+                net.check(capture.dropped_some(listed),
                           f"the {name}'s router dropped UDP meant for the other NAT")
 
     if delayed:

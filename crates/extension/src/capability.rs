@@ -95,7 +95,7 @@ impl Capability {
             Capability::AddQuickSettingsToggle => "Add a toggle to Quick Settings",
             Capability::SendNotification => "Send notifications",
             Capability::SupersedeTrayItems => "Hide the tray icons it replaces",
-            Capability::SetClipboard => "Copy to the clipboard when you choose a menu row",
+            Capability::SetClipboard => "Copy to the clipboard when you choose one of its rows",
             Capability::DecorateShell => {
                 "Mark the Quick Settings power button with a colour and a badge"
             }

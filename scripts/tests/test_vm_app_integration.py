@@ -7234,12 +7234,18 @@ class SettingsAppsGuest:
                       else {'background': None, 'notifications': None})
         self.camera = None
         self.camera_asked = []
+        self.microphone = None
+        self.microphone_clicks = []
         self.ui_override = {}
         self.restores = []
         self.portal_asked = []
         self.pids = {'store': 500, 'settings': 9001}
         self.opens = 0
         self.store_restarts = 0
+
+    def entries(self):
+        return {'app': app.SETTINGS_APPS_ID, **self.store, 'camera': self.camera,
+                'microphone': self.microphone}
 
     def scene(self):
         windows = ([{'id': self.SETTINGS_ID, 'app_id': 'org.gnome.Settings', 'rect': list(self.WINDOW)}]
@@ -7279,6 +7285,10 @@ class SettingsAppsGuest:
                 key = {'Run in Background': 'background', 'Notifications': 'notifications'}.get(title)
                 if title == 'Camera' and self.broken != 'camera store dead':
                     self.camera = ['no'] if self.camera == ['yes'] else ['yes']
+                if title == 'Microphone':
+                    if self.broken != 'microphone store dead':
+                        self.microphone = ['no'] if self.microphone == ['yes'] else ['yes']
+                        self.microphone_clicks.append(self.microphone)
                 if key is None:
                     return
                 if self.broken == f'{key} store dead':
@@ -7346,6 +7356,12 @@ class SettingsAppsGuest:
             nodes += [item('switch', 'C_amera', 2, top, checked=checked),
                       item('label', 'C_amera', 3, top),
                       item('label', 'Take pictures with the camera', 3, top + 16)]
+            top += 60
+        if self.microphone is not None and self.broken != 'no microphone row':
+            checked = self.microphone != ['no'] and self.broken != 'microphone switch starts off'
+            nodes += [item('switch', 'M_icrophone', 2, top, checked=checked),
+                      item('label', 'M_icrophone', 3, top),
+                      item('label', 'Record audio with the microphone', 3, top + 16)]
         return nodes
 
     def run(self, action, *args, timeout=60):
@@ -7354,15 +7370,17 @@ class SettingsAppsGuest:
             return {'installed': app.SETTINGS_APPS_ID, 'metadata': ['[Application]', f'name={app.SETTINGS_APPS_ID}']}
         if action == 'app-settings-apps-store':
             if args[0] == 'get':
-                return {'app': app.SETTINGS_APPS_ID, **self.store, 'camera': self.camera}
+                return self.entries()
             if args[0] == 'restore':
                 self.restores.append(args[1:])
                 bg, notif = json.loads(args[1]), json.loads(args[2])
-                if len(args) == 4:
+                if len(args) >= 4:
                     self.camera = json.loads(args[3])
+                if len(args) == 5:
+                    self.microphone = json.loads(args[4])
                 self.store['background'] = bg
                 self.store['notifications'] = notif
-                return {'app': app.SETTINGS_APPS_ID, **self.store, 'camera': self.camera}
+                return self.entries()
         if action == 'app-settings-apps-camera':
             self.camera_asked.append(self.camera)
             if self.broken == 'camera portal unanswered':
@@ -7536,7 +7554,7 @@ class SettingsApps(unittest.TestCase):
     def test_settings_apps_switches_persist_across_settings_and_store_restarts(self):
         failures, evidence, guest = self.drive(scrolled=False)
         self.assertEqual(failures, [])
-        self.assertEqual((guest.opens, guest.store_restarts), (3, 1))
+        self.assertEqual((guest.opens, guest.store_restarts), (4, 1))
         record = evidence['persistence']
         for when in ('before', 'after'):
             self.assertEqual(record[when]['store']['background'], ['no'])
@@ -7604,6 +7622,50 @@ class SettingsApps(unittest.TestCase):
                         lane.close()
                     self.assertIn(snippet, '; '.join(failures))
                     self.assertEqual(guest.camera, initial)
+                    self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def drive_microphone(self, initial, broken=None):
+        guest = SettingsAppsGuest(broken=broken, scrolled=False)
+        guest.microphone = initial
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_settings_apps()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/settings-apps.json').read_text())
+        return failures, evidence, guest
+
+    def test_settings_apps_microphone_switch_follows_the_store(self):
+        for initial in (None, ['no'], ['ask']):
+            with self.subTest(initial=initial):
+                failures, evidence, guest = self.drive_microphone(initial)
+                self.assertEqual(failures, [])
+                record = evidence['microphone']
+                self.assertEqual(record['seeded']['microphone'], ['yes'])
+                toggle = record['toggles']['microphone']
+                self.assertTrue(toggle['initial_checked'])
+                self.assertEqual(toggle['toggled']['microphone'], ['no'])
+                self.assertEqual(toggle['restored']['microphone'], ['yes'])
+                self.assertEqual(guest.microphone_clicks, [['no'], ['yes']])
+                self.assertEqual(record['enforcement'], 'unmeasured')
+                self.assertIn('camera', evidence)
+                self.assertIn('settings-apps-microphone.png', guest.frames)
+                self.assertEqual(guest.microphone, initial)
+                self.assertIsNone(guest.camera)
+                self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_microphone_fails_and_restores(self):
+        for broken, snippet in (
+                ('no microphone row', "'Microphone' switch"),
+                ('microphone switch starts off', "'Microphone' switch is off"),
+                ('microphone store dead', "toggling 'Microphone'"),
+        ):
+            for initial in (None, ['ask']):
+                with self.subTest(broken=broken, initial=initial):
+                    failures, evidence, guest = self.drive_microphone(initial, broken)
+                    self.assertIn(snippet, '; '.join(failures))
+                    self.assertEqual(evidence['camera']['control']['yes']['reply']['response'], 0)
+                    self.assertEqual(guest.microphone, initial)
+                    self.assertIsNone(guest.camera)
                     self.assertEqual(guest.store, {'background': None, 'notifications': None})
 
     def test_guest_camera_request_runs_inside_the_apps_sandbox(self):
@@ -7688,6 +7750,9 @@ class SettingsApps(unittest.TestCase):
         with mock.patch.dict(probe, {'flatpak_install': lambda name: {'installed': name}}):
             self.assertEqual(probe['flatpak']('apps-install'), {'installed': app.SETTINGS_APPS_ID})
         with mock.patch.dict(probe, {'consent_permissions': lambda *cmd: {'cmd': cmd}}):
+            entries = ('null', 'null', 'null', '["no"]')
+            self.assertEqual(probe['settings_apps_store']('restore', *entries),
+                             {'cmd': ('user-settings-apps-store', 'restore', *entries)})
             self.assertEqual(probe['settings_apps_store']('get'),
                              {'cmd': ('user-settings-apps-store', 'get')})
             self.assertEqual(probe['settings_apps_store']('restore', 'null', 'null'),
@@ -7725,6 +7790,17 @@ class SettingsApps(unittest.TestCase):
         self.assertIn(('SetPermission', '(sbssas)',
                        ('devices', True, 'camera', app.SETTINGS_APPS_ID, ['no'])), calls[restored:])
         del calls[restored:]
+        with mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository),
+                                           'gi.repository': repository}):
+            probe['user_settings_apps_store']('restore', 'null', 'null', 'null', '["ask"]')
+            self.assertIn(('SetPermission', '(sbssas)',
+                           ('devices', True, 'microphone', app.SETTINGS_APPS_ID, ['ask'])), calls[restored:])
+            del calls[restored:]
+            # An entry that was absent is deleted again.
+            probe['user_settings_apps_store']('restore', 'null', 'null', 'null', 'null')
+            self.assertIn(('DeletePermission', '(sss)',
+                           ('devices', 'microphone', app.SETTINGS_APPS_ID)), calls[restored:])
+            del calls[restored:]
 
         self.assertEqual(calls[:3], [
             ('SetPermission', '(sbssas)',
@@ -7735,7 +7811,8 @@ class SettingsApps(unittest.TestCase):
         ])
         self.assertEqual(calls[3:], [('Lookup', '(ss)', ('background', 'background')),
                                      ('Lookup', '(ss)', ('notifications', 'notification')),
-                                     ('Lookup', '(ss)', ('devices', 'camera'))])
+                                     ('Lookup', '(ss)', ('devices', 'camera')),
+                                     ('Lookup', '(ss)', ('devices', 'microphone'))])
 
 
 if __name__ == '__main__':

@@ -651,8 +651,11 @@ impl Broker {
         }
         // A search answer is worth nothing late and is in no snapshot: a
         // shell that is behind goes without.
-        if matches!(message, ToShell::SearchResults { .. })
-            && (self.resync || self.link_writer.backlog() >= RESYNC_QUEUED_BYTES)
+        // Nor is a password the user stopped waiting for.
+        if matches!(
+            message,
+            ToShell::SearchResults { .. } | ToShell::CopySecret { .. }
+        ) && (self.resync || self.link_writer.backlog() >= RESYNC_QUEUED_BYTES)
         {
             return;
         }
@@ -950,6 +953,12 @@ impl Broker {
                                             .search_results(&id, results)
                                             .map(ExtensionOutput::Shell),
                                     ),
+                                    Ok(Outcome::CopySecret(text)) => {
+                                        outputs.push(ExtensionOutput::Shell(ToShell::CopySecret {
+                                            extension: id.clone(),
+                                            text,
+                                        }))
+                                    }
                                     Ok(Outcome::Nothing) => {}
                                     Err(error) => {
                                         failure = Some(error);

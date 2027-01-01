@@ -11,16 +11,16 @@ use crate::session::Session;
 use crate::words::tr;
 
 pub struct Size {
-    text: String,
+    pub(crate) text: String,
 }
 
 /// Room for any size at any size of the text.
-fn room() -> (f32, f32) {
+pub(crate) fn room() -> (f32, f32) {
     let scale = shell::look().text_scale.max(1.0);
     ((240.0 * scale).round(), (60.0 * scale).round())
 }
 
-fn text(popup: &ResizePopup) -> String {
+pub(crate) fn text(popup: &ResizePopup) -> String {
     let columns = popup.columns.to_string();
     let text = tr("%d × %d").replacen("%d", &columns, 1);
     text.replacen("%d", &popup.rows.to_string(), 1)

@@ -15,11 +15,13 @@ use crate::notices::{self, Sends};
 use crate::session::{Cmd, Cmds, Session};
 use crate::words::tr;
 
-/// Wide enough for GNOME's banner, and as high as the longest one.
+/// Wide enough for GNOME's banner, which is 34 em wide, and as high as the longest one.
 pub fn size() -> (f32, f32) {
     let (above, below) = shell::BANNER_ENDS;
-    let high = (292.0 * shell::look().text_scale.max(1.0)).ceil();
-    (513.0 + 2.0 * shell::BANNER_SIDES, above + high + below)
+    let scale = shell::look().text_scale.max(1.0);
+    let high = (292.0 * scale).ceil();
+    let wide = (513.0 * scale).ceil();
+    (wide + 2.0 * shell::BANNER_SIDES, above + high + below)
 }
 
 pub struct Banner {

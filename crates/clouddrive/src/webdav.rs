@@ -32,14 +32,14 @@ use crate::engine::{
 use crate::tree::Exactly;
 
 /// For the name lookup, and again for the connection with its TLS handshake.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the server may be silent, or accept no data. This includes the
 /// wait for its answer once an upload is sent, when it may still have to
 /// store or scan the file.
-const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const STALL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// For one whole request or answer body, however steadily it moves. A file that
 /// needs longer cannot be synced.
-const TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
+pub(crate) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 /// For both requests of a search or of the recent files: a person is waiting.
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a `PROPFIND` may go without a byte arriving. A listing that keeps
@@ -47,9 +47,9 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
 const METADATA_SILENCE: Duration = Duration::from_secs(30);
 /// For one whole `PROPFIND` and its answer, however steadily it moves, so that
 /// a trickling server cannot hold a sync pass or a mount's `open` for long.
-const METADATA_CAP: Duration = Duration::from_secs(10 * 60);
+pub(crate) const METADATA_CAP: Duration = Duration::from_secs(10 * 60);
 /// The largest answer to a listing. It is held in memory.
-const MAX_LISTING: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_LISTING: u64 = 64 * 1024 * 1024;
 
 const DAV: &str = "DAV:";
 const OWNCLOUD: &str = "http://owncloud.org/ns";
@@ -108,7 +108,7 @@ fn containing(text: &str) -> String {
 }
 
 /// All but the characters that never need encoding (RFC 3986, 2.3).
-const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
@@ -238,7 +238,7 @@ impl Read for Source<'_> {
     }
 }
 
-fn other(text: impl Into<String>) -> EngineError {
+pub(crate) fn other(text: impl Into<String>) -> EngineError {
     EngineError::Other(text.into())
 }
 
@@ -305,7 +305,7 @@ fn header_revision(headers: &HeaderMap) -> Option<Revision> {
 
 /// Whether the end of the content can be told from a lost connection, and the
 /// content is the file's own bytes.
-fn is_complete_and_plain(headers: &HeaderMap) -> bool {
+pub(crate) fn is_complete_and_plain(headers: &HeaderMap) -> bool {
     let delimited = headers.contains_key(header::CONTENT_LENGTH)
         || headers.contains_key(header::TRANSFER_ENCODING);
     let plain = headers
@@ -329,7 +329,7 @@ fn never_left(error: &ureq::Error) -> bool {
 
 /// Whether a request that changes nothing may be sent again: it never left, or
 /// the server closed the connection before answering.
-fn worth_repeating(error: &ureq::Error) -> bool {
+pub(crate) fn worth_repeating(error: &ureq::Error) -> bool {
     let closed = |error: &io::Error| {
         matches!(
             error.kind(),
@@ -343,7 +343,7 @@ fn worth_repeating(error: &ureq::Error) -> bool {
 }
 
 /// A request that got no answer, or not all of it.
-fn failure(error: ureq::Error) -> EngineError {
+pub(crate) fn failure(error: ureq::Error) -> EngineError {
     match error {
         // rustls reports a bad certificate or handshake as invalid data.
         ureq::Error::Io(error) if error.kind() == io::ErrorKind::InvalidData => {

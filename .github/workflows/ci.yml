@@ -2238,6 +2238,25 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/privacy.log" || true
             exit 1
           fi
+      # The read-only OneDrive engine (#1977, ADR 0020 slice 5), against a
+      # Graph mock: no account uses it, and it has not met a real Microsoft
+      # account. Appends to the assertions of the steps above.
+      - name: Verify the read-only OneDrive engine
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test onedrive > "$RUNNER_TEMP/clouddrive/onedrive.log" 2>&1 \
+            && grep -q '^test onedrive_lists_and_fetches ... ok' "$RUNNER_TEMP/clouddrive/onedrive.log" \
+            && grep -q '^test onedrive_keeps_a_local_change ... ok' "$RUNNER_TEMP/clouddrive/onedrive.log" \
+            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/clouddrive/onedrive.log"; then
+            cat "$RUNNER_TEMP/clouddrive/onedrive.log"
+            printf '%s\n' 'G-CLOUDDRIVE-ONEDRIVE pass The read-only OneDrive engine lists a Graph mock with paging and limits, takes the cTag as the revision, downloads without sending the token to the download address or after a redirect, refuses hostile names, maps 429 and an expired token, and sends no write; a changed local file stays or becomes a conflicted copy, and both show as an error. Not run against a real Microsoft account, and no account uses it' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/onedrive.log"
+            exit 1
+          fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),
       # against a real Nextcloud of the recorded version. No share code runs
       # here; the step below runs the service's.
@@ -2379,10 +2398,11 @@ jobs:
             internet_path::tests::a_pairing_and_session_run_through_the_relay_alone_after_a_wrong_code \
             internet_path::tests::a_relay_certificate_from_an_untrusted_root_is_refused \
             internet_path::tests::an_unset_relay_is_an_error_and_binds_nothing \
-            internet_path::tests::an_internet_endpoint_listens_on_the_default_route > "$RUNNER_TEMP/assist/internet-path.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/assist/internet-path.log"; then
+            internet_path::tests::an_internet_endpoint_listens_on_the_default_route \
+            internet_path::tests::an_internet_pairing_logs_neither_the_token_nor_the_code > "$RUNNER_TEMP/assist/internet-path.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/internet-path.log"; then
             cat "$RUNNER_TEMP/assist/internet-path.log"
-            printf '%s\n' 'G-ASSIST-INTERNET-PATH pass With a relay on loopback and no IP transport, a wrong code is refused and then a pairing and session run through the relay with its access token, with a new helper endpoint key each run; a relay certificate from a root that is not trusted is refused; with no relay set there is an error and no endpoint; the internet endpoint listens on the default route. It is compiled only for tests: no NAT, direct path or capture is tried, and internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-INTERNET-PATH pass With a relay on loopback and no IP transport, a wrong code is refused and then a pairing and session run through the relay with its access token, with a new helper endpoint key each run; a relay certificate from a root that is not trusted is refused; with no relay set there is an error and no endpoint; the internet endpoint listens on the default route; neither the access token nor the code is in the trace log of a pairing, and the token is not in the debug output of its sessions. It is compiled only for tests: no NAT, direct path or capture is tried, and internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/internet-path.log"
             exit 1
@@ -2664,7 +2684,7 @@ jobs:
                   print(message["executable"])' < "$RUNNER_TEMP/assist/internet-nat-build.json")"
           sudo /usr/bin/python3 -B scripts/tuna-assist-internet-nat-proof \
             --test-binary "$binary" --artifacts "$RUNNER_TEMP/assist/internet-nat"
-          printf '%s\n' 'G-ASSIST-INTERNET-NAT pass With the host and the helper each behind a NAT of its own in network namespaces and a relay of the test own, a wrong code is refused and then a pairing and session run through the relay while UDP between the NATs is dropped; without that drop the selected path moves to one between the two NAT addresses. The captures between the NATs and the relay hold no traffic to another server, no unicast DNS and no plain http, and on the direct path no QUIC long-header packet, so no handshake with the session ALPN. UDP to the private address of the peer is sent out of each NAT. A peer that never proves a code and offers canary addresses makes the host and the helper each send datagrams to every one, on their own subnet and off it, private and public, and the capture shows a control datagram off the subnet; the counts are printed and not judged. With 150 ms of round trip added, video frames arrive on the relay-only and the direct path; the rate and whether the session lasted are printed and not judged. Only test code runs it: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
+          printf '%s\n' 'G-ASSIST-INTERNET-NAT pass With the host and the helper each behind a NAT of its own in network namespaces and a relay of the test own, a wrong code is refused and then a pairing and session run through the relay while UDP between the NATs is dropped; without that drop the selected path moves to one between the two NAT addresses. The captures between the NATs and the relay hold no traffic to another server, no unicast DNS and no plain http, and on the direct path no QUIC long-header packet, so no handshake with the session ALPN. UDP to the private address of the peer is sent out of each NAT. A peer that never proves a code and offers canary addresses makes the host and the helper each send datagrams to every one, on their own subnet and off it, private and public, and the capture shows a control datagram off the subnet; the count to each canary is judged and the proof fails above the ceilings measured for iroh, which miss the bounds of ADR 0023 (10 and 18). With 150 ms of round trip added, video frames arrive on the relay-only and the direct path; the rate and whether the session lasted are printed and not judged. Only test code runs it: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
       # The built tuna-assist-app, as host and as helper, against the built
       # tuna-assisted on that network (#1825, ADR 0037 delivery step 1). The
       # identity service, ScreenCast portal and screen saver are stand-ins,

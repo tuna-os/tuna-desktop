@@ -463,7 +463,12 @@ pictures. `scripts/tuna-changelog` writes it, in this order:
    the old one.
 3. **Changes in pictures.** Features, fixes and speed-ups whose pull request
    has pictures in its description, with up to two of them. To show a fix,
-   put a before-and-after picture in the description.
+   put a before-and-after picture in the description. Only pictures with the
+   test sessions' plain blue wallpaper (`#023c88`) are used: one of your own
+   desktop may show private details, such as a Wi-Fi name. The job's log
+   names each picture that was skipped. To show one anyway, look at it and
+   put it in the highlights. The check goes by the wallpaper alone, so still
+   keep private details out of pull requests.
 4. **Full changelog.** Every feature, fix and speed-up by area, from the
    titles of the merged pull requests. The attached `CHANGELOG.md` has the
    changes to tests, CI and documentation too.

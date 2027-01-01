@@ -133,7 +133,8 @@ class Pictures(unittest.TestCase):
                 "![before and after](https://gist.githubusercontent.com/x/before-after.png) "
                 '<img width="3" src="https://github.com/user-attachments/assets/5" alt="e">')
         self.assertEqual(changelog.pull_pictures({"body": body}), [
-            "https://gist.githubusercontent.com/x/before-after.png", "https://gist.githubusercontent.com/x/1.png"])
+            "https://gist.githubusercontent.com/x/before-after.png", "https://gist.githubusercontent.com/x/1.png",
+            "https://github.com/user-attachments/assets/5"])
 
     def test_a_picture_that_is_gone_or_no_picture_leaves_the_page(self):
         body = "![a](https://gist.githubusercontent.com/x/1.png) ![b](https://gist.githubusercontent.com/x/2.png)"
@@ -141,8 +142,28 @@ class Pictures(unittest.TestCase):
             with self.subTest(answer), contextlib.redirect_stderr(io.StringIO()):
                 get = mock.Mock(side_effect=answer if isinstance(answer, OSError) else answer * 2)
                 self.assertEqual(changelog.pull_section([unit("fix(dock): x", body=body)], self.media, "o/r", get), [])
-        lines = changelog.pull_section([unit("fix(dock): x", body=body)], self.media, "o/r", lambda _: png("red"))
+        lines = changelog.pull_section([unit("fix(dock): x", body=body)], self.media, "o/r", lambda _: png("#023c88"))
         self.assertEqual("\n".join(lines).count("<img"), 2)
+
+    def test_a_picture_of_someones_own_desktop_stays_off_the_page(self):
+        def session(wallpaper, window=(0, 0, 100, 97)):
+            image = Image.new("RGB", (100, 100), wallpaper)
+            image.paste("white", window)
+            data = io.BytesIO()
+            image.save(data, "PNG")
+            return data.getvalue()
+
+        host = "https://gist.githubusercontent.com/x/"
+        pictures = {f"{host}laptop.png": session("#8fb4d9"), f"{host}test.png": session("#023c88"),
+                    f"{host}shade.png": session((1, 31, 69)), f"{host}third.png": session("#023c88")}
+        body = " ".join(f"![a]({address})" for address in pictures)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            text = "\n".join(changelog.pull_section([unit("fix(dock): x", body=body)], self.media, "o/r", pictures.get))
+        # The next pictures take its place, up to the limit.
+        self.assertEqual({f.stem for f in self.media.folder.iterdir()}, {"pr-7-2", "pr-7-3"})
+        self.assertEqual(text.count("<img"), 2)
+        self.assertIn("laptop.png", errors.getvalue())
 
 
 class Page(unittest.TestCase):

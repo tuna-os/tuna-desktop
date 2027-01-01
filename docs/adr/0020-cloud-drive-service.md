@@ -2,7 +2,7 @@
 
 - Status: Accepted for the contract, mock, record store, new local files,
   WebDAV engine, schedule, Nextcloud account, account change and service process
-  slices, as directed on
+  slices, and for the OneDrive and Google Drive engine choice, as directed on
   [#1977](https://github.com/tuna-os/tuna-desktop/issues/1977). The mechanism is
   revisable, and the D-Bus contract is unstable until a service ships.
 - Date: 2026-12-23. First numbered 0017, which the Google Drive ADR keeps.
@@ -276,8 +276,8 @@ and remote that is not a secret.
   content of the old base counts as unchanged.
 
 **WebDAV engine.** The first real engine is WebDAV, for Nextcloud
-(`WebDav` in `crates/clouddrive/src/webdav.rs`). It goes before rclone because
-WebDAV itself has what the sync core needs: an ETag names each version, and
+(`WebDav` in `crates/clouddrive/src/webdav.rs`). It came first because WebDAV
+itself has what the sync core needs: an ETag names each version, and
 `If-Match` and `If-None-Match` make the server refuse a stale upload. It needs no
 external program. It has been run against a real Nextcloud only for share
 changes ([measured](#measured-with-the-service)), not for syncing or its other
@@ -1705,8 +1705,11 @@ open call, not a file on disk.
    Up Space are in the Files menu of mounted drives only, untested in a running
    Nautilus (above), for files and folders, also several at once, without Keep
    where every one is a pinned file.
-5. OneDrive and Google Drive. rclone is still the candidate, and its open
-   questions below come first.
+5. OneDrive and Google Drive. Decided: a native engine for each, read-only
+   first, and no rclone ([OneDrive and Google Drive](#onedrive-and-google-drive)).
+   The read-only OneDrive engine (`onedrive.rs`) exists against a mock Graph
+   server only: no account uses it, and it has not been tried against a real
+   Microsoft account. Nothing else of the slice is implemented.
 
 ## Placeholders on disk
 
@@ -2418,6 +2421,181 @@ removed and added again, does not repeat it, and it does not remember it across
 a restart. Making placeholders the default is not part of these, and
 needed 3g-2b first.
 
+## OneDrive and Google Drive
+
+**Decided for slice 5; only the read-only OneDrive engine is implemented, and
+only against a mock.** Google Drive has no engine, and neither service has been
+tried against a real account. The sources were read for GNOME Online
+Accounts (GOA) 3.58.1, rclone 1.76.1, Microsoft Graph's documentation at
+`79d86eb` and Drive v3's discovery document, revision `20261215`. *Unverified*
+marks what they do not answer.
+
+[goa-google]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/src/goabackend/goagoogleprovider.c#L146-148
+[goa-option]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/meson_options.txt#L8
+[goa-graph]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/src/goabackend/goamsgraphprovider.c#L113-121
+[goa-token]: https://gitlab.gnome.org/GNOME/gnome-online-accounts/-/blob/3.58.1/src/goabackend/goaoauth2provider.c#L1996
+[graph-session]: https://github.com/microsoftgraph/microsoft-graph-docs-contrib/blob/79d86eb17cf882c136cee0c7c3152b58f222aa93/api-reference/v1.0/api/driveitem-createuploadsession.md
+[graph-put]: https://github.com/microsoftgraph/microsoft-graph-docs-contrib/blob/79d86eb17cf882c136cee0c7c3152b58f222aa93/api-reference/v1.0/api/driveitem-put-content.md#request-headers
+[graph-item]: https://github.com/microsoftgraph/microsoft-graph-docs-contrib/blob/79d86eb17cf882c136cee0c7c3152b58f222aa93/api-reference/v1.0/resources/driveitem.md#L90
+[drive-api]: https://www.googleapis.com/discovery/v1/apis/drive/v3/rest
+[drive-revisions]: https://developers.google.com/workspace/drive/api/guides/manage-revisions
+[drive-scopes]: https://developers.google.com/workspace/drive/api/guides/api-specific-auth
+[rclone-od-update]: https://github.com/rclone/rclone/blob/v1.76.1/backend/onedrive/onedrive.go#L3102-L3120
+[rclone-od-session]: https://github.com/rclone/rclone/blob/v1.76.1/backend/onedrive/onedrive.go#L2835
+[rclone-od-cutoff]: https://github.com/rclone/rclone/blob/v1.76.1/backend/onedrive/onedrive.go#L165
+[rclone-od-types]: https://github.com/rclone/rclone/blob/v1.76.1/backend/onedrive/api/types.go#L289
+[rclone-drive]: https://github.com/rclone/rclone/blob/v1.76.1/backend/drive/drive.go#L4517
+[rclone-object]: https://github.com/rclone/rclone/blob/v1.76.1/fs/types.go#L83-L101
+[rclone-env]: https://github.com/rclone/rclone/blob/v1.76.1/fs/configmap.go#L13
+[rclone-memory]: https://github.com/rclone/rclone/blob/v1.76.1/docs/content/docs.md?plain=1#L1364
+[rclone-refresh]: https://github.com/rclone/rclone/blob/v1.76.1/lib/oauthutil/oauthutil.go#L350
+[rclone-mount]: https://rclone.org/commands/rclone_mount/#vfs-file-caching
+[rclone-bisync]: https://rclone.org/bisync/
+
+### (a) Does a GOA token reach the files?
+
+- **OneDrive: yes, by the source.** The Microsoft 365 provider asks for
+  [`files.readwrite` and `files.readwrite.all`][goa-graph]. Unverified: that a
+  real account's token is accepted, and that an account signed in with an older
+  GOA has these scopes. The engine treats a refusal as "Sign in again".
+- **Google Drive: not with a stock GOA.** The provider asks for the
+  [Drive scope only when built with `google_files`][goa-google], which is
+  [off by default][goa-option]. Ohio ships stock GOA. Turning it on is step 3 of
+  [ADR 0017](0017-google-drive-gvfs-backend.md), which this slice does not
+  change. The scope is also [restricted][drive-scopes]. Unverified: that
+  Google grants it to GOA's OAuth client, and that an existing account gains it
+  without signing in again.
+
+### (b) Revisions and stale uploads
+
+- **OneDrive.** A file has a [`cTag`][graph-item], which changes with its
+  content. An [upload session][graph-session] documents `if-match`, and answers
+  `412` for another eTag or cTag. A new file takes the conflict behaviour
+  `fail`; a name taken meanwhile is `409` at the last fragment. The
+  [single `PUT`][graph-put] documents no condition, so the engine must not use
+  it to replace a file. **Unverified:** whether a file changed *after* the
+  session was created is refused at the last fragment. The documented way to
+  ask again is `deferCommit` with a commit that carries `if-match`, and that
+  commit differs between personal and business accounts.
+- **OneDrive, empty files.** A session completes with the last byte range, and
+  an empty file has none, which is why rclone
+  [uses a session only above zero bytes][rclone-od-update]. Until a conditional
+  way is measured, `upload` of an empty file answers `Unsupported`, both for a
+  new file and for one truncated to nothing, and sends nothing, so a stale
+  revision changes nothing either.
+- **Google Drive: there is no conditional write.** `files.update` and
+  `files.create` of the [v3 API][drive-api] take no precondition, and a file
+  has no ETag. It has `headRevisionId` and `version`, which an engine can only
+  read before it writes. `files.create` has no parameter that refuses a name
+  already taken. So neither form of `upload` can keep its promise.
+
+### (c) Tokens
+
+GOA's `GetAccessToken` gives a token and its lifetime, and renews a cached one
+with [10 minutes or less left][goa-token].
+
+- **Native engine.** It asks GOA for each token and holds it in memory only,
+  wiped on drop, as the service holds a Nextcloud password.
+- **rclone** can take a remote wholly from [environment variables][rclone-env],
+  including the token, and keep its
+  [configuration in memory][rclone-memory]. Without a refresh token it
+  [cannot renew an expired one][rclone-refresh], and another process cannot
+  change its environment, so each transfer needs a new process (or a way that
+  was not studied). Other programs of the same user can read the environment,
+  as the [security review](#security-review) accepts.
+
+### (d) bisync and the VFS mount
+
+Neither is needed. The core decides what to transfer and when, keeps pins,
+revisions and conflict copies, and has its own mount. [bisync][rclone-bisync]
+would keep a second set of decisions and listings over whole trees. The
+[VFS cache][rclone-mount] documents no pinning of single files and would be a
+second mount. An engine only lists and transfers.
+
+### rclone or a native engine
+
+| | rclone behind the trait | Native engine for each provider |
+| --- | --- | --- |
+| Revision of a file | Its [file interface][rclone-object] has none. It [reads the OneDrive cTag][rclone-od-types] but does not give it out, and does not read Drive's revision | `cTag`, `headRevisionId` |
+| `replaces` on OneDrive | By default every non-empty file goes through an [upload session][rclone-od-update] ([no cutoff][rclone-od-cutoff]), [created without `if-match`][rclone-od-session]. `--header-upload` does not reach that request | `if-match` on the session |
+| `replaces` on Drive | [Unconditional update][rclone-drive] | Check, then upload |
+| Reuse | Two backends already written, with paging and retries | `webdav.rs` as the model: exact-length content, status mapping, paging limits, test server |
+| Cost | A packaged and supervised binary | Two API clients |
+
+**Decision: a native Rust engine for each provider, and no rclone.** rclone
+cannot keep `upload`'s promise, and what it would save is less than what has
+to be checked around it.
+
+- **OneDrive:** native, **read-only first**. Uploads come only after the
+  unverified answer in (b) is measured. If a stale commit is not refused, it
+  stays read-only until a later decision says how both versions are kept.
+- **Google Drive:** native, **read-only**, and only after its token is
+  measured. Writing needs a later decision, because the check before an upload
+  leaves a race: another writer's save between the two is replaced as the head
+  revision. Drive [keeps the earlier revision][drive-revisions], but may purge
+  it after 30 days, or sooner above 100 revisions. A candidate, not decided, is
+  to list the revisions after each upload and save one that came in between as
+  a conflicted copy. Two creations of one name give two files.
+
+Read-only means that `upload`, `restore` and `delete` answer `Unsupported`, so
+no local change reaches the server. The sync core does not change, and no local
+content is lost:
+
+- **The server's file is as last synced.** The local change stays at its path
+  and shows as an error.
+- **The server has another version**, also of a file first made here under a
+  name the server has. The server's version takes the path and the local one
+  becomes a "(conflicted copy)", which stays on this device and shows as an
+  error, since its upload is refused too.
+
+### Sub-slices of slice 5
+
+Each is one pull request, with the named tests against a mock server and its
+gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
+
+1. **OneDrive engine, read-only** (`onedrive_lists_and_fetches`,
+   `onedrive_keeps_a_local_change`; `G-CLOUDDRIVE-ONEDRIVE`): listing with
+   paging and limits, `cTag` as the revision, download without sending the
+   token to the download address, hostile names, `429`, an expired token. A
+   changed local file is kept in both cases of read-only above, and nothing is
+   written to the server. No account uses it yet. **Done, against a mock only**
+   (`crates/clouddrive/src/onedrive.rs`, `crates/clouddrive/tests/onedrive.rs`,
+   `crates/clouddrive/tests/support/graph.rs`): it has not been tried against
+   a real Microsoft account, and OneDrive does not work for users. A `429` or `503` is
+   `EngineError::Offline` and a `401` is an `Other` that says to sign in
+   again, as the trait has no separate error for either.
+2. **OneDrive accounts** (`onedrive_account_follows_files_switch`,
+   `onedrive_token_is_not_stored`, with the GOA stand-in;
+   `G-CLOUDDRIVE-ONEDRIVE-ACCOUNT`): Microsoft 365 accounts with Files on, a
+   token for each request, never written to disk or logged.
+3. **Measure the OneDrive write** (a probe;
+   `onedrive_probe_reports_each_status`, `G-CLOUDDRIVE-ONEDRIVE-PROBE`). On a
+   personal and a business account, in a scratch folder: send `if-match` with a
+   stale cTag; then change the file between session creation and the last
+   fragment; then repeat with `deferCommit`. For an empty file, try the single
+   `PUT` with a stale `if-match`, and as a new file under a taken name with the
+   conflict behaviour `fail`. Record each status and the content that
+   remained. Someone with such accounts must run it; the mock cannot
+   answer.
+4. **OneDrive uploads**, only if 3 shows a refusal
+   (`onedrive_stale_upload_changes_nothing`,
+   `onedrive_taken_name_is_a_conflict`,
+   `onedrive_change_during_a_session_is_a_conflict`,
+   `onedrive_empty_upload_is_unsupported`; `G-CLOUDDRIVE-ONEDRIVE-UPLOAD`).
+   Each refusal changes nothing on the server, and where the server has another
+   version, the next sync keeps a conflicted copy. An empty file stays
+   `Unsupported` unless 3 shows that a conditional way refuses both cases.
+5. **Measure the Google token** (a probe; `gdrive_probe_reports_the_scopes`,
+   `G-CLOUDDRIVE-GDRIVE-PROBE`). With a GOA built with `google_files` and a
+   freshly added account, record the scopes of the token and the answer to one
+   `files.list`. Someone with such a system and account must run it.
+6. **Google Drive engine and accounts, read-only**, only if 5 succeeds
+   (`gdrive_lists_and_fetches`, `gdrive_keeps_a_local_change` for both cases
+   of read-only above,
+   `gdrive_two_files_of_one_name_overwrite_nothing`; `G-CLOUDDRIVE-GDRIVE`):
+   `headRevisionId` as the revision, Google Docs as web-only, and two files of
+   one name reported.
+
 ## Alternatives
 
 | | GVFS as it is | rclone | Native engine |
@@ -2428,14 +2606,11 @@ needed 3g-2b first.
 | Cost | None | A runtime dependency to package and supervise | The largest by far |
 
 - **GVFS as it is.** Rejected: it does not meet the need.
-- **rclone.** The candidate for OneDrive and Google Drive, in a later slice. The
-  table gives its general shape; the open questions below decide whether and
-  how it fits the trait. First intended as the first engine, also for Nextcloud:
-  how it gives revisions and refuses stale uploads is still not known, and
-  WebDAV answers both.
-- **A native engine.** Chosen for WebDAV only, where one small engine is enough.
-  For OneDrive and Google Drive it is still possible behind the same trait, at the
-  cost of two more service APIs.
+- **rclone.** Rejected for OneDrive and Google Drive: it cannot refuse a stale
+  upload as the trait demands
+  ([rclone or a native engine](#rclone-or-a-native-engine)).
+- **A native engine.** Chosen for WebDAV, and for OneDrive and Google Drive, at
+  the cost of two more service APIs.
 - **Choosing the engine before the contract.** Rejected: its model would leak
   into the interface the shell and apps depend on.
 
@@ -2455,15 +2630,21 @@ For placeholders on disk, instead of the FUSE mount:
 
 ## Open questions
 
-None of these has been verified. For the rclone slice:
+None of these has been verified. Of the issue's acceptance list and the service
+as it is:
 
-- GOA 3.58 switched off its Google Files feature
-  ([accounts design](../design/accounts-collab-office.md)). Does a GOA Google
-  token still have Drive scope?
-- How does rclone give each file a revision, and refuse a stale upload?
-- How do short-lived GOA tokens reach rclone without being written to disk?
-- Do bisync and the VFS mount give per-file placeholders and pinning, or must
-  the core keep them and use rclone only for transfers?
+- An account enabled in GOA should get a folder with no further setup. This is
+  still unmet: nothing enables or starts the service.
+- Syncing has not been tried against a real Nextcloud.
+
+For OneDrive and Google Drive, what
+[slice 5](#onedrive-and-google-drive) marks as unverified:
+
+- Is a stale OneDrive upload session refused when the file changes after it
+  was created?
+- Can an empty OneDrive file be uploaded with a condition that is enforced?
+- Does a GOA Google token reach Drive on a system built with `google_files`?
+- May Google Drive ever be written to, given its check-then-upload race?
 
 For the WebDAV engine:
 

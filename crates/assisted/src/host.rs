@@ -2,6 +2,7 @@ use std::fmt;
 use std::future::{pending, Future};
 use std::net::SocketAddr;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,14 @@ use crate::wire::{self, RunError, PAIRING_ALPN};
 /// How many connections may be open that have not started a run with message 1.
 /// A further one is refused.
 pub const MAX_UNSTARTED: usize = 4;
+
+/// On the internet path, how many connections that never sent message 1 an
+/// invitation serves in all. A further one is refused, so a peer that holds the
+/// host's endpoint key cannot keep the places of [`MAX_UNSTARTED`] for the
+/// invitation's whole life. The LAN path has no such limit. Compiled only for
+/// tests, like its one user, `internet_path`.
+#[cfg(test)]
+pub(crate) const MAX_UNSTARTED_TOTAL: usize = 16;
 
 /// How often a waiting host looks whether its invitation has ended.
 const CHECK: Duration = Duration::from_millis(200);
@@ -72,6 +81,11 @@ struct Shared<S> {
     /// The subnets the endpoint is bound on, if it was bound on any: a session
     /// ends when a path leaves them.
     local: Option<Vec<Subnet>>,
+    /// Limits the connections that end without message 1, if it is set.
+    unstarted_limit: Option<usize>,
+    /// How many connections were accepted and have not sent message 1, whether
+    /// they are still waiting for it or ended without it.
+    unstarted_total: AtomicUsize,
 }
 
 impl<S> Shared<S> {
@@ -140,11 +154,19 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 over: watch::Sender::new(false),
                 keep: false,
                 local,
+                unstarted_limit: None,
+                unstarted_total: AtomicUsize::new(0),
             },
             events,
             announcer: None,
             announced: None,
         })
+    }
+
+    /// Refuses new connections once `limit` have ended without message 1.
+    #[cfg(test)]
+    pub(crate) fn limit_unstarted_total(&mut self, limit: usize) {
+        self.shared.unstarted_limit = Some(limit);
     }
 
     /// Has [`run`](Self::run) announce the invitation over mDNS, for as long
@@ -307,8 +329,16 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                         break Err(HostError::Endpoint(error));
                     };
                     match Arc::clone(&unstarted).try_acquire_owned() {
+                        // Counted when accepted, so that runs in flight
+                        // cannot take the total past the limit.
                         Ok(place) => {
-                            runs.spawn(serve(Arc::clone(&shared), incoming, place));
+                            let before = shared.unstarted_total.fetch_add(1, Ordering::SeqCst);
+                            if shared.unstarted_limit.is_some_and(|limit| before >= limit) {
+                                shared.unstarted_total.fetch_sub(1, Ordering::SeqCst);
+                                incoming.refuse();
+                            } else {
+                                runs.spawn(serve(Arc::clone(&shared), incoming, place));
+                            }
                         }
                         Err(_) => incoming.refuse(),
                     }
@@ -343,7 +373,13 @@ async fn serve<S: IdentitySigner>(
     incoming: Incoming,
     place: OwnedSemaphorePermit,
 ) -> Option<(Paired, Option<Link>)> {
-    match connection(&shared, incoming, place).await {
+    let mut place = Some(place);
+    let result = connection(&shared, incoming, &mut place).await;
+    // The place is still held if message 1 never came, and it stays counted.
+    if place.is_none() {
+        shared.unstarted_total.fetch_sub(1, Ordering::SeqCst);
+    }
+    match result {
         Ok(paired) => Some(paired),
         Err(error) => {
             let _ = shared.events.send(HostEvent::Failed(error));
@@ -355,7 +391,7 @@ async fn serve<S: IdentitySigner>(
 async fn connection<S: IdentitySigner>(
     shared: &Shared<S>,
     incoming: Incoming,
-    place: OwnedSemaphorePermit,
+    place: &mut Option<OwnedSemaphorePermit>,
 ) -> Result<(Paired, Option<Link>), RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
@@ -368,7 +404,6 @@ async fn connection<S: IdentitySigner>(
     };
     let mut over = shared.over.subscribe();
     // Kept until a run starts, or else for as long as the connection is held.
-    let mut place = Some(place);
     let opening = async {
         // Awaiting `Accepting` waits for the whole handshake. Never take the
         // early-data path (`into_0rtt`): ADR 0023, requirement 12. Early data
@@ -385,7 +420,7 @@ async fn connection<S: IdentitySigner>(
         // No stream yet, so there is nothing to send a refusal on.
         () = until_over(&mut over) => return Err(lost()),
     };
-    let exchange = exchange(shared, &connection, &mut send, &mut recv, &mut place);
+    let exchange = exchange(shared, &connection, &mut send, &mut recv, place);
     let result = tokio::select! {
         result = timeout_at(deadline, exchange) => result.map_err(timed_out).and_then(|r| r),
         () = until_over(&mut over) => Err(lost()),

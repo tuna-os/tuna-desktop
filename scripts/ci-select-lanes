@@ -956,6 +956,12 @@ OWNED = [
      ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     ("crates/clouddrive/src/webdav.rs",
      ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    # The OneDrive engine and its tests run in desktop-proofs
+    # (G-CLOUDDRIVE-ONEDRIVE).
+    ("crates/clouddrive/src/onedrive.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
+    ("crates/clouddrive/tests/onedrive.rs",
+     ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     # orca-speech runs it with the shell's share prompter
     # (G-CLOUDDRIVE-SHARE-PROMPT-SERVICE, #3088), and drm-smoke in a DRM
     # session (G-CLOUDDRIVE-SHARE-PROMPT-DRM).
