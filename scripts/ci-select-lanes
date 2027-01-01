@@ -1003,19 +1003,22 @@ OWNED = [
     # runa/speakers plays through it in the merge queue (runa-gpu.yml), not in a lane.
     ("crates/speaker-dsp/*", ["arch-package"]),
     # The new-computer transfer list and its app (#3569): G-TRANSFER-LIST and
-    # G-TRANSFER-APP. Nothing packages them yet.
+    # G-TRANSFER-APP. The packages build and install the app.
+    ("crates/transfer-list/*", ["journey", "arch-package", "desktop-proofs"]),
+    # G-RESTORE-TRANSFER (#4014): the saved page.
+    ("crates/transfer-app/*", ["journey", "arch-package", "desktop-proofs",
+                               "session-restore-gtk"]),
+    ("share/applications/org.tunaos.TransferApp.desktop", ["journey", "arch-package"]),
+    ("share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg", ["journey", "arch-package"]),
     # Apps' saved state: only session-restore-gtk has a GTK that saves it
     # (G-RESTORE-EXTENSIONS, -TRANSFER, -ASSIST); the packages build it into
-    # tuna-extensions and tuna-assist-app, and desktop-proofs tests the apps.
+    # tuna-extensions, tuna-assist-app and tuna-transfer-app, and desktop-proofs tests the apps.
     ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "desktop-proofs",
                              "session-restore-gtk"]),
     # runa/microphones records through it there, as runa/speakers plays.
     ("crates/mic-dsp/*", ["arch-package"]),
     ("third-party/dpdfnet/*", ["arch-package"]),
     ("scripts/tuna-mic-model", ["journey", "aur-package", "fedora-package", *PACKAGE_CONSUMERS]),
-    ("crates/transfer-list/*", ["desktop-proofs"]),
-    # G-RESTORE-TRANSFER (#4014): the saved page.
-    ("crates/transfer-app/*", ["desktop-proofs", "session-restore-gtk"]),
     ("scripts/tuna-transfer-list-proof", ["desktop-proofs"]),
     ("scripts/tuna-assist-viewer-proof", ["desktop-proofs", "gtk-shell"]),
     ("share/applications/org.tunaos.AssistApp.desktop", ["journey", "arch-package"]),

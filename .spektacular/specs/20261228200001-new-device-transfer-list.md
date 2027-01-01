@@ -34,6 +34,7 @@ A small versioned file.
 | Accounts | Provider, server, address | "Sign in" per account, prefilled |
 | Apps | Flatpak app ID, remote name, branch | Install from a remote the new computer already has; otherwise list as text |
 | Settings | The keys below | Apply |
+| Extensions | GNOME Shell extension names | Turn on Tuna's equivalent, from a table in the reader; name those with none |
 
 Settings allow-list, enforced by the reader as well as the writer:
 
@@ -42,7 +43,15 @@ Settings allow-list, enforced by the reader as well as the writer:
 | `org.gnome.desktop.interface` | `color-scheme`, `accent-color`, `text-scaling-factor`, `clock-format`, `cursor-size` |
 | `org.gnome.desktop.input-sources` | `sources`, `xkb-options` |
 | `org.gnome.desktop.peripherals.touchpad` | `natural-scroll`, `tap-to-click` |
-| `org.gnome.desktop.wm.preferences` | `button-layout` |
+| `org.gnome.desktop.wm.preferences` | `button-layout`, `num-workspaces` |
+| `org.gnome.desktop.interface` (more) | `show-battery-percentage`, `enable-hot-corners`, `clock-show-weekday`, `clock-show-seconds` |
+| `org.gnome.shell`, `org.gnome.mutter`, night light | `favorite-apps`, `dynamic-workspaces`, `night-light-enabled` |
+| Extension settings Tuna reads under the same names | Dock, Caffeine and Blur my Shell keys, listed in `crates/transfer-list/src/setting.rs` |
+
+An extension's name is never used as a key, path or program: what turns on is the reader's own
+table (`crates/transfer-list/src/extension.rs`). Custom Command Menu's commands are not
+carried. Added 2026-12-30 at the owner's request, so that a list can be saved on any GNOME
+computer.
 
 No key that holds a command or a file path is allowed. Adding a key is a reviewed change.
 
@@ -57,6 +66,8 @@ showing it, whatever the writer did, and refuses the item if a check fails.
 | Input methods (`sources`, type `ibus`) | Only engines already installed. No other source type |
 | `xkb-options` | Only options in the installed XKB registry |
 | `button-layout` | Only GNOME's button names, `:` and `,` |
+| `favorite-apps` | At most 100 launcher file names ending in `.desktop`, never a path |
+| Extension name | `name@domain` in letters, digits, `.`, `_` and `-`; at most 128 bytes and 128 names |
 | Other settings | The schema's type, and a range or list of values fixed in the reader |
 | Flatpak remote | Exactly the name of a remote already configured. Never a URL, a path, or a name ending in `.flatpakref` or `.flatpak`, which `flatpak install` opens as a source of its own |
 | Flatpak app ID and branch | Flatpak's own syntax for each; an app, not a runtime. Never passed where it can be read as an option |
