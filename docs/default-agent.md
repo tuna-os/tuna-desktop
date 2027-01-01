@@ -20,6 +20,9 @@ gsettings set org.tuna.shell default-agent claude   # turn on
 gsettings reset org.tuna.shell default-agent        # turn off
 ```
 
+Tuna Settings has the same choice in Apps > Default Apps > Coding Agent,
+OpenCode Desktop included.
+
 Two kinds of agent, with the same ids in every TunaOS repo.
 
 **Desktop apps** (Flatpaks, and OpenCode's AppImage or deb), offered when their desktop file is installed:
@@ -156,5 +159,3 @@ the server that showed the notification.
 
 - A nested or VM proof that drives a coredump through the notification.
   The shortcut is checked in a session by `runa/scrolling`.
-- A Settings page to choose the agent; `gsettings` or an image's dconf
-  defaults set it today.

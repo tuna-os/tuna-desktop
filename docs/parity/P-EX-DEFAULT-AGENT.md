@@ -4,7 +4,7 @@
 
 **Status:** deviation
 
-**Owner:** Deliberate addition, off by default so GNOME 51 is unchanged. Not yet: a nested or VM proof that drives a coredump through the notification action, and a Settings UI to choose the agent. Owner: shell; tracked in [#1912](https://github.com/tuna-os/tuna-desktop/issues/1912) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
+**Owner:** Deliberate addition, off by default so GNOME 51 is unchanged. Not yet: a nested or VM proof that drives a coredump through the notification action. Owner: shell; tracked in [#1912](https://github.com/tuna-os/tuna-desktop/issues/1912) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
 
 **Approved:** James, 2026-12-31
 
@@ -23,6 +23,7 @@
 - cargo:each_cli_takes_the_prompt_its_own_way
 - cargo:opencode_desktop_opens_either_install_on_its_new_session_link
 - cargo:a_desktop_app_is_launched_on_its_deep_link
+- cargo:settings_offers_opencode_desktop_under_the_registrys_id_and_name
 - cargo:a_persons_own_directories_are_added_to_the_path
 - cargo:a_coredump_entry_parses_from_journalctl_json
 - cargo:other_users_other_messages_and_junk_are_ignored
@@ -39,9 +40,11 @@
 - cargo:the_state_directory_defaults_under_home
 - runa:the_open_agent_key_is_unbound_by_default_and_follows_the_schema
 - proof:S-RUNA-SCROLLING
+- proof:S-RUNA-SETTINGS
 
 **Evidence:**
 
 `crates/agent` (registry, terminal resolution, argv), `crates/shell-common/src/default_agent.rs` (the shortcut), `crates/crash-agent` (`tuna-crash-agent`, `share/systemd/user/tuna-crash-agent.service`, wanted by `tuna-session.target`).
 [default-agent.md](../default-agent.md)
 Runa Tuna runs the same shortcut file, checked in a session by `runa/scrolling`: a CLI in a terminal, a missing agent, and OpenCode Desktop (a stand-in for its AppImage or deb) launched on its link.
+Tuna Settings offers OpenCode Desktop in Default Apps > Coding Agent (`runa/patches/adwaita-agent-opencode-desktop.patch`), checked by `runa/settings`.

@@ -41,7 +41,7 @@
 - cargo:an_interrupted_app_grid_swap_keeps_what_it_cut_hidden_at_first
 - cargo:closing_during_the_app_grid_swap_returns_whole_windows_to_the_desktop
 - cargo:a_dragged_preview_is_not_clipped_during_the_app_grid_swap
-- cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
+- cargo:app_grid_swap_carries_clipped_windows_with_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:the_snap_back_icon_opacity_matches_the_gnome_51_capture
 - cargo:the_snap_back_icon_opacity_is_cleared
@@ -58,6 +58,11 @@
 - cargo:a_held_previews_icon_follows_it_and_is_cleared
 - cargo:preview_chrome::tests::the_surface_drawn_at_the_drop_holds_the_whole_glide
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
+- cargo:a_neighbouring_cards_window_is_spread_in_a_picker_slot
+- cargo:same_centred_windows_keep_their_order_when_their_workspace_becomes_active
+- cargo:a_swipe_does_not_cut_a_slot_reaching_into_the_margin
+- cargo:the_app_grid_morph_does_not_cut_a_slot_reaching_into_the_margin
+- cargo:a_neighbouring_cards_previews_move_when_a_window_there_comes_or_goes
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
@@ -189,7 +194,17 @@ Part way, the window picker's row at rest on a workspace is derived as GNOME der
 the workspace box is interpolated at a whole pixel height, its width is the work area's aspect of that rounded up, the row is placed with the unrounded width and floored, and the card sits inside 12 px x progress margins (`CardRow`).
 A workspace scroll held part way and the scroll-mode column still blend the two rests.
 The morph to the app grid derives its cards from GNOME's boxes (below).
-A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
+A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks the card at a held half swipe.
+In the window picker's row its windows are spread into picker slots on it, as the active workspace's are, and then scaled by 0.94 with it;
+each glides from its desktop place to its slot as the overview opens and closes, and gets no title, close button, hover growth or drag (a click on the card switches workspace, as before).
+A held or released workspace swipe carries it between its two slots.
+`a_neighbouring_cards_window_is_spread_in_a_picker_slot` checks the slot, the glide half way and the swipe.
+Windows with one centre take their slots in creation order, as on the active card (`same_centred_windows_keep_their_order_when_their_workspace_becomes_active`).
+A slot may reach into the card's picker margin and is not cut there, during a swipe or the morph to the app grid, where the margin shrinks away with the morph (`a_swipe_does_not_cut_a_slot_reaching_into_the_margin`, `the_app_grid_morph_does_not_cut_a_slot_reaching_into_the_margin`).
+When a window there comes or goes, the rest glide to their new slots over 250 ms and a new one scales in (`a_neighbouring_cards_previews_move_when_a_window_there_comes_or_goes`).
+These four have no GNOME capture behind them.
+The app grid and the scroll-mode column leave a neighbouring card's windows in place on it;
+the morph between the picker and the grid blends them in a straight line, not along GNOME's boxes as the active card's.
 The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): GNOME's `rounded_clip_radius` is 30 px x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2) scales with the output, never with the card.
 Its shape's corners are square although the node's `border-radius` is 30 px (below).
 `opening_and_closing_match_the_gnome_51_capture` compares that radius property and the shadow parameters at every sample, both ways (radius within 0.05 px).
@@ -311,8 +326,9 @@ The strip appearing and going is captured on GNOME 51.2 (`--overview-thumbnails`
 `the_thumbnail_strip_appears_and_goes_as_in_the_gnome_51_capture` holds, every 50 ms from 0 to 600 ms both ways, the active card, each window preview on it and, while GNOME's strip is visible, each thumbnail's rectangle and opacity to the capture, within 1.5 px (the compositor draws cards and thumbnails at whole pixels).
 The values are written into the test and no reference file is committed.
 `the_thumbnail_strip_turns_back_from_where_it_is` covers a reversal, the slow-down factor, Reduced Motion and animations off.
-Not compared: pixels, the strip's own rectangle, the miniature windows in the thumbnails (squashed with them here), the panel's workspace dot, the neighbouring cards, and the moved window on the other workspace.
-GNOME draws that one off screen (x 1328 and beyond, 446x313 once settled); here it fades in on the neighbouring card, which peeks in at x 1153, as a 312x218 miniature.
+Not compared: pixels, the strip's own rectangle, the miniature windows in the thumbnails (squashed with them here), the panel's workspace dot and the neighbouring cards' own rectangles.
+The moved window, which GNOME draws off screen on the other workspace (x 1328 and beyond, 446x313 once settled), is held to the capture in the same way at every sample as the strip appears: it scales in over 250 ms ease-out-cubic in its slot on that card.
+As the strip goes it is the arriving window on the active card.
 A column (scroll mode) uses the same timing.
 
 The window drag and its dash fade are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-drag`, run 51813661867, image `0027cb1d8eafe6f93e72f28034f61eec7a627641ba7a89c31f34cb485ae9a3b8`), at 0 to 300 ms as a preview starts to be dragged and as it is dropped on nothing.

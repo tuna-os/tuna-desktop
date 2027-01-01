@@ -178,6 +178,17 @@ agent click button:Settings >/dev/null
 check "the button brings Settings back to the front" shows 'focused: org.tunaos.Settings'
 check "and still there is only one" one
 
+# The coding agent: the row's value is not read out, so its list is, where the chosen one is
+# marked. OpenCode Desktop comes from patches/adwaita-agent-opencode-desktop.patch.
+coding_agent() { agent run env GSETTINGS_BACKEND=dconf gsettings "$1" org.tuna.shell default-agent "${@:2}" >/dev/null; }
+coding_agent set opencode-desktop
+ask default-apps
+check "Default Apps has the coding agent" shows 'combo box "Coding Agent"'
+agent click "combo box:Coding Agent" >/dev/null
+check "which is OpenCode Desktop when that is set" shows 'list item "OpenCode Desktop"' '[selected]'
+agent key Escape >/dev/null
+coding_agent reset
+
 # The Background grid makes its columns from the room beside the sidebar (#3940): the window as
 # it opens, 980 wide, has room for three, and tiled to half the screen, 640, for two.
 ask appearance

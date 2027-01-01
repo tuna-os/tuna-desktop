@@ -228,9 +228,54 @@ that leave the local network, as question 5 describes. The script prints how
 many datagrams; it does not judge them. Simulated masquerading NATs do not show
 how often hole punching works on real routers.
 
-Not done: the hostile peer's probe count and the silence-limit and send-window
-measurements with added delay (both left for a later slice), and step 3's
-security review. Questions 4 to 7 are not decided. Internet use is not built.
+The probe count and the measurements with added delay are step 3c. Internet use is not built.
+
+### Step 3c: the measurements
+
+The same script and gate, four more cases. The numbers are from runs in the checkout of the worker
+that wrote them, not yet from CI, and CI judges none of them.
+
+**A hostile peer's probes.** A hostile helper against the test host, and a hostile host against the
+test helper, each offering four canary addresses before the code is proved: on the victim's subnet
+its gateway and one other address, off it a private address (`10.99.0.9`) and a public-range one
+(`203.0.113.9`). The capture is on the router's link to the victim, where the real destinations
+show. A datagram that the script itself sends off the subnet is seen there, so a count of zero
+could not pass unnoticed.
+
+| Victim | Datagrams to each of the four | Size (UDP payload) | Duration | On the LAN, [ADR 0023](0023-remote-assistance-pairing-handshake.md#limits-of-step-3a) |
+|---|---|---|---|---|
+| Host | 19 | 35 bytes | 9.15 s | 10 over 4.1 s |
+| Helper | 22 | 35 bytes | 9.31 s | 18 over 9.1 s |
+
+- **Nothing holds them to the subnet.** The private and public addresses off it were probed as often
+  as the gateway.
+- **More than on the LAN.** Question 5 names the counts of ADR 0023 as its bounds, and both are
+  higher here. A round has at most 9 datagrams to an address (from the source), so each victim ran
+  at least three rounds. The sizes are the same. The LAN proof, run on the same machine, gave
+  ADR 0023's 10 and 18 again.
+- Not measured: the cap of 32 addresses a round, a peer with its own QUIC code that starts rounds at
+  will, more than one connection, and IPv6.
+
+Question 5 is not decided here.
+
+**Delay.** `netem` adds 75 ms to what leaves each router, so the round trip between host and helper
+is about 150 ms on the relay-only and on the direct path (the sessions reported 151 to 155 ms). The
+host offers synthetic video for 10 s: 30 frames a second of 16,666 bytes, the encoder's 4 Mbit/s.
+A frame with no place waiting is dropped, as in the service. Three runs:
+
+| Path | Frames that arrived, of 300 | Rate at the helper | Session |
+|---|---|---|---|
+| Relay only | 249 to 250 | 3.37 to 3.39 Mbit/s | Lasted |
+| Direct | 252 to 254 | 3.41 to 3.43 Mbit/s | Lasted |
+
+- The 1.5 s silence limit held for both.
+- **The 64 KiB send window holds the video below the encoder's rate.** With the delay set to 0 for
+  one run, all 300 frames arrived on both paths, at 4.00 Mbit/s. A window of 64 KiB over 150 ms
+  allows about 3.5 Mbit/s. Neither value is changed here.
+- Not measured: loss, jitter, a bandwidth limit, longer sessions, real encoder output with its
+  keyframes, and real routers.
+
+Not done: step 3's security review. Questions 4 to 7 are not decided. Internet use is not built.
 
 A run over real home networks with a relay someone set up is manual evidence for the same dated
 directory. The simulated NATs do not show how often hole punching works.
