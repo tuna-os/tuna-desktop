@@ -276,8 +276,8 @@ and remote that is not a secret.
   content of the old base counts as unchanged.
 
 **WebDAV engine.** The first real engine is WebDAV, for Nextcloud
-(`WebDav` in `crates/clouddrive/src/webdav.rs`). It goes before rclone because
-WebDAV itself has what the sync core needs: an ETag names each version, and
+(`WebDav` in `crates/clouddrive/src/webdav.rs`). It came first because WebDAV
+itself has what the sync core needs: an ETag names each version, and
 `If-Match` and `If-None-Match` make the server refuse a stale upload. It needs no
 external program. It has been run against a real Nextcloud only for share
 changes ([measured](#measured-with-the-service)), not for syncing or its other
@@ -2474,6 +2474,12 @@ marks what they do not answer.
   session was created is refused at the last fragment. The documented way to
   ask again is `deferCommit` with a commit that carries `if-match`, and that
   commit differs between personal and business accounts.
+- **OneDrive, empty files.** A session completes with the last byte range, and
+  an empty file has none, which is why rclone
+  [uses a session only above zero bytes][rclone-od-update]. Until a conditional
+  way is measured, `upload` of an empty file answers `Unsupported`, both for a
+  new file and for one truncated to nothing, and sends nothing, so a stale
+  revision changes nothing either.
 - **Google Drive: there is no conditional write.** `files.update` and
   `files.create` of the [v3 API][drive-api] take no precondition, and a file
   has no ETag. It has `headRevisionId` and `version`, which an engine can only
@@ -2528,9 +2534,16 @@ to be checked around it.
   to list the revisions after each upload and save one that came in between as
   a conflicted copy. Two creations of one name give two files.
 
-Read-only means that `upload`, `restore` and `delete` answer `Unsupported`. A
-local change stays on disk and shows as an error; a download never replaces
-it.
+Read-only means that `upload`, `restore` and `delete` answer `Unsupported`, so
+no local change reaches the server. The sync core does not change, and no local
+content is lost:
+
+- **The server's file is as last synced.** The local change stays at its path
+  and shows as an error.
+- **The server has another version**, also of a file first made here under a
+  name the server has. The server's version takes the path and the local one
+  becomes a "(conflicted copy)", which stays on this device and shows as an
+  error, since its upload is refused too.
 
 ### Sub-slices of slice 5
 
@@ -2541,8 +2554,8 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    `onedrive_keeps_a_local_change`; `G-CLOUDDRIVE-ONEDRIVE`): listing with
    paging and limits, `cTag` as the revision, download without sending the
    token to the download address, hostile names, `429`, an expired token. A
-   changed local file is kept and nothing is written to the server. No account
-   uses it yet.
+   changed local file is kept in both cases of read-only above, and nothing is
+   written to the server. No account uses it yet.
 2. **OneDrive accounts** (`onedrive_account_follows_files_switch`,
    `onedrive_token_is_not_stored`, with the GOA stand-in;
    `G-CLOUDDRIVE-ONEDRIVE-ACCOUNT`): Microsoft 365 accounts with Files on, a
@@ -2551,21 +2564,26 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    `onedrive_probe_reports_each_status`, `G-CLOUDDRIVE-ONEDRIVE-PROBE`). On a
    personal and a business account, in a scratch folder: send `if-match` with a
    stale cTag; then change the file between session creation and the last
-   fragment; then repeat with `deferCommit`. Record each status and the content
-   that remained. Someone with such accounts must run it; the mock cannot
+   fragment; then repeat with `deferCommit`. For an empty file, try the single
+   `PUT` with a stale `if-match`, and as a new file under a taken name with the
+   conflict behaviour `fail`. Record each status and the content that
+   remained. Someone with such accounts must run it; the mock cannot
    answer.
 4. **OneDrive uploads**, only if 3 shows a refusal
    (`onedrive_stale_upload_changes_nothing`,
    `onedrive_taken_name_is_a_conflict`,
-   `onedrive_change_during_a_session_is_a_conflict`;
-   `G-CLOUDDRIVE-ONEDRIVE-UPLOAD`). Each refusal changes nothing on the server
-   and gives a conflicted copy.
+   `onedrive_change_during_a_session_is_a_conflict`,
+   `onedrive_empty_upload_is_unsupported`; `G-CLOUDDRIVE-ONEDRIVE-UPLOAD`).
+   Each refusal changes nothing on the server, and where the server has another
+   version, the next sync keeps a conflicted copy. An empty file stays
+   `Unsupported` unless 3 shows that a conditional way refuses both cases.
 5. **Measure the Google token** (a probe; `gdrive_probe_reports_the_scopes`,
    `G-CLOUDDRIVE-GDRIVE-PROBE`). With a GOA built with `google_files` and a
    freshly added account, record the scopes of the token and the answer to one
    `files.list`. Someone with such a system and account must run it.
 6. **Google Drive engine and accounts, read-only**, only if 5 succeeds
-   (`gdrive_lists_and_fetches`, `gdrive_keeps_a_local_change`,
+   (`gdrive_lists_and_fetches`, `gdrive_keeps_a_local_change` for both cases
+   of read-only above,
    `gdrive_two_files_of_one_name_overwrite_nothing`; `G-CLOUDDRIVE-GDRIVE`):
    `headRevisionId` as the revision, Google Docs as web-only, and two files of
    one name reported.
@@ -2616,6 +2634,7 @@ For OneDrive and Google Drive, what
 
 - Is a stale OneDrive upload session refused when the file changes after it
   was created?
+- Can an empty OneDrive file be uploaded with a condition that is enforced?
 - Does a GOA Google token reach Drive on a system built with `google_files`?
 - May Google Drive ever be written to, given its check-then-upload race?
 
