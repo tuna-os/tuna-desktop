@@ -50,6 +50,7 @@ mod helper;
 mod host;
 mod input;
 mod interfaces;
+mod internet;
 mod mdns;
 mod portal;
 mod service;
@@ -67,6 +68,9 @@ pub use host::{HostError, HostEvent, PairingHost, MAX_UNSTARTED};
 pub use input::{
     button_allowed, key_allowed, InputMessage, InputSender, InputSink, MAX_HELD_KEYS,
     MAX_INPUT_LEN, MAX_INPUT_PER_SECOND, OVERRUN_LIMIT,
+};
+pub use internet::{
+    InternetInvitation, InvalidInvitation, InvalidRelay, Relay, RelaySetting, INVITATION_TEXT_LEN,
 };
 pub use mdns::{LanBrowser, SERVICE_NAME};
 pub use service::{serve, ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};

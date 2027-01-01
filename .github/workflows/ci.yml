@@ -2352,6 +2352,30 @@ jobs:
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
           fi
+      # The internet invitation text and relay setting (#1825, ADR 0037 step
+      # 2): library code that opens no connection and that nothing calls.
+      - name: Verify the attended-help internet invitation and relay setting
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --test internet -- --exact \
+            an_internet_invitation_round_trips_as_one_pasteable_string \
+            a_malformed_internet_invitation_is_refused \
+            an_internet_invitation_with_an_invalid_key_is_refused \
+            the_code_is_not_in_invitation_debug_output_or_errors \
+            an_unset_relay_means_lan_only \
+            an_https_relay_is_taken_with_or_without_a_token \
+            every_other_relay_url_is_refused \
+            the_access_token_is_not_in_relay_debug_output_or_errors > "$RUNNER_TEMP/assist/internet.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/internet.log"; then
+            cat "$RUNNER_TEMP/assist/internet.log"
+            printf '%s\n' 'G-ASSIST-INTERNET-TICKET pass The internet invitation text round-trips and every tried malformed text is refused; the relay setting is unset by default, which means LAN only, and takes only an https URL with a host and no credentials; neither the code nor the access token appears in debug output or errors. Nothing opens a connection: internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/internet.log"
+            exit 1
+          fi
       # LAN pairing over that handshake, mDNS discovery and both sides of
       # tuna-assisted (#1825, ADR 0023 steps 3a and 3b), on loopback and a
       # private bus, with no multicast. It proves nothing about what reaches a
