@@ -100,6 +100,13 @@ WORKFLOWS = {
              "tests/gnome-reference/overview-transitions-reference.json",
              "tests/gnome-reference/overview-dash-reference.json",
              ".github/workflows/runa-gpu.yml"],
+    # The rest of Tuna is the weekly run's: a change to the compositor does not run browsers.
+    "passkeys": [
+        "crates/passkeys/**", "patches/credentialsd/**", "share/passkeys/**",
+        "scripts/tuna-passkeys-proof", "scripts/tuna-security-key", "scripts/ci-passkeys-setup",
+        "scripts/lib/tuna_security_key.py", "scripts/lib/passkeys-requirements.txt",
+        "scripts/tests/test_security_key.py", ".github/workflows/passkeys.yml", "rust-toolchain.toml",
+    ],
 }
 
 # Editing this selector runs every workflow, so a change to what selects

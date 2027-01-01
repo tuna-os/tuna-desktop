@@ -15,11 +15,30 @@ person has added the add-on.
 2. Choose **Continue to Installation**, then **Add**.
 3. Reload the page you want to sign in to.
 
+Nothing here needs a terminal, in a Flatpak browser too: Ohio's image sets the
+permission and the preference those need (see [Packaging](#packaging)).
+
 To turn it off, remove "credentialsd-helper" from the browser's add-ons.
 Mozilla signed the add-on. The browser then uses its own support again, which
 in Firefox is a security key over USB.
 
 Chromium browsers need nothing here: they have their own prompt.
+
+## Where passkeys work
+
+| Place | State | Checked by |
+|---|---|---|
+| Firefox and Zen, also as Flatpaks, with the add-on | Security key, NFC or phone, through the desktop's prompt | `G-PASSKEYS-FIREFOX`, `-ZEN`, `-FIREFOX-FLATPAK`, `-ZEN-FLATPAK`, `-PIN` |
+| Firefox without the add-on | Security key, with Firefox's own prompt | `G-PASSKEYS-FIREFOX-ALONE` |
+| Chrome | Security key or phone, with Chrome's own prompt | `G-PASSKEYS-CHROME` |
+| Online Accounts: Google, Microsoft 365, Nextcloud, Matrix | The sign-in page opens in the default browser, so what works there works here | `G-PASSKEYS-ONLINE-ACCOUNT`, with Nextcloud |
+| Online Accounts: iCloud, IMAP, WebDAV, Kerberos | No passkeys: they sign in with a password | |
+| SSH | A key kept on a security key: `ssh-keygen -t ecdsa-sk` | `G-PASSKEYS-SSH` |
+| GNOME Web and other WebKitGTK apps | Not yet. WebKitGTK 2.54 is built without passkeys, and in its development version each request answers "Not implemented" | `G-PASSKEYS-WEBKIT` fails once that changes |
+| Apps with a browser engine of their own (Electron) | Not tested. Each app has to support security keys | |
+
+The checks use a software security key. Nobody has tried a real one, or a
+phone, which needs Bluetooth and a person.
 
 ## Password managers
 
@@ -80,16 +99,29 @@ The patch is for commit `e6a1c980ac84880be46de3b3f6600a868c34fe11`.
 
 A Flatpak browser also needs the preference
 `widget.use-xdg-desktop-portal.native-messaging-proxy` set to `2` and
-permission to talk to `org.freedesktop.NativeMessagingProxy`.
+permission to talk to `org.freedesktop.NativeMessagingProxy`. Set both in the
+image or package, never with steps for the person: nobody should need a
+terminal to turn this on.
 
 ## Tests
 
 `cargo test -p tuna-passkeys` starts the built host as a browser does, on a
 private bus with a stand-in for credentialsd.
 
-On 2027-01-01 the whole chain ran by hand in a container: Zen 1.28b (not its
-Flatpak) with the signed add-on, this host, credentialsd with the patch and a
-software security key in place of a USB one. A passkey was created, and its
-sign-in verified, alone and with each add-on above. Another program that
-asked credentialsd was refused. Not tried: Firefox, a Flatpak browser, a real
-security key, a phone.
+`.github/workflows/passkeys.yml` runs `scripts/tuna-passkeys-proof` weekly and
+on pull requests that change passkey files: the places above in a nested Tuna
+session, where the pointer clicks in each program and the site checks each
+answer with Yubico's python-fido2. `scripts/tuna-security-key` is the key. It
+is a HID device of the kernel (`/dev/uhid`), so the programs run unchanged:
+
+```
+sudo modprobe uhid
+sudo scripts/tuna-security-key --owner "$USER" --pin 1234
+```
+
+It works for anything that takes a USB security key, a PAM module too. It
+agrees to everything by itself: use it on test machines only.
+
+The password managers above were tried by hand on 2027-01-01, in Zen 1.28b in
+a container, with a software key inside credentialsd. The same run showed that
+credentialsd refuses another program that asks.

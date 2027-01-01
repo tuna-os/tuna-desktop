@@ -1,0 +1,104 @@
+name: passkeys
+
+# Passkeys in real browsers and OpenSSH, in a nested Tuna session, with a
+# software security key behind /dev/uhid: scripts/tuna-passkeys-proof.
+on:
+  workflow_dispatch:
+  # Weekly, because Flathub's browsers change without us.
+  schedule:
+    - cron: '49 4 * * 2'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: passkeys-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  passkeys:
+    # 26.04 has the GTK, libadwaita and Blueprint that credentialsd wants.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - name: Identify native cache platform
+        id: cache-platform
+        run: |
+          . /etc/os-release
+          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # ci.yml's drm-smoke cache, restored only.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: rust-stable-${{ steps.cache-platform.outputs.distro }}
+          save-if: "false"
+      # The second block is what scripts/tuna-agent needs, the third
+      # credentialsd and the proxy, the last the proof.
+      - name: Install dependencies
+        run: |
+          scripts/ci-apt-get update
+          scripts/ci-apt-get install -y --no-install-recommends \
+            libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev meson ninja-build libwayland-dev wayland-protocols \
+            xvfb xdotool scrot xwayland dbus dbus-daemon dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-gtk-4.0 gir1.2-atspi-2.0 python3-pyatspi python3-pil adwaita-icon-theme fonts-adwaita-sans librsvg2-common gsettings-desktop-schemas gnome-shell-common libegl1 libgl1-mesa-dri libgbm1 \
+            blueprint-compiler gettext desktop-file-utils appstream clang libclang-dev libdbus-1-dev libnfc-dev libpcsclite-dev libssl-dev libjson-glib-dev libdex-dev libsystemd-dev systemd-dev publicsuffix \
+            python3-cryptography python3-venv openssh-client openssh-server flatpak epiphany-browser gnome-control-center gnome-online-accounts gnome-keyring libdbus-glib-1-2 libasound2t64
+      - uses: $/.github/actions/ci-tool
+        with:
+          tool: gtk4-layer-shell
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      - name: Prepare a software security key
+        run: scripts/ci-passkeys-setup key
+      - name: Test the security key and the test site
+        run: |
+          shellcheck scripts/ci-passkeys-setup
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/passkeys-venv"
+          "$RUNNER_TEMP/passkeys-venv/bin/pip" install --quiet --no-deps --require-hashes \
+            --only-binary=:all: -r scripts/lib/passkeys-requirements.txt
+          "$RUNNER_TEMP/passkeys-venv/bin/python" scripts/tests/test_security_key.py
+      - uses: actions/cache/restore@v6.1.0
+        id: service-cache
+        with:
+          path: ${{ runner.temp }}/passkeys-service
+          key: passkeys-service-${{ steps.cache-platform.outputs.distro }}-${{ hashFiles('scripts/ci-passkeys-setup', 'patches/credentialsd/**') }}
+      - name: Build the passkey service
+        if: steps.service-cache.outputs.cache-hit != 'true'
+        run: scripts/ci-passkeys-setup service "$RUNNER_TEMP/passkeys-service"
+      - uses: actions/cache/save@v6.1.0
+        if: steps.service-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        with:
+          path: ${{ runner.temp }}/passkeys-service
+          key: ${{ steps.service-cache.outputs.cache-primary-key }}
+      - name: Build Tuna
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-passkeys
+          scripts/ci-passkeys-setup install "$RUNNER_TEMP/passkeys-service"
+      - name: Install the browsers
+        run: scripts/ci-passkeys-setup browsers "$RUNNER_TEMP/browsers"
+      - name: Use passkeys in a Tuna session
+        timeout-minutes: 25
+        run: |
+          "$RUNNER_TEMP/passkeys-venv/bin/python" scripts/tuna-passkeys-proof \
+            --bin-dir target/debug --artifacts "$RUNNER_TEMP/passkeys" \
+            --addon "$RUNNER_TEMP/browsers/credentialsd-helper.xpi" \
+            --firefox "$RUNNER_TEMP/browsers/firefox" --zen "$RUNNER_TEMP/browsers/zen" \
+            --chrome /usr/bin/google-chrome
+      - name: What happened in each place
+        if: ${{ !cancelled() }}
+        run: |
+          cat "$RUNNER_TEMP/passkeys/places.json" || true
+          tail -n 40 "$RUNNER_TEMP"/passkeys/*.log "$RUNNER_TEMP"/passkeys/*-screen.txt || true
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: passkeys
+          path: ${{ runner.temp }}/passkeys/
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 14 }}

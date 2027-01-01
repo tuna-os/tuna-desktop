@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""tuna-security-key: a software FIDO2 security key, for tests only.
+
+Usage: sudo scripts/tuna-security-key [--pin PIN] [--touch-after SECONDS]
+           [--untouched-while FILE] [--store FILE] [--log FILE] [--owner USER]
+           [--ready FILE]
+
+Every program that talks to USB security keys sees it (see
+scripts/lib/tuna_security_key.py). It runs until it is stopped and "touches"
+itself. Needs write access to /dev/uhid (`modprobe uhid`) and
+python3-cryptography.
+
+  --pin PIN     set this PIN (`fido2-token -S` can set one later)
+  --untouched-while FILE
+                nobody touches the key while FILE exists; a request then ends
+                with CTAP's "user action timeout" (47) after 30 seconds, or
+                when the program cancels it
+  --store FILE  keep the credentials and the PIN there across restarts
+  --log FILE    append a JSON line for each request: command, site, status
+  --owner USER  give USER, and nobody else, the key's /dev/hidraw*
+  --ready FILE  write the /dev/hidraw* path there once the key can be used
+"""
+import argparse
+import json
+import os
+import pwd
+import signal
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import tuna_security_key as key  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--pin")
+    parser.add_argument("--touch-after", type=float, default=0.5)
+    for name in ("--untouched-while", "--store", "--log", "--owner", "--ready"):
+        parser.add_argument(name)
+    args = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+    def log(entry):
+        line = json.dumps(entry)
+        print(line, flush=True)
+        if args.log:
+            with open(args.log, "a") as file:
+                file.write(line + "\n")
+
+    device = key.UhidDevice()
+    path = device.hidraw()
+    if args.owner:
+        # udev may still be setting the node up, and would undo this.
+        os.system("udevadm settle --timeout=10 >/dev/null 2>&1")
+        owner = pwd.getpwnam(args.owner)
+        os.chown(path, owner.pw_uid, owner.pw_gid)
+        os.chmod(path, 0o600)
+    transport = key.HidTransport(
+        device.receive, device.send, args.touch_after,
+        lambda: bool(args.untouched_while) and os.path.exists(args.untouched_while))
+    transport.authenticator = key.Authenticator(args.pin, args.store, transport.touch, log)
+    print(path, flush=True)
+    if args.ready:
+        Path(args.ready).write_text(path + "\n")
+    while transport.serve_one():
+        pass
+
+
+if __name__ == "__main__":
+    main()

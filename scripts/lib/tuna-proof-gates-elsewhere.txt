@@ -44,6 +44,7 @@ scripts/tuna-idle-wakeups-proof
 scripts/tuna-minimize-proof
 scripts/tuna-orca-speech-proof
 scripts/tuna-overview-swipe-stack-proof
+scripts/tuna-passkeys-proof
 scripts/tuna-read-aloud-proof
 scripts/tuna-restore-login-time-proof
 scripts/tuna-prompt-entries-proof

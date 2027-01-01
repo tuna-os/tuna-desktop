@@ -1,0 +1,604 @@
+#!/usr/bin/env python3
+"""tuna-passkeys-proof: passkeys in a nested Tuna session, with real programs.
+
+Usage: scripts/tuna-passkeys-proof --bin-dir DIR --artifacts DIR --addon XPI
+           [--firefox DIR] [--zen DIR] [--chrome BINARY] [--only PLACE ...]
+
+The security key is scripts/tuna-security-key, a HID device of the real kernel
+that every program finds for itself. The site is served here on
+http://localhost and checks each answer with python-fido2's server. In each
+browser the person clicks "Create a passkey" and then "Sign in" with the
+pointer. Needs, set up as .github/workflows/passkeys.yml does it:
+
+  - /dev/uhid and the key's /dev/hidraw* usable by the person running this;
+  - credentialsd with patches/credentialsd, tuna-passkey-host and the files in
+    share/passkeys, installed in /usr;
+  - python3-cryptography, python3-gi, fido2 (PyPI) and what scripts/tuna-agent
+    needs; for the Flatpak places xdg-native-messaging-proxy and the apps.
+
+Writes assertions.txt ("<ID> pass|fail <description>"), places.json (what
+happened in each place), key.jsonl (each request the key got) and screenshots.
+Exits 1 when a place that should work does not.
+"""
+import argparse
+import base64
+import http.server
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import warnings
+from pathlib import Path
+
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+from fido2.server import Fido2Server  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.dont_write_bytecode = True
+from tuna_agent import Desktop, Session  # noqa: E402
+from tuna_agent.session import wait_for  # noqa: E402
+
+ADDON = "credentialsd-helper@iinuwa.xyz"
+PROMPT = "credentialsd"  # in the prompt's app ID
+PROXY_PREFERENCE = 'pref("widget.use-xdg-desktop-portal.native-messaging-proxy", 2);\n'
+PREFERENCES = {
+    "browser.aboutwelcome.enabled": False, "browser.preonboarding.enabled": False,
+    "termsofuse.bypassNotification": True, "zen.welcome-screen.seen": True,
+    "datareporting.policy.dataSubmissionPolicyBypassNotification": True,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.shell.checkDefaultBrowser": False, "browser.sessionstore.resume_from_crash": False,
+}
+PAGE = """<!doctype html><meta charset=utf-8><title>Passkey test site</title>
+<style>html,body{height:100%%;margin:0}button{width:100%%;height:100%%;font:28px sans-serif;
+border:0;background:#dbeafe}</style><button>Create a passkey</button><script>
+const place = %s, button = document.querySelector("button");
+const text = data => btoa(String.fromCharCode(...new Uint8Array(data)))
+  .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const bytes = data => Uint8Array.from(
+  atob(data.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+const post = (path, body) => fetch(path, {method: "POST", body: JSON.stringify({place, ...body})});
+post("/hello", {passkeys: typeof PublicKeyCredential === "function" && !!navigator.credentials,
+                agent: navigator.userAgent});
+let step = "create";
+button.onclick = async () => {
+  button.textContent = "Waiting for the security key";
+  const body = {step};
+  try {
+    const options = await (await post("/options", {step})).json(), key = options.publicKey;
+    key.challenge = bytes(key.challenge);
+    if (key.user) key.user.id = bytes(key.user.id);
+    for (const entry of key.allowCredentials || []) entry.id = bytes(entry.id);
+    const made = await navigator.credentials[step](options), response = made.response;
+    body.id = text(made.rawId);
+    for (const name of ["clientDataJSON", "attestationObject", "authenticatorData", "signature"])
+      if (response[name]) body[name] = text(response[name]);
+  } catch (error) { body.error = `${error.name}: ${error.message}`; }
+  const verdict = await (await post("/result", body)).json();
+  button.textContent = verdict.ok ? (step === "create" ? "Sign in" : "Signed in") : verdict.error;
+  if (verdict.ok) step = "get";
+};
+</script>"""
+
+
+def require(condition, words):
+    if not condition:
+        raise AssertionError(words)
+
+
+def encoded(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class Site:
+    """The website. It keeps one account per place."""
+
+    def __init__(self):
+        self.visits, self.results, self.states, self.accounts = {}, {}, {}, {}
+        self.verification, self.token = "discouraged", os.urandom(16).hex()
+        site = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 - http.server's name
+                place = self.path.strip("/")
+                found = place.replace("-", "").isalnum()
+                self.answer(200 if found else 404, "text/html; charset=utf-8",
+                            (PAGE % json.dumps(place)).encode() if found else b"")
+
+            def do_POST(self):  # noqa: N802
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path.endswith("/login/v2"):
+                    reply = site.login_flow()
+                elif self.path == "/poll":
+                    reply = site.app_password(raw)
+                else:
+                    reply = {"/hello": site.hello, "/options": site.options,
+                             "/result": site.result}[self.path](json.loads(raw))
+                self.answer(200 if reply is not None else 404, "application/json",
+                            json.dumps(reply or {}).encode())
+
+            def answer(self, status, kind, body):
+                self.send_response(status)
+                self.send_header("Content-Type", kind)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.handle_error = lambda *_: None
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.origin = f"http://localhost:{self.server.server_port}"
+        self.party = Fido2Server({"id": "localhost", "name": "Passkey test site"},
+                                 verify_origin=lambda origin: origin == self.origin)
+
+    def hello(self, body):
+        self.visits[body["place"]] = body
+        return {}
+
+    def options(self, body):
+        place, step = body["place"], body["step"]
+        if step == "create":
+            _, state = self.party.register_begin(
+                {"id": place.encode(), "name": "ada", "displayName": "Ada"},
+                user_verification=self.verification)
+            key = {"rp": {"id": "localhost", "name": "Passkey test site"},
+                   "user": {"id": encoded(place.encode()), "name": "ada", "displayName": "Ada"},
+                   "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
+                   "authenticatorSelection": {"userVerification": self.verification}}
+        else:
+            known = self.accounts[place]
+            _, state = self.party.authenticate_begin([known], user_verification=self.verification)
+            key = {"rpId": "localhost", "userVerification": self.verification,
+                   "allowCredentials": [{"type": "public-key",
+                                         "id": encoded(known.credential_id)}]}
+        self.states[place] = state
+        return {"publicKey": {**key, "challenge": state["challenge"], "timeout": 60000}}
+
+    # Nextcloud's Login Flow v2, by which Online Accounts signs in: a page for
+    # the browser, and an app password once the person is signed in there.
+    def login_flow(self):
+        return {"poll": {"token": self.token, "endpoint": f"{self.origin}/poll"},
+                "login": f"{self.origin}/online-account"}
+
+    def app_password(self, body):
+        if body != f"token={self.token}".encode() or \
+                self.results.get(("online-account", "get")) != "ok":
+            return None
+        return {"server": self.origin, "loginName": "ada", "appPassword": "only-for-this-test"}
+
+    def result(self, body):
+        place, step = body["place"], body["step"]
+        error = body.get("error")
+        if not error:
+            answer = {"id": body["id"], "rawId": body["id"], "type": "public-key", "response": {
+                name: body[name] for name in ("clientDataJSON", "attestationObject",
+                                              "authenticatorData", "signature") if name in body}}
+            try:
+                if step == "create":
+                    self.accounts[place] = self.party.register_complete(
+                        self.states.pop(place), answer).credential_data
+                else:
+                    self.party.authenticate_complete(
+                        self.states.pop(place), [self.accounts[place]], answer)
+            except Exception as problem:  # noqa: BLE001 - any refusal is the verdict
+                error = f"refused by the site: {type(problem).__name__}: {problem}"
+        self.results[place, step] = error or "ok"
+        return {"ok": not error, "error": error}
+
+
+class Proof:
+    def __init__(self, args, work):
+        self.args, self.artifacts, self.work = args, args.artifacts, work
+        self.site, self.desktop, self.key, self.children = Site(), None, None, []
+        self.key_log = self.artifacts / "key.jsonl"
+        self.key_log.write_text("")
+        self.places, self.browser_window = {}, None
+
+    def start(self):
+        self.default_browser()
+        self.desktop = Desktop(Session.start("passkeys", bin_dir=self.args.bin_dir))
+        self.env = self.desktop.session.env
+        self.plug_in()
+
+    def default_browser(self):
+        """Firefox with the add-on, for the programs that open a page."""
+        home = Session.directory("passkeys") / "home"
+        config, applications = home / ".config", home / ".local/share/applications"
+        config.mkdir(parents=True)
+        applications.mkdir(parents=True)
+        if not self.args.firefox:
+            return
+        argv, _ = self.gecko("online-account", self.args.firefox, "firefox", True)
+        (config / "mimeapps.list").write_text("[Default Applications]\n" + "".join(
+            f"{kind}=passkeys-proof.desktop\n"
+            for kind in ("text/html", "x-scheme-handler/http", "x-scheme-handler/https")))
+        (applications / "passkeys-proof.desktop").write_text(
+            "[Desktop Entry]\nType=Application\nName=Firefox\n"
+            f"Exec={shlex.join(map(str, argv))} %u\n"
+            "MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n")
+
+    def plug_in(self, *options):
+        """Plug the security key in, in place of the one that is."""
+        if self.key:
+            self.end(self.key)
+        ready = self.work / "key-ready"
+        ready.unlink(missing_ok=True)
+        self.key = self.spawn("key", [
+            sys.executable, str(ROOT / "scripts/tuna-security-key"), "--touch-after", "2",
+            "--log", str(self.key_log), "--ready", str(ready), *options])
+        require(wait_for(lambda: ready.exists() and os.access(ready.read_text().strip(),
+                                                              os.R_OK | os.W_OK), 15, 0.1),
+                "the security key never became usable")
+
+    def spawn(self, name, argv, **environment):
+        with open(self.artifacts / f"{name}.log", "ab") as log:
+            child = subprocess.Popen(list(map(str, argv)), env={**self.env, **environment},
+                                     stdin=subprocess.DEVNULL, stdout=log,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+        self.children.append(child)
+        return child
+
+    @staticmethod
+    def end(child):
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(child.pid, number)
+            except ProcessLookupError:
+                return
+            try:
+                child.wait(5)
+            except subprocess.TimeoutExpired:
+                continue
+
+    def stop(self):
+        for child in reversed(self.children):
+            self.end(child)
+        directory = Session.directory("passkeys")
+        for name in ("session.log", "keeper.log", "state.json"):
+            if (directory / name).exists():
+                shutil.copy(directory / name, self.artifacts)
+        if self.desktop and self.desktop.session.alive():
+            self.desktop.close()
+
+    # -- browsers -------------------------------------------------------------
+
+    def profile(self, place):
+        """A Firefox profile without first-run pages."""
+        profile = self.work / f"profile-{place}"
+        profile.mkdir()
+        (profile / "user.js").write_text("".join(
+            f"user_pref({json.dumps(name)}, {json.dumps(value)});\n"
+            for name, value in PREFERENCES.items()))
+        return profile
+
+    def addon(self, directory, seen_at, wanted):
+        """Put the add-on's policy, or none, in `directory`. The browser has
+        the add-on once it starts, as if the person had added it."""
+        directory.mkdir(parents=True, exist_ok=True)
+        policies = {"DontCheckDefaultBrowser": True}
+        if wanted:
+            shutil.copy(self.args.addon, directory / "credentialsd-helper.xpi")
+            policies["ExtensionSettings"] = {ADDON: {
+                "installation_mode": "normal_installed",
+                "install_url": f"file://{seen_at}/credentialsd-helper.xpi"}}
+        (directory / "policies.json").write_text(json.dumps({"policies": policies}))
+
+    def gecko(self, place, install, program, addon):
+        distribution = install / "distribution"
+        self.addon(distribution, distribution, addon)
+        return [install / program, "--no-remote", "--profile", self.profile(place)], {
+            "MOZ_ENABLE_WAYLAND": "1", "MOZ_CRASHREPORTER_DISABLE": "1"}
+
+    def flatpak_gecko(self, place, app, folder):
+        """The app as Ohio sets it up: its system configuration is an
+        extension of the app, which the workflow lets us write."""
+        config = Path(f"/var/lib/flatpak/extension/{app}.systemconfig/{os.uname().machine}/stable")
+        self.addon(config / "policies", f"/app/etc/{folder}/policies", True)
+        (config / "defaults/pref").mkdir(parents=True, exist_ok=True)
+        (config / "defaults/pref/99-tuna.js").write_text(PROXY_PREFERENCE)
+        return ["flatpak", "run", f"--filesystem={self.work}", app, "--no-remote", "--profile",
+                self.profile(place)], {}
+
+    def firefox(self, place):
+        return self.gecko(place, self.args.firefox, "firefox", True)
+
+    def firefox_alone(self, place):
+        return self.gecko(place, self.args.firefox, "firefox", False)
+
+    def zen(self, place):
+        return self.gecko(place, self.args.zen, "zen", True)
+
+    def firefox_flatpak(self, place):
+        return self.flatpak_gecko(place, "org.mozilla.firefox", "firefox")
+
+    def zen_flatpak(self, place):
+        return self.flatpak_gecko(place, "app.zen_browser.zen", "zen")
+
+    def chrome(self, place):
+        return [self.args.chrome, "--no-first-run", "--no-default-browser-check",
+                "--password-store=basic", "--disable-gpu", "--ozone-platform=wayland",
+                "--disable-background-networking", f"--user-data-dir={self.work / place}"], {}
+
+    def epiphany(self, place):
+        return ["epiphany", "--private-instance"], {
+            "WEBKIT_DISABLE_COMPOSITING_MODE": "1"}
+
+    # -- what the person does -------------------------------------------------
+
+    def prompt(self):
+        """The desktop's passkey prompt, when it is open."""
+        return next((w for w in self.desktop.windows() if PROMPT in (w["app_id"] or "")), None)
+
+    def key_requests(self):
+        return [json.loads(line) for line in self.key_log.read_text().splitlines()]
+
+    def record_screen(self, place):
+        (self.artifacts / f"{place}-screen.txt").write_text(self.desktop.snapshot())
+
+    def request(self, place, step, desktop_prompt, pin=None):
+        """One click in the page, and what came of it."""
+        # The last prompt says "Done!" for a moment, above the page's button.
+        require(wait_for(lambda: not self.prompt(), 15, 0.1),
+                f"{step} in {place}: the last prompt never closed")
+        before = len(self.key_requests())
+        window = next(w for w in self.desktop.windows() if w["id"] == self.browser_window)
+        x, y, width, height = window["rect"]
+        self.desktop.click(f"{x + width // 2},{y + height * 2 // 3}")
+        seen, typed, end = None, False, time.monotonic() + 50
+        while (place, step) not in self.site.results and time.monotonic() < end:
+            if seen is None and (opened := self.prompt()):
+                self.desktop.settle()
+                seen = opened["app_id"]
+                self.desktop.screenshot(self.artifacts / f"{place}-{step}.png")
+            if pin and seen and not typed:
+                # The prompt puts the focus in its PIN field.
+                if self.desktop.find("text box", app=PROMPT):
+                    self.desktop.type(pin)
+                    self.desktop.key("Return")
+                    typed = True
+            time.sleep(0.1)
+        self.desktop.screenshot(self.artifacts / f"{place}-{step}-after.png")
+        result = self.site.results.get((place, step), "the page never answered")
+        if result != "ok":
+            self.record_screen(place)
+        used = [e for e in self.key_requests()[before:] if e.get("rp") == "localhost"]
+        self.places[place][step] = {"result": result, "prompt": seen, "key": used}
+        require(result == "ok", f"{step} in {place}: {result}")
+        wanted = "make-credential" if step == "create" else "get-assertion"
+        require(any(e["command"] == wanted and e["status"] == 0 for e in used),
+                f"{step} in {place} did not use the security key: {used}")
+        require(bool(seen) == desktop_prompt,
+                f"{step} in {place}: the desktop's prompt {'never' if desktop_prompt else ''} opened")
+        if pin:
+            require(typed and used[-1].get("pin"), f"{step} in {place} went without the PIN")
+
+    def visit(self, place, browser):
+        """Open the site in the browser and wait until it is on screen."""
+        known = {w["id"] for w in self.desktop.windows()}
+        argv, environment = browser(self, place)
+        child = self.spawn(place, [*argv, f"{self.site.origin}/{place}"], **environment)
+        self.places[place] = {"command": shlex.join(map(str, argv))}
+
+        def shown():
+            require(child.poll() is None or place in self.site.visits,
+                    f"{place} ended with status {child.returncode}")
+            new = [w for w in self.desktop.windows() if w["id"] not in known]
+            return new[0]["id"] if new and place in self.site.visits else None
+
+        self.browser_window = wait_for(shown, 90, 0.3)
+        if not self.browser_window:
+            self.desktop.screenshot(self.artifacts / f"{place}-stuck.png")
+        require(self.browser_window, f"{place} never showed the site")
+        self.desktop.settle()
+        time.sleep(2)  # the add-on's page script comes with the page, its background later
+        self.places[place].update(self.site.visits[place])
+        return child
+
+    def works(self, place, browser, desktop_prompt, pin=None):
+        child = self.visit(place, browser)
+        try:
+            for step in ("create", "get"):
+                self.request(place, step, desktop_prompt, pin)
+        finally:
+            self.close(child)
+
+    def close(self, child):
+        self.end(child)
+        for app in ("org.mozilla.firefox", "app.zen_browser.zen"):
+            subprocess.run(["flatpak", "kill", app], env=self.env, capture_output=True,
+                           check=False) if shutil.which("flatpak") else None
+        wait_for(lambda: not self.desktop.windows(), 10, 0.2)
+
+    def with_pin(self, place, browser, desktop_prompt):
+        self.plug_in("--pin", "271828")
+        self.site.verification = "required"
+        try:
+            self.works(place, browser, desktop_prompt, "271828")
+        finally:
+            self.site.verification = "discouraged"
+            self.plug_in()
+
+    def cannot_yet(self, place, browser, _desktop_prompt):
+        """A browser without passkeys. Fails once it has them: then it
+        belongs with the others, and in docs/passkeys.md."""
+        child = self.visit(place, browser)
+        try:
+            self.desktop.screenshot(self.artifacts / f"{place}.png")
+            require(not self.site.visits[place]["passkeys"],
+                    f"{place} has passkeys now: test them, and update docs/passkeys.md")
+        finally:
+            self.close(child)
+
+    def online_account(self, place, *_):
+        """Settings adds a Nextcloud account, whose sign-in page is the site."""
+        self.places[place] = {}
+        # firefox-alone took the add-on out of the install they share.
+        distribution = self.args.firefox / "distribution"
+        self.addon(distribution, distribution, True)
+        keyring = subprocess.run(
+            ["gnome-keyring-daemon", "--daemonize", "--unlock", "--components=secrets"],
+            env=self.env, input="passkeys", capture_output=True, text=True, timeout=20, check=False)
+        require(keyring.returncode == 0, f"gnome-keyring-daemon: {keyring.stderr}")
+        # The plain monitor says "online" on a machine without NetworkManager.
+        settings = self.spawn("settings", ["gnome-control-center", "online-accounts"],
+                              XDG_CURRENT_DESKTOP="GNOME", GIO_USE_NETWORK_MONITOR="base")
+        try:
+            self.desktop.wait("list item:Nextcloud", timeout=40)
+            self.desktop.click("list item:Nextcloud")
+            self.desktop.wait("text box:Server Address", timeout=40)
+            self.desktop.fill("text box:Server Address", self.site.origin)
+            self.desktop.settle()
+            known = {w["id"] for w in self.desktop.windows()}
+            self.desktop.screenshot(self.artifacts / f"{place}-settings.png")
+            self.desktop.expect("button:Sign In", state="sensitive", timeout=15)
+            self.desktop.click("button:Sign In")
+
+            def opened():
+                new = [w for w in self.desktop.windows() if w["id"] not in known]
+                return new[0]["id"] if new and place in self.site.visits else None
+
+            self.browser_window = wait_for(opened, 60, 0.3)
+            require(self.browser_window, "Settings opened no sign-in page in the browser")
+            self.desktop.settle()
+            time.sleep(2)
+            self.request(place, "create", True)
+            self.request(place, "get", True)
+            added = wait_for(self.accounts, 30, 0.5)
+            self.desktop.screenshot(self.artifacts / f"{place}-added.png")
+            require(added, "no account was added")
+        except Exception:
+            self.desktop.screenshot(self.artifacts / f"{place}-stuck.png")
+            self.record_screen(place)
+            raise
+        finally:
+            self.close(settings)
+            subprocess.run(["pkill", "-f", str(self.work / f"profile-{place}")], check=False)
+
+    def accounts(self):
+        """Whether Online Accounts holds the account."""
+        listed = self.desktop.session.run([
+            "gdbus", "call", "--session", "--dest", "org.gnome.OnlineAccounts",
+            "--object-path", "/org/gnome/OnlineAccounts",
+            "--method", "org.freedesktop.DBus.ObjectManager.GetManagedObjects"]).stdout
+        return "'ProviderType': <'owncloud'>" in listed and "ada@localhost" in listed
+
+    def ssh(self, place, *_):
+        """OpenSSH with a key on the security key, against a server here."""
+        self.places[place] = {}
+        directory = self.work / "ssh"
+        directory.mkdir(mode=0o700)
+        host, user = directory / "host", directory / "user"
+
+        def run(*argv, timeout=40):
+            done = subprocess.run(list(map(str, argv)), env=self.env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=timeout, check=False)
+            self.places[place][Path(argv[0]).name + argv[1]] = done.stdout + done.stderr
+            return done
+
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", host)
+        made = run("ssh-keygen", "-q", "-t", "ecdsa-sk", "-N", "", "-f", user)
+        require(made.returncode == 0, f"ssh-keygen: {made.stderr}")
+        keys = directory / "authorized_keys"
+        shutil.copy(f"{user}.pub", keys)
+        port = 20000 + os.getpid() % 20000
+        config = directory / "sshd_config"
+        config.write_text(
+            f"ListenAddress 127.0.0.1\nPort {port}\nHostKey {host}\nAuthorizedKeysFile {keys}\n"
+            "StrictModes no\nUsePAM no\nPidFile none\nAuthenticationMethods publickey\n")
+        self.spawn("sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", config])
+        before = len(self.key_requests())
+        done = None
+
+        def signed_in():
+            nonlocal done
+            done = run("ssh", "-F", "none", "-p", port, "-i", user, "-o", "IdentitiesOnly=yes",
+                       "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                       "127.0.0.1", "echo signed-in")
+            return done.stdout.strip() == "signed-in"
+
+        require(wait_for(signed_in, 30, 1), f"ssh: {done.stderr}")
+        require(any(e["command"] == "get-assertion" and e["status"] == 0
+                    for e in self.key_requests()[before:]), "ssh did not use the security key")
+
+
+SAVED = "creates a passkey on the security key and signs in with it"
+PLACES = {
+    "firefox": ("G-PASSKEYS-FIREFOX", Proof.works, Proof.firefox, True,
+                f"Firefox with the add-on {SAVED}, through the desktop's prompt"),
+    "firefox-pin": ("G-PASSKEYS-PIN", Proof.with_pin, Proof.firefox, True,
+                    "With a security key that has a PIN, the desktop's prompt takes the PIN and the "
+                    "site sees a verified person"),
+    "firefox-alone": ("G-PASSKEYS-FIREFOX-ALONE", Proof.works, Proof.firefox_alone, False,
+                      f"Firefox without the add-on {SAVED}, without the desktop's prompt"),
+    "firefox-flatpak": ("G-PASSKEYS-FIREFOX-FLATPAK", Proof.works, Proof.firefox_flatpak, True,
+                        f"Flatpak Firefox with the add-on {SAVED}, through the desktop's prompt"),
+    "zen": ("G-PASSKEYS-ZEN", Proof.works, Proof.zen, True,
+            f"Zen with the add-on {SAVED}, through the desktop's prompt"),
+    "zen-flatpak": ("G-PASSKEYS-ZEN-FLATPAK", Proof.works, Proof.zen_flatpak, True,
+                    f"Flatpak Zen with the add-on {SAVED}, through the desktop's prompt"),
+    "online-account": ("G-PASSKEYS-ONLINE-ACCOUNT", Proof.online_account, None, True,
+                       "Settings adds a Nextcloud account whose sign-in page, in the default "
+                       "browser, takes a passkey"),
+    "chrome": ("G-PASSKEYS-CHROME", Proof.works, Proof.chrome, False,
+               f"Chrome {SAVED}, with its own prompt"),
+    "epiphany": ("G-PASSKEYS-WEBKIT", Proof.cannot_yet, Proof.epiphany, False,
+                 "GNOME Web offers sites no passkeys, as docs/passkeys.md says"),
+    "ssh": ("G-PASSKEYS-SSH", Proof.ssh, None, False,
+            "OpenSSH makes a key on the security key and signs in to a server with it"),
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("--bin-dir", "--artifacts", "--addon"):
+        parser.add_argument(name, type=Path, required=True)
+    for name in ("--firefox", "--zen", "--chrome"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--only", nargs="+", choices=PLACES, default=list(PLACES))
+    args = parser.parse_args()
+    args.bin_dir, args.artifacts = args.bin_dir.resolve(), args.artifacts.resolve()
+    args.artifacts.mkdir(parents=True, exist_ok=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    lines = []
+    with tempfile.TemporaryDirectory(prefix="tuna-passkeys-", ignore_cleanup_errors=True) as work:
+        os.environ["TUNA_AGENT_HOME"] = str(Path(work) / "agent")
+        proof, started = Proof(args, Path(work)), True
+        try:
+            try:
+                proof.start()
+            except Exception:  # noqa: BLE001 - a setup failure fails every gate
+                traceback.print_exc()
+                started = False
+            for place in args.only:
+                ident, step, browser, prompt, words = PLACES[place]
+                verdict = "fail"
+                if started:
+                    try:
+                        step(proof, place, browser, prompt)
+                        verdict = "pass"
+                    except Exception as problem:  # noqa: BLE001 - each place has its verdict
+                        traceback.print_exc()
+                        proof.places.setdefault(place, {})["problem"] = str(problem)
+                lines.append(f"{ident} {verdict} {words}")
+                print(lines[-1], flush=True)
+        finally:
+            (args.artifacts / "assertions.txt").write_text("".join(f"{line}\n" for line in lines))
+            (args.artifacts / "places.json").write_text(json.dumps(proof.places, indent=2))
+            proof.stop()
+    return int(any(" fail " in line for line in lines))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

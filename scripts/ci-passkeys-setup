@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# ci-passkeys-setup — prepare a throwaway Ubuntu machine for scripts/tuna-passkeys-proof.
+#
+#   scripts/ci-passkeys-setup key         /dev/uhid for a software security key
+#   scripts/ci-passkeys-setup service DIR build credentialsd and the native messaging proxy into DIR
+#   scripts/ci-passkeys-setup install DIR install them, and the built tuna-passkey-host, in /
+#   scripts/ci-passkeys-setup browsers DIR  Firefox, Zen and the add-on in DIR, and both Flatpaks
+#
+# It opens every security key to every user and lets any program make user
+# namespaces. Do not run it on a computer you use.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+CREDENTIALSD=e6a1c980ac84880be46de3b3f6600a868c34fe11
+# v0.20.4, the oldest credentialsd accepts; Ubuntu 26.04 has 0.19.
+BLUEPRINT=31b62c24a72c1670d2d93dcdf2d130f1ae12778e
+PROXY=6ed8dc156702494471e7dab4c03b9bdbe48d4573
+FIREFOX_VERSION=162.0
+FIREFOX_SHA256=3cd015b2a42a2ae679680bfc711c3fcc1e18efc76c0c1a91e3a020b5a1747c03
+ZEN_VERSION=1.28b
+ZEN_SHA256=40c8bf8ca5027dec36fdaaacf455b773d1957685e8b5c620f2f5c3e15c596da4
+ADDON_SHA256=921a0a15b0ac0a0fd83b56c2a98f646135554373ba28a1e05c1f60dfbca133d2
+
+fetch_commit() { # URL COMMIT DIRECTORY
+  git init -q "$3"
+  git -C "$3" fetch -q --depth 1 "$1" "$2"
+  git -C "$3" checkout -q FETCH_HEAD
+}
+
+download() { # URL SHA256 FILE
+  curl -fsSL --retry 3 -o "$3" "$1"
+  echo "$2  $3" | sha256sum --check --quiet
+}
+
+case ${1:?usage: ci-passkeys-setup key|service|install|browsers [DIR]} in
+  key)
+    # Hosted runners keep uhid in a package of its own.
+    sudo modprobe uhid || {
+      "$root/scripts/ci-apt-get" install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+      sudo modprobe uhid
+    }
+    echo 'KERNEL=="hidraw*", MODE="0666"' | sudo tee /etc/udev/rules.d/99-tuna-test-key.rules >/dev/null
+    sudo udevadm control --reload
+    sudo chmod 666 /dev/uhid
+    # Unpacked browsers have no AppArmor profile, which Ubuntu wants for a sandbox.
+    sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+    ;;
+  service)
+    out=$(realpath -m "${2:?}") build=$(mktemp -d)
+    trap 'rm -rf "$build"' EXIT
+    fetch_commit https://github.com/GNOME/blueprint-compiler "$BLUEPRINT" "$build/blueprint"
+    meson setup "$build/b" "$build/blueprint" --prefix="$build/tools"
+    meson install -C "$build/b"
+    export PATH=$build/tools/bin:$PATH
+    fetch_commit https://github.com/linux-credentials/credentialsd "$CREDENTIALSD" "$build/credentialsd"
+    for patch in "$root"/patches/credentialsd/*.patch; do
+      git -C "$build/credentialsd" apply "$patch"
+    done
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
+      meson setup "$build/c" "$build/credentialsd" --prefix=/usr --libdir=lib \
+      -Dcargo_home="$HOME/.cargo" -Dcargo_locked=true \
+      -Dfeature_web_extension=disabled -Dfeature_demo_client=disabled
+    CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_OPT_LEVEL=1 \
+      DESTDIR=$out meson install -C "$build/c"
+    fetch_commit https://github.com/flatpak/xdg-native-messaging-proxy "$PROXY" "$build/proxy"
+    meson setup "$build/p" "$build/proxy" --prefix=/usr -Dsystemd-user-unit-dir=/usr/lib/systemd/user
+    DESTDIR=$out meson install -C "$build/p"
+    ;;
+  install)
+    sudo cp -a --no-preserve=ownership "${2:?}/." /
+    sudo glib-compile-schemas /usr/share/glib-2.0/schemas
+    sudo install -Dm0755 "${CARGO_TARGET_DIR:-$root/target}/debug/tuna-passkey-host" /usr/libexec/tuna-passkey-host
+    sudo install -Dm0644 -t /usr/lib/mozilla/native-messaging-hosts "$root"/share/passkeys/*.json
+    sudo install -Dm0644 -t /usr/share/applications "$root"/share/passkeys/*.desktop
+    ;;
+  browsers)
+    out=$(realpath -m "${2:?}")
+    mkdir -p "$out"
+    cd "$out"
+    mozilla=https://archive.mozilla.org/pub/firefox/releases/$FIREFOX_VERSION
+    download "$mozilla/linux-x86_64/en-US/firefox-$FIREFOX_VERSION.tar.xz" "$FIREFOX_SHA256" firefox.tar.xz
+    download "https://github.com/zen-browser/desktop/releases/download/$ZEN_VERSION/zen.linux-x86_64.tar.xz" "$ZEN_SHA256" zen.tar.xz
+    download "https://github.com/linux-credentials/credentialsd/releases/download/v0.4.0/credentialsd-helper%40iinuwa.xyz-0.2.0.xpi" "$ADDON_SHA256" credentialsd-helper.xpi
+    for browser in firefox zen; do
+      tar -xf $browser.tar.xz
+      rm $browser.tar.xz
+    done
+    # Flathub's current versions: what people get.
+    sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    for app in org.mozilla.firefox app.zen_browser.zen; do
+      sudo flatpak install -y --noninteractive flathub $app
+      sudo install -d -o "$USER" "/var/lib/flatpak/extension/$app.systemconfig/$(uname -m)/stable"
+    done
+    # As Ohio does for both (elements/tuna/zen-native-messaging.bst there).
+    sudo flatpak override --talk-name=org.freedesktop.NativeMessagingProxy org.mozilla.firefox
+    sudo flatpak override --talk-name=org.freedesktop.NativeMessagingProxy app.zen_browser.zen
+    flatpak list --app --columns=application,version
+    ;;
+  *) echo "ci-passkeys-setup: unknown step $1" >&2; exit 2 ;;
+esac
