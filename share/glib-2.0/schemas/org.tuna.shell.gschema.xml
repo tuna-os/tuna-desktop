@@ -2001,7 +2001,7 @@
   </schema>
   <schema id="org.tuna.desktop.session" path="/org/tuna/desktop/session/">
     <key name="app-restore" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Reopen apps after login</summary>
       <description>
         Relaunch the apps that were open at logout, through gnome-session
@@ -2009,12 +2009,12 @@
         call. While on, the session manager reports RestoreSupported, so
         GNOME Settings shows "Reopen Windows After Login" (the
         org.gnome.desktop.session save-restore key). Read when the session
-        starts. Off by default: gnome-session 51 has this feature switched
-        off, so GNOME 51 reopens no apps.
+        starts. GNOME 51 reopens no apps: gnome-session 51 has this feature
+        switched off.
       </description>
     </key>
     <key name="restore-windows" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Bring windows back after logout and reboot</summary>
       <description>
         Reopen the apps that were open and put their windows where they

@@ -14,6 +14,10 @@ from that same store, with its own monitors.xml, and reconnects the client
 with its session id. In every case both windows must also take a pointer
 click.
 
+A failed run leaves failure.json (the stage, the exception and the compositor's
+state before teardown); the compositor logs pointer button delivery
+(TUNA_POINTER_TRACE).
+
   G-SESSION-RESTORE-OUTPUTS-BOTH     both outputs as before: each window
                                      comes back where it was
   G-SESSION-RESTORE-OUTPUTS-MISSING  B unplugged: `home` comes back where it
@@ -40,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parent.parent
 STRESS = ROOT / "scripts/tuna-hotplug-stress"
@@ -82,11 +87,12 @@ def run(out):
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config), XDG_DATA_HOME=str(out / "data"),
                XDG_STATE_HOME=str(out / "state-home"), GSETTINGS_BACKEND="keyfile", LIBSEAT_BACKEND="seatd",
-               TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state_path))
+               TUNA_XWAYLAND="0", TUNA_COMPOSITOR_STATE=str(state_path), TUNA_POINTER_TRACE="1")
     vkms = stress.Vkms()
     system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
     processes, logs, receipt, passed = [], [], {}, []
     seatd = seat = dbus_pid = compositor = None
+    stage = "setup"
 
     def launch(command, name, child_env=None):
         log = (out / f"{name}.log").open("w")
@@ -126,15 +132,21 @@ def run(out):
         def step(delta):
             return max(-60, min(60, int(delta / 3) or (delta > 0) - (delta < 0)))
 
+        def position():
+            return state().get("pointer_position")
+
         def there():
-            pos = state().get("pointer_position")
-            if not pos:
-                send("move 1 0")
-                return False
-            dx, dy = x - pos[0], y - pos[1]
-            if abs(dx) <= 4 and abs(dy) <= 4:
-                return True
-            send(f"move {step(dx)} {step(dy)}")
+            pos = position()
+            if pos and abs(x - pos[0]) <= 4 and abs(y - pos[1]) <= 4:
+                # A reading can trail the mouse: motion still queued would
+                # carry the pointer on, and the press would land there.
+                time.sleep(0.3)
+                return position() == pos
+            send(f"move {step(x - pos[0])} {step(y - pos[1])}" if pos else "move 1 0")
+            # One step at a time: wait for this one before sizing the next.
+            deadline = time.monotonic() + 1
+            while position() == pos and time.monotonic() < deadline:
+                time.sleep(0.02)
             return False
         wait_for(f"the pointer at {x},{y}", there)
 
@@ -149,7 +161,8 @@ def run(out):
 
     def start(name, layout, *client_args):
         """A compositor on `layout`, [(connector, x, scale, primary)], and the client."""
-        nonlocal compositor
+        nonlocal compositor, stage
+        stage = name
         body = "".join(
             f"<logicalmonitor><x>{x}</x><y>0</y><scale>{scale!r}</scale>"
             f"<primary>{'yes' if primary else 'no'}</primary>"
@@ -182,15 +195,15 @@ def run(out):
             raise RuntimeError(f"compositor exited with {code} on SIGTERM")
         client.wait(timeout=10)
 
-    def drag(number, left, top):
-        """Press on the window and carry its top left corner to (left, top):
-        the client starts a move, as a header-bar drag does."""
-        x, y = window(number)["rect"][:2]
-        point(x + 20, y + 20)
+    def drag(report, label, number, left, top):
+        """Press in the middle of the window and carry its top left corner to
+        (left, top): the client starts a move, as a header-bar drag does."""
+        x, y, w, h = window(number)["rect"]
+        point(x + w // 2, y + h // 2)
         send("press")
-        time.sleep(0.2)
-        point(left + 20, top + 20)
-        time.sleep(0.2)
+        wait_for(f"the client's {label} window takes the press and asks to move",
+                 lambda: f"move {label}" in read(report).get("events", []), 10)
+        point(left + w // 2, top + h // 2)
         send("release")
 
     def click(number):
@@ -258,17 +271,17 @@ def run(out):
 
         away = wait_for("a focused window", lambda: window(state().get("focused")))["id"]
         home = next(w["id"] for w in windows() if w["id"] != away)
+        names = dict(zip((w["id"] for w in windows()), ("main", "aux")))
         # `away` is on top: drag it first, which uncovers `home`.
-        drag(away, mode_width + 100, 60)
+        drag(report, names[away], away, mode_width + 100, 60)
         wait_for(f"window {away} on {b}", lambda: contains(outputs()[b]["rect"], centre(window(away)["rect"])))
         # Drag `home` until its centre is on A now and on B once A is scaled.
         _x, y, w, _h = window(home)["rect"]
-        drag(home, (scaled_width + mode_width) // 2 - w // 2, y + 120)
+        drag(report, names[home], home, (scaled_width + mode_width) // 2 - w // 2, y + 120)
         wait_for(f"window {home} dragged to the right of {a}",
                  lambda: scaled_width <= centre(window(home)["rect"])[0] < mode_width)
         time.sleep(1)
         saved = {number: window(number)["rect"] for number in (home, away)}
-        names = dict(zip((w["id"] for w in windows()), ("main", "aux")))
         stop(client)
         saved_store = store.read_bytes()
         toplevels = json.loads(saved_store)["sessions"][session]["toplevels"]
@@ -328,6 +341,11 @@ def run(out):
         case("missing", [(a, 0, 1.0, True)], missing)
         passed.append("G-SESSION-RESTORE-OUTPUTS-MISSING pass with its output unplugged a session window comes back "
                       "wholly on screen on the other and takes a click")
+    except BaseException:
+        # Before teardown: ending the client empties the window list.
+        failure = {"stage": stage, "exception": traceback.format_exc(), "state": state()}
+        (out / "failure.json").write_text(json.dumps(failure, indent=2) + "\n")
+        raise
     finally:
         # seatd runs under sudo: it is ended through it, last.
         for process in reversed(processes):

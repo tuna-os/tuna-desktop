@@ -4751,7 +4751,7 @@ jobs:
           shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
           scripts/tuna-session-restore-gtk-proof --candidate "$RUNNER_TEMP/candidate" \
             --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
-          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/build.sh
+          shellcheck scripts/tuna-session-restore-full-proof tests/session-restore-full/*.sh
           scripts/tuna-session-restore-full-proof --compositor "$RUNNER_TEMP/candidate/usr/bin/tuna-compositor" \
             --cache "$RUNNER_TEMP/tuna-session-restore-full" --artifacts session-restore-gtk-artifacts/full
           podman rmi --force localhost/tuna-session-restore-full || true
@@ -5496,8 +5496,9 @@ jobs:
     # jobs and skips this matrix.
     if: ${{ !cancelled() && !inputs.core_apps_only && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && (github.event_name != 'pull_request' || (needs.check.result == 'success' && needs.check-scripts.result == 'success' && needs.check-lint.result == 'success')) && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     # The lifecycle leg runs five boots plus the tour and all installed gates;
-    # main run 51300784687 was cancelled before finishing.
-    timeout-minutes: ${{ matrix.profile == 'lifecycle' && 90 || 60 }}
+    # main run 51300784687 was cancelled before finishing. Green runs take 78
+    # to 87 min, and run 53014343063 was cancelled at 90 with no gate failed.
+    timeout-minutes: ${{ matrix.profile == 'lifecycle' && 110 || 60 }}
     # Report-only (#1756): an outage at FlatPark or Flathub, or a suite app's
     # own bug, must not fail this job for the ledger and the other legs.
     continue-on-error: ${{ matrix.profile == 'suite-search' }}

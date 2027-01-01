@@ -19,9 +19,9 @@ publish = false
 [dependencies]
 # Every Rune line must name the same revision as rune-adwaita does (./setup checks).
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
-adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "a34aef8e28b60156f28313b7de3963abde058afd", default-features = false }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "69d14bbcd686cf9a87925e9da215d8cb5776c36a", default-features = false }
 # The settings app, built with the shell as src/bin/tuna-settings.rs.
-tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "a34aef8e28b60156f28313b7de3963abde058afd" }
+tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "69d14bbcd686cf9a87925e9da215d8cb5776c36a", features = ["window-session"] }
 tuna-agent = { path = "../crates/agent" }
 tuna-auth-prompt = { path = "../crates/auth-prompt", features = ["parts"] }
 tuna-backlight = { path = "../crates/backlight" }
@@ -71,6 +71,7 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [patch."https://github.com/anomalyco/rune"]
 rune = { path = ".deps/rune/crates/rune" }
+rune-dbus = { path = ".deps/rune/crates/rune-dbus" }
 rune-headless = { path = ".deps/rune/crates/rune-headless" }
 rune-kit-core = { path = ".deps/rune/crates/rune-kit-core" }
 

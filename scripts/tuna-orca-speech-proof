@@ -1174,6 +1174,10 @@ activities_outcome="$mouse_outcome"
 mouse_hear mouse-gamma "$gamma_x" "$gamma_y" Gamma "$gamma_left" "$gamma_top" 64 \
     "Gamma button"
 gamma_outcome="$mouse_outcome"
+# On a pass too: which toplevels share a child index in the cache a reader
+# loads is the open question of an intermittent failure (#3898). After the
+# moves, since asking can make GTK realize more objects.
+timeout 30 "$PY" "$LIB" children "$shell_pid" "$ARTIFACTS/mouse-review-children.json" 2>&1 | tail -1 || true
 mouse_review_write false
 # Orca hears of the write from the keyfile's monitor, before the signal.
 sleep 1

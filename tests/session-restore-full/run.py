@@ -2,6 +2,7 @@
 """Full session restore, inside the session-restore-full container.
 
 Usage: run.py --out DIR --compositor PATH --prefix PREFIX --share DIR --portals-conf FILE
+              [--flatpak [--flatpak-app DIR]]
 
 Each login is a new private session bus and a new tuna-compositor, nested
 on Xvfb in the scrolling layout, on the same home: state survives only on
@@ -19,10 +20,25 @@ arranges its four windows.
                       down to text typed just before the logout
   G-RESTORE-CRASH     killed, it is not relaunched at the next login, and
                       its next launch recovers the windows and their text
+  G-RESTORE-SLOW-SAVE an app too busy to save when the logout asks it to is
+                      waited for, and what was typed last is kept
+
+With --flatpak the app is a Flatpak that bundles the patched GTK, on a
+runtime with no patches, and the gates are G-RESTORE-FLATPAK-PORTAL,
+-LOGOUT, -CRASH and -SLOW-SAVE, with the stored window session also bound to the app's
+ID, and:
+
+  G-RESTORE-FLATPAK-ISOLATION  a second Flatpak given the first one's window
+                               session id and state file path gets a new,
+                               empty session and cannot read the file
+
+--flatpak-app DIR runs the app built in DIR by flatpak-builder on the
+runtime it names, which has to be installed already (gnome-app.sh).
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -42,9 +58,18 @@ parser.add_argument("--compositor", type=Path, required=True)
 parser.add_argument("--prefix", type=Path, required=True)
 parser.add_argument("--share", type=Path, required=True)
 parser.add_argument("--portals-conf", type=Path, required=True)
+parser.add_argument("--flatpak", action="store_true")
+parser.add_argument("--flatpak-app", type=Path)
+parser.add_argument("--home", type=Path, help="the user's home (default: in --out; in /home with --flatpak)")
 args = parser.parse_args()
 out = args.out
-home = out / "home"
+# A Flatpak's home holds its repository: kept out of the artifacts, and out
+# of /tmp and /var, which the sandbox replaces.
+home = args.home or (Path("/home/tuna-restore") if args.flatpak else out / "home")
+prefix_gates = "G-RESTORE-FLATPAK" if args.flatpak else "G-RESTORE"
+GATES = ["PORTAL", "LOGOUT", "CRASH", "SLOW-SAVE"] + (["ISOLATION"] if args.flatpak else [])
+INTRUDER = "org.tuna.SessionRestoreIntruder"
+RUNTIME = "org.tuna.SessionRestore.Platform"
 shutil.rmtree(home, ignore_errors=True)
 runtime = Path("/tmp/tuna-restore-full")
 shutil.rmtree(runtime, ignore_errors=True)
@@ -78,6 +103,9 @@ env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(con
            XDG_CURRENT_DESKTOP="Tuna", LIBGL_ALWAYS_SOFTWARE="1", TUNA_XWAYLAND="0",
            TUNA_COMPOSITOR_STATE=str(state), DISPLAY=":99", TUNA_SESSION_KIND="hardware",
            GDK_BACKEND="wayland", GTK_DEBUG="session-mgmt", GSK_RENDERER="cairo", GTK_A11Y="none")
+if args.flatpak:
+    env.update(XDG_DATA_DIRS=f"{data}/flatpak/exports/share:/usr/local/share:/usr/share",
+               GDK_DISABLE="gl,vulkan")
 
 # What the session bus activates, with the compositor's display.
 backend_env = f"env WAYLAND_DISPLAY={SOCKET} GDK_BACKEND=wayland"
@@ -90,9 +118,115 @@ for name, command in services.items():
     (data / "dbus-1/services" / f"{name}.service").write_text(f"[D-BUS Service]\nName={name}\nExec={command}\n")
 
 demo = args.prefix / "bin/session-restore-demo"
-(data / "applications" / f"{APP}.desktop").write_text(
-    f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
+if args.flatpak:
+    desktop_file = data / "flatpak/exports/share/applications" / f"{APP}.desktop"
+else:
+    desktop_file = data / "applications" / f"{APP}.desktop"
+    desktop_file.write_text(
+        f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={demo}\nTerminal=false\n")
 
+
+
+def flatpak_runtime(work, repo):
+    """A runtime with this container's unpatched libraries and data."""
+    platform = f"{RUNTIME}/{os.uname().machine}/1"
+    tree = work / "runtime"
+    for name in ("lib", "bin", "etc", "share"):
+        (tree / "files" / name).mkdir(parents=True)
+    (tree / "files/lib64").symlink_to("lib")
+    library_path = {"LD_LIBRARY_PATH": str(args.prefix / "lib64")}
+    for binary in (demo, args.prefix / "bin/session-probe"):
+        ldd = subprocess.check_output(["ldd", str(binary)], env=os.environ | library_path, text=True)
+        for library in re.findall(r"\s(/\S+)", ldd):
+            if not library.startswith(f"{args.prefix}/"):
+                shutil.copy(library, tree / "files/lib")
+    shutil.copy(shutil.which("ldconfig", path="/usr/sbin:/usr/bin"), tree / "files/bin/ldconfig")
+    (tree / "files/etc/ld.so.conf").touch()
+    shutil.copytree("/etc/fonts", tree / "files/etc/fonts")
+    for name in ("X11", "fontconfig", "fonts", "glib-2.0", "icons", "mime", "xkeyboard-config-2"):
+        if Path("/usr/share", name).is_dir():
+            shutil.copytree(Path("/usr/share", name), tree / "files/share" / name, symlinks=True)
+    (tree / "metadata").write_text(f"[Runtime]\nname={RUNTIME}\nruntime={platform}\nsdk={platform}\n")
+    run_long(["flatpak", "build-export", "--disable-fsync", "--runtime", "--files=files", str(repo), str(tree), "1"])
+    return platform
+
+
+def flatpak_install():
+    """The demo with the patched GTK bundled, and a second app, both holding
+    the probe, on a runtime without the patches."""
+    work = Path("/tmp/tuna-restore-flatpak-build")
+    shutil.rmtree(work, ignore_errors=True)
+    repo = work / "repo"
+    if args.flatpak_app:
+        metadata = (args.flatpak_app / "metadata").read_text()
+        platform = re.search(r"^runtime=(.+)$", metadata, re.M).group(1)
+    else:
+        platform = flatpak_runtime(work, repo)
+    for app in (APP, INTRUDER):
+        tree = work / app
+        if args.flatpak_app:
+            shutil.copytree(args.flatpak_app / "files", tree / "files", symlinks=True)
+        else:
+            (tree / "files/bin").mkdir(parents=True)
+            (tree / "files/lib").mkdir()
+            shutil.copy(args.prefix / "bin/session-probe", tree / "files/bin")
+        if app == APP and not args.flatpak_app:
+            shutil.copy(demo, tree / "files/bin")
+            gtk = args.prefix / "lib64/libgtk-4.so.1"
+            shutil.copy(gtk, tree / "files/lib/libgtk-4.so.1")
+        command = "session-probe"
+        if app == APP:
+            command = demo.name
+            export = tree / "export/share/applications"
+            export.mkdir(parents=True)
+            (export / f"{app}.desktop").write_text(
+                f"[Desktop Entry]\nType=Application\nName=Session Restore Demo\nExec={command}\nTerminal=false\n")
+        else:
+            (tree / "export").mkdir()
+        (tree / "metadata").write_text(
+            f"[Application]\nname={app}\nruntime={platform}\ncommand={command}\n"
+            "\n[Context]\nshared=ipc;\nsockets=wayland;\n")
+        run_long(["flatpak", "build-export", "--disable-fsync", str(repo), str(tree), "1"])
+    run_long(["flatpak", "remote-add", "--user", "--no-gpg-verify", "proof", f"file://{repo}"])
+    for app in (APP, INTRUDER):
+        run_long(["flatpak", "install", "--user", "-y", "--noninteractive", "proof", app])
+
+
+def check_bundled_gtk():
+    """The app runs in a sandbox and with its own GTK, not a runtime's."""
+    pid = client_pids()[0]
+    info = Path(f"/proc/{pid}/root/.flatpak-info").read_text()
+    check(f"name={APP}\n" in info, f"not in the sandbox of {APP}: {info}")
+    gtk = {line.split()[-1] for line in Path(f"/proc/{pid}/maps").read_text().splitlines() if "/libgtk-4.so" in line}
+    check(gtk and all(path.startswith("/app/") for path in gtk), f"GTK is loaded from {gtk}")
+    receipt["runtime"] = re.search(r"^runtime=(.+)$", info, re.M).group(1)
+
+
+def run_long(argv):
+    subprocess.run(argv, env=env, check=True, timeout=180, stdout=sys.stderr)
+
+
+def probe(app, *arguments):
+    """What session-probe prints from inside the sandbox of `app`."""
+    done = subprocess.run(["flatpak", "run", "--user", "--command=session-probe", app, *arguments],
+                          env=env | {"WAYLAND_DISPLAY": SOCKET}, capture_output=True, text=True, timeout=30)
+    check(done.returncode == 0, f"the probe in {app} failed: {done.stdout}{done.stderr}")
+    return done.stdout.strip()
+
+
+def window_sessions():
+    """The ids of the stored window sessions that hold windows, with the
+    sandbox each is bound to."""
+    stored = read(data / "tuna/window-sessions.json")["sessions"]
+    return {key: value.get("sandbox") for key, value in stored.items() if value.get("toplevels")}
+
+
+def state_files():
+    directory = home / ".var/app" / APP / ".local/state" if args.flatpak else state_home
+    return list(directory.glob(f"{APP}@*.state"))
+
+
+HELPERS = "xdg-desktop-portal|xdg-permission-store|xdg-document-portal|xdg-dbus-proxy"
 children, logs = [], []
 receipt = {"steps": []}
 results = {}
@@ -173,7 +307,8 @@ def client_pids():
                 cmdline = (proc / "cmdline").read_bytes().split(b"\0")
             except OSError:
                 continue
-            if cmdline and cmdline[0] == str(demo).encode():
+            # In the sandbox it is named without its directory.
+            if cmdline and cmdline[0] in (str(demo).encode(), demo.name.encode()):
                 pids.append(int(proc.name))
     return pids
 
@@ -202,7 +337,7 @@ def end_processes(daemon):
         os.kill(pid, signal.SIGKILL)
     daemon.terminate()
     daemon.wait(timeout=10)
-    subprocess.run(["pkill", "-f", "xdg-desktop-portal|xdg-permission-store|xdg-document-portal"])
+    subprocess.run(["pkill", "-f", HELPERS])
     time.sleep(1)
 
 
@@ -211,6 +346,24 @@ def logout(core, daemon):
          "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.Logout", "2"])
     check(core.wait(timeout=30) == 0, "the compositor did not end the session cleanly")
     end_processes(daemon)
+
+
+def slow_logout(core, daemon):
+    """Log out without a dialog while the app hangs for longer than the
+    session waits for anything but a save. Returns the texts it saved."""
+    pids = client_pids()
+    for pid in pids:
+        os.kill(pid, signal.SIGSTOP)
+    before = saved_texts()
+    spawn(["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path",
+           "/org/gnome/SessionManager", "--method", "org.gnome.SessionManager.Logout", "1"], "slow-logout")
+    time.sleep(2.5)
+    check(core.poll() is None, "the session ended without waiting for the app to save")
+    for pid in pids:
+        os.kill(pid, signal.SIGCONT)
+    check(core.wait(timeout=30) == 0, "the compositor did not end the session cleanly")
+    end_processes(daemon)
+    return before, saved_texts()
 
 
 def key(*keys):
@@ -246,7 +399,7 @@ def fill(title):
 
 
 def saved_texts():
-    files = list(state_home.glob(f"{APP}@*.state"))
+    files = state_files()
     check(len(files) == 1, f"one state file: {files}")
     raw = GLib.Bytes.new(files[0].read_bytes())
     doc = GLib.Variant.new_from_bytes(GLib.VariantType("(a{sv}a{sv}a(a{sv}a{sv}))"), raw, False).unpack()
@@ -257,17 +410,21 @@ success = False
 try:
     spawn(["Xvfb", ":99", "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp", "-noreset"], "xvfb")
     wait(lambda: subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0, "Xvfb")
-    run(["gsettings", "set", "org.tuna.desktop.session", "app-restore", "true"])
+    if args.flatpak:
+        flatpak_install()
     run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "scrolling"])
 
     # --- First login: a column of two and one of one, another on workspace 2.
     core, daemon = login(1)
-    spawn(["gio", "launch", str(data / "applications" / f"{APP}.desktop")], "app-1", {"WAYLAND_DISPLAY": SOCKET})
+    spawn(["gio", "launch", str(desktop_file)], "app-1", {"WAYLAND_DISPLAY": SOCKET})
     wait(lambda: len(windows()) == 1, "the first window")
     wait(lambda: "Registered with the portal" in log_of("app-1"), "GTK registers through the portal")
+    if args.flatpak:
+        check_bundled_gtk()
     check("Registered restore, " not in log_of("app-1"), "GTK also used gnome-session's API")
     wait(lambda: "registered with the portal as" in log_of("compositor-1"), "the compositor is the backend")
-    results["G-RESTORE-PORTAL"] = "the app registered through org.freedesktop.portal.SaveRestore"
+    results["PORTAL"] = ("the Flatpak, with the patched GTK bundled, registered through" if args.flatpak
+                         else "the app registered through") + " org.freedesktop.portal.SaveRestore"
     time.sleep(1)
     fill("alpha")
     key("ctrl+n")
@@ -317,8 +474,13 @@ try:
     logout(core, daemon)
     texts = saved_texts()
     check({k: v[0] for k, v in texts.items()} == typed, f"restored windows hold {texts}")
-    results["G-RESTORE-LOGOUT"] = ("relaunched at login with its four windows on their workspaces, in their "
-                                   "columns at their sizes, with their text, the last typed included")
+    if args.flatpak:
+        bound = window_sessions()
+        check(bound and all(v == {"engine": "org.flatpak", "app-id": APP} for v in bound.values()),
+              f"the window session is not bound to the app: {bound}")
+    results["LOGOUT"] = ("relaunched at login with its four windows on their workspaces, in their "
+                         "columns at their sizes, with their text, the last typed included"
+                         + (", its window session bound to its app ID" if args.flatpak else ""))
 
     # --- A crash: not relaunched, recovered on the next launch.
     core, daemon = login(3)
@@ -333,7 +495,19 @@ try:
     wait(lambda: "saved instance(s) to relaunch" in log_of("compositor-4"), "the login is read")
     time.sleep(5)
     check(not windows() and not client_pids(), "a crashed app was relaunched")
-    spawn(["gio", "launch", str(data / "applications" / f"{APP}.desktop")], "app-4", {"WAYLAND_DISPLAY": SOCKET})
+    if args.flatpak:
+        sessions = window_sessions()
+        check(len(sessions) == 1, f"one window session: {sessions}")
+        session_id, secret = next(iter(sessions)), str(state_files()[0])
+        # The other app first: a session it opened would be taken for good.
+        tried = {"session": probe(INTRUDER, "open", session_id), "state": probe(INTRUDER, "read", secret)}
+        own = {"session": probe(APP, "open", session_id), "state": probe(APP, "read", secret)}
+        receipt["steps"].append({"other app": tried, "own sandbox": own})
+        check(own == {"session": "restored", "state": "read"}, f"the probe proves nothing: {own}")
+        check(tried == {"session": "created", "state": "refused"}, f"another Flatpak got in: {tried}")
+        results["ISOLATION"] = ("a second Flatpak given the app's window session id and state file path got a "
+                                "new session and could not read the file; the app's own sandbox could do both")
+    spawn(["gio", "launch", str(desktop_file)], "app-4", {"WAYLAND_DISPLAY": SOCKET})
     wait(lambda: len(windows()) == 4, "four windows recovered", 30)
     check("reason 2" in log_of("app-4"), "the launch after a crash is not a recovery")
     time.sleep(2)
@@ -343,7 +517,23 @@ try:
     logout(core, daemon)
     texts = saved_texts()
     check({k: v[0] for k, v in texts.items()} == typed, f"recovered windows hold {texts}")
-    results["G-RESTORE-CRASH"] = "killed, it was not relaunched and its next launch recovered its windows and text"
+    results["CRASH"] = "killed, it was not relaunched and its next launch recovered its windows and text"
+
+    # --- A slow save: the new window is only in the save the logout asks for.
+    core, daemon = login(5)
+    wait(lambda: len(windows()) == 4, "relaunched after the recovery", 30)
+    time.sleep(3)
+    key("ctrl+n")
+    wait(lambda: len(windows()) == 5, "a fifth window")
+    time.sleep(1)
+    fill("echo")
+    type_text(" and the end")
+    typed["echo"] = "notes of echo and the end"
+    before, texts = slow_logout(core, daemon)
+    receipt["steps"].append({"slow_save": {"before": before, "after": texts}})
+    check(before.get("echo", ("",))[0] != typed["echo"], "an autosave came first, so this shows nothing")
+    check({k: v[0] for k, v in texts.items()} == typed, f"the slow save holds {texts}")
+    results["SLOW-SAVE"] = "hung for 2.5 s as the logout asked it to save, it was waited for and lost nothing"
     success = True
 except (AssertionError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
     receipt["failure"] = str(error)
@@ -360,7 +550,7 @@ finally:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    subprocess.run(["pkill", "-f", "xdg-desktop-portal|xdg-permission-store|xdg-document-portal"])
+    subprocess.run(["pkill", "-f", HELPERS])
     for proc in reversed(children):
         if proc.poll() is None:
             try:
@@ -372,6 +562,7 @@ finally:
     receipt["passed"] = success
     (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     with (out / "assertions.txt").open("w") as fh:
-        for gate in ("G-RESTORE-PORTAL", "G-RESTORE-LOGOUT", "G-RESTORE-CRASH"):
-            fh.write(f"{gate} {'pass' if gate in results else 'fail'} {results.get(gate, 'not reached')}\n")
+        for gate in GATES:
+            fh.write(f"{prefix_gates}-{gate} {'pass' if gate in results else 'fail'} "
+                     f"{results.get(gate, 'not reached')}\n")
 sys.exit(0 if success else 1)
