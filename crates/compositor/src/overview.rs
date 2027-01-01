@@ -5258,6 +5258,155 @@ mod tests {
         (400, 1.0, [179.0078, 108.0, 921.9844, 553.0], 21.6),
     ];
 
+    /// The card's shadow in the same release frames, at the times of
+    /// [`RELEASED_APP_GRID_SWIPE_FRAMES`]: the blue channel of
+    /// `overview-app-grid-swipe-release-*.png` (run 53102721115, GNOME
+    /// 51.2, image
+    /// 71201c39af68fb8658efe5d9ed0f2105fe280a529285ade7b156c49a06d1b546)
+    /// over a background of 38. Per frame: the profile as
+    /// [`assert_shadow_profile`] takes it (the left edge and left corners;
+    /// the right ones are within one level), then the pixels the curves
+    /// leave inside the top and the bottom corners, as
+    /// [`assert_shadow_inside_corners`] takes them (as many as both
+    /// corners leave clear of the card). No sample is covered by another
+    /// card, the dash, the search entry or an app icon.
+    #[allow(clippy::type_complexity)]
+    const RELEASED_APP_GRID_SWIPE_SHADOWS: [([&[i32]; 5], &[i32], &[i32]); 9] = [
+        // 0 ms
+        (
+            [
+                &[31, 32, 33, 34, 35, 36, 37],
+                &[32, 33, 34, 35, 36, 37, 38],
+                &[32, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35],
+            &[34],
+        ),
+        // 50 ms
+        (
+            [
+                &[31, 32, 32, 34, 35, 36, 37],
+                &[31, 32, 34, 35, 36, 37, 38],
+                &[33, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35, 35],
+            &[33, 33],
+        ),
+        // 100 ms
+        (
+            [
+                &[31, 31, 32, 34, 35, 36, 37],
+                &[31, 32, 34, 35, 36, 37, 38],
+                &[33, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 35, 37, 38],
+            ],
+            &[35, 35, 34, 34],
+            &[33, 33, 32],
+        ),
+        // 150 ms
+        (
+            [
+                &[31, 31, 32, 34, 35, 36, 37],
+                &[32, 33, 34, 35, 36, 37, 38],
+                &[33, 34, 35, 36, 37, 38],
+                &[36, 37, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35, 35, 34, 34, 34],
+            &[33, 33, 32, 32],
+        ),
+        // 200 ms
+        (
+            [
+                &[31, 31, 32, 34, 35, 36, 37],
+                &[32, 32, 34, 35, 36, 37, 38],
+                &[33, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35, 35, 34, 34, 33],
+            &[33, 33, 32, 32, 32],
+        ),
+        // 250 ms
+        (
+            [
+                &[31, 32, 33, 34, 35, 36, 37],
+                &[32, 33, 34, 35, 36, 37, 38],
+                &[32, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35, 35, 34, 34, 33],
+            &[34, 33, 33, 32, 32, 32],
+        ),
+        // 300 ms
+        (
+            [
+                &[31, 32, 32, 34, 35, 36, 37],
+                &[31, 32, 34, 35, 36, 37, 38],
+                &[32, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 35, 37, 38],
+            ],
+            &[35, 35, 34, 34, 33, 33],
+            &[33, 33, 32, 32, 32, 31],
+        ),
+        // 350 ms
+        (
+            [
+                &[31, 32, 32, 34, 35, 36, 37],
+                &[32, 32, 34, 35, 36, 37, 38],
+                &[32, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35, 35, 34, 34, 33, 33],
+            &[33, 33, 32, 32, 32, 32],
+        ),
+        // 400 ms
+        (
+            [
+                &[31, 32, 32, 34, 35, 36, 37],
+                &[32, 32, 34, 35, 36, 37, 38],
+                &[32, 34, 35, 36, 37, 38],
+                &[36, 36, 37, 38, 38],
+                &[34, 35, 36, 37, 38],
+            ],
+            &[35, 35, 34, 34, 33, 33],
+            &[33, 33, 33, 32, 32, 32],
+        ),
+    ];
+
+    /// Tuna's computed shadow on the diagonals inward from the card's
+    /// corner pixels (levels of the blue channel over a background of 38),
+    /// within two levels of the pixels GNOME's corner curves leave.
+    fn assert_shadow_inside_corners(name: &str, above: &[i32], below: &[i32]) {
+        let template = card_shadow_template(1.0);
+        let (size, margin) = (template.size, template.margin);
+        let level = |x: u32, y: u32| {
+            let alpha = template.pixels[((y * size + x) * 4 + 3) as usize];
+            (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
+        };
+        for (levels, top) in [(above, true), (below, false)] {
+            for (k, gnome) in (0..).zip(levels) {
+                let (near, far) = (margin + k, size - margin - 1 - k);
+                let y = if top { near } else { far };
+                for x in [near, far] {
+                    assert!(
+                        (level(x, y) - gnome).abs() <= 2,
+                        "{name}: {k} px in at {x},{y}: drawn {}, GNOME {gnome}",
+                        level(x, y)
+                    );
+                }
+            }
+        }
+    }
+
     /// A held three-finger swipe from the window picker toward the app
     /// grid (`app-grid-swipe-return`, GNOME 51.2 run 52026252748):
     /// replaying the `BEGIN`/`UPDATE`/`END` events through `TouchpadSwipe`
@@ -5265,7 +5414,8 @@ mod tests {
     /// rectangle, corner radius (within 0.75 px), shadow profile (within
     /// two 8-bit levels), and release target/duration (`1.0`, `400 ms`).
     /// Each sampled frame of the release ([`RELEASED_APP_GRID_SWIPE_FRAMES`])
-    /// matches in state, card rectangle (0.9 px) and corner radius (0.75 px).
+    /// matches in state, card rectangle (0.9 px), corner radius (0.75 px)
+    /// and shadow ([`RELEASED_APP_GRID_SWIPE_SHADOWS`], two levels).
     #[test]
     fn an_app_grid_swipe_draws_the_card_and_releases_as_the_gnome_51_capture() {
         use crate::touchpad_swipe::{Step, TouchpadSwipe, TOUCHPAD_BASE_HEIGHT};
@@ -5375,27 +5525,7 @@ mod tests {
                 );
                 assert_eq!(style.corner_radius, 0.0, "{name}");
                 assert_shadow_profile(&name, &scene, card, profile);
-                let template = card_shadow_template(1.0);
-                let (size, margin) = (template.size, template.margin);
-                let level = |x: u32, y: u32| {
-                    let alpha = template.pixels[((y * size + x) * 4 + 3) as usize];
-                    (38.0 * (1.0 - f64::from(alpha) / 255.0)).round() as i32
-                };
-                for (k, (above, below)) in (0..).zip(inside_above.iter().zip(inside_below.iter())) {
-                    let (near, far) = (margin + k, size - margin - 1 - k);
-                    for (x, y, gnome) in [
-                        (near, near, above),
-                        (far, near, above),
-                        (near, far, below),
-                        (far, far, below),
-                    ] {
-                        assert!(
-                            (level(x, y) - gnome).abs() <= 2,
-                            "{name}: {k} px in at {x},{y}: drawn {}, GNOME {gnome}",
-                            level(x, y)
-                        );
-                    }
-                }
+                assert_shadow_inside_corners(&name, inside_above, inside_below);
             }
         }
         assert_eq!(held_seen, HELD_APP_GRID_SWIPE_FRAMES.len());
@@ -5403,7 +5533,11 @@ mod tests {
         assert_eq!(target, 1.0);
         assert!((duration - 400.0).abs() <= 1.0, "release ms {duration}");
         let mut at = 0;
-        for (time, gnome_state, gnome_rect, gnome_radius) in RELEASED_APP_GRID_SWIPE_FRAMES {
+        for ((time, gnome_state, gnome_rect, gnome_radius), (profile, above, below)) in
+            RELEASED_APP_GRID_SWIPE_FRAMES
+                .into_iter()
+                .zip(RELEASED_APP_GRID_SWIPE_SHADOWS)
+        {
             motion.step_progress(f64::from(time - at), true, FULL);
             at = time;
             let name = format!("app-grid swipe released, {time} ms");
@@ -5432,6 +5566,8 @@ mod tests {
                 (radius - gnome_radius).abs() <= 0.75,
                 "{name}: radius {radius}, GNOME {gnome_radius}"
             );
+            assert_shadow_profile(&name, &scene, card, profile);
+            assert_shadow_inside_corners(&name, above, below);
         }
         motion.step_progress(duration - f64::from(at), true, FULL);
         assert_eq!(motion.controls_state(false), 1.0);
