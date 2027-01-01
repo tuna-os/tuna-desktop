@@ -8,6 +8,8 @@
 set -uo pipefail
 [ $# -ge 3 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 report=$1 name=$2; shift 2
+# The checks compare and click at GNOME's size of the dash; runa/docks looks at Runa's own.
+export RUNA_DASH_ICON=64
 mkdir -p "$report"
 s=0
 "$@" >"$report/$name.log" 2>&1 || s=$?

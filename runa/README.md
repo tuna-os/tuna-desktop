@@ -36,6 +36,9 @@ require Mesa's lavapipe, which draws Runa with the processor where the graphics 
 When Runa fails three times before it has drawn its top bar, as without any driver, the GTK shell starts
 in its place (`src/guard.rs`). `TUNA_SHELL_BIN=tuna-shell-gtk` asks for that shell.
 
+The overview's dash has 32 px icons on a monitor up to 1366 wide and 64 px ones above that.
+`RUNA_DASH_ICON=64` sets the size on every monitor.
+
 An image whose Tuna Desktop package is older than that can add Runa as a second session with
 [`data/runa.desktop`](data/runa.desktop) in `/usr/share/wayland-sessions`, or replace the package's own with
 [`data/tuna.desktop`](data/tuna.desktop).
