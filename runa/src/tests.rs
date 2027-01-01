@@ -83,6 +83,8 @@ pub fn session() -> Session {
         connected: true,
         clock: "Wed 13:37".into(),
         screen: (1280.0, 800.0),
+        // GNOME's size, which the captures have at this screen.
+        dash_icon: Some(64.0),
         overview: true,
         workspaces: vec![1, 2],
         active_workspace: 1,

@@ -372,6 +372,8 @@ pub struct Session {
     pub dragging: bool,
     /// The primary monitor.
     pub screen: (f32, f32),
+    /// `RUNA_DASH_ICON`: the size the built-in dash's icons start at, whatever the monitor.
+    pub dash_icon: Option<f32>,
     /// Alt+Tab, while it is up.
     pub switcher: Option<Switcher>,
     /// The workspace just switched to, and how many there are.
