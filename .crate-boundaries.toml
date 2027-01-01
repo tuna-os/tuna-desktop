@@ -75,6 +75,13 @@ reason = """GSettings reading is the opt-in `gio` feature for the GTK frontends;
 reads the session file without GIO."""
 
 [[rule]]
+name = "microphone-plugin"
+crates = ["tuna-mic-dsp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """PipeWire loads the noise suppressor through LADSPA into a process of its own and runs it on
+a real-time thread; it is arithmetic only and links no desktop, IPC or PipeWire library."""
+
+[[rule]]
 name = "portal-accounts"
 crates = ["tuna-portal-accounts"]
 forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
@@ -377,6 +384,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-extensions-app",
           "tuna-ipp",
           "tuna-read-aloud",
+          "tuna-mic-dsp",
           "tuna-shell-agents"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
