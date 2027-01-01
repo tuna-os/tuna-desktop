@@ -196,7 +196,7 @@ Event-loop rules:
 - **Text is plain and bounded:** 256 bytes, notification bodies 1024. No
   markup, control characters or bidi controls.
 - **Icons are themed names only** (`*-symbolic`), never paths. Ship your
-  own under `share/tuna/extensions/icons/hicolor/scalable/status/`. They
+  own under `/usr/share/tuna/extensions/icons/hicolor/scalable/status/`. They
   add names; they never override the theme.
 - **`Event::Shutdown` and EOF both mean exit now.** `next_event*` returns
   `None` for both.
