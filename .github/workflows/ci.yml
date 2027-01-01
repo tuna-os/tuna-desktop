@@ -2379,10 +2379,11 @@ jobs:
             internet_path::tests::a_pairing_and_session_run_through_the_relay_alone_after_a_wrong_code \
             internet_path::tests::a_relay_certificate_from_an_untrusted_root_is_refused \
             internet_path::tests::an_unset_relay_is_an_error_and_binds_nothing \
-            internet_path::tests::an_internet_endpoint_listens_on_the_default_route > "$RUNNER_TEMP/assist/internet-path.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/assist/internet-path.log"; then
+            internet_path::tests::an_internet_endpoint_listens_on_the_default_route \
+            internet_path::tests::an_internet_pairing_logs_neither_the_token_nor_the_code > "$RUNNER_TEMP/assist/internet-path.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/assist/internet-path.log"; then
             cat "$RUNNER_TEMP/assist/internet-path.log"
-            printf '%s\n' 'G-ASSIST-INTERNET-PATH pass With a relay on loopback and no IP transport, a wrong code is refused and then a pairing and session run through the relay with its access token, with a new helper endpoint key each run; a relay certificate from a root that is not trusted is refused; with no relay set there is an error and no endpoint; the internet endpoint listens on the default route. It is compiled only for tests: no NAT, direct path or capture is tried, and internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-INTERNET-PATH pass With a relay on loopback and no IP transport, a wrong code is refused and then a pairing and session run through the relay with its access token, with a new helper endpoint key each run; a relay certificate from a root that is not trusted is refused; with no relay set there is an error and no endpoint; the internet endpoint listens on the default route; neither the access token nor the code is in the trace log of a pairing, and the token is not in the debug output of its sessions. It is compiled only for tests: no NAT, direct path or capture is tried, and internet use is not built' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/internet-path.log"
             exit 1

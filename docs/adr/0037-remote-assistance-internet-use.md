@@ -4,7 +4,8 @@
   the proposed answers for delivery step 2 only, by an agent's ruling on the
   maintainer's behalf, not an independent audit. Questions 4 to 7 are not
   decided. Step 2's library is built, and step 3's is being built to get its
-  measurements ([step 3a](#step-3a-what-is-built)); internet use is not
+  measurements ([step 3a](#step-3a-what-is-built)), and has an agent's
+  [security review](#security-review-of-step-3); internet use is not
 - Date: 2026-12-30
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -275,7 +276,91 @@ A frame with no place waiting is dropped, as in the service. Three runs:
 - Not measured: loss, jitter, a bandwidth limit, longer sessions, real encoder output with its
   keyframes, and real routers.
 
-Not done: step 3's security review. Questions 4 to 7 are not decided. Internet use is not built.
+Not done: an independent audit by a person, a known-vulnerability check of the crates, and what the
+[security review](#security-review-of-step-3) lists as not checked. Questions 4 to 7 are not
+decided. Internet use is not built.
+
+### Security review of step 3
+
+An agent reviewed the step 3 code on 2027-01-01, by a ruling on the maintainer's behalf. **It is not
+an independent audit by a person, and it does not decide questions 4 to 7.** Reviewed:
+`internet_path.rs` and its tests, the pairing and session code it calls with no subnet check, the
+two-NAT proof, its capture analysis and its hostile peers. Of iroh 1.7.0 only the settings and
+paths named here were read.
+
+**Checked**
+
+1. *Reach.* `internet_path` is `#[cfg(test)]` and crate-private, and no service, binary, D-Bus or
+   app code names it. A debug build of `tuna-assisted` does not hold its error texts. The
+   invitation and relay setting types of step 2 are exported, and nothing outside the module and
+   their tests uses them.
+2. *TLS.* The default roots are the compiled-in Mozilla set. The only call that changes them is in
+   test code, and `iroh-relay`, `rcgen` and `rustls` are named as development dependencies only
+   (resolver 2). `insecure_skip_verify` needs iroh's `test-utils` feature, which no normal build of
+   the workspace enables. An untrusted relay certificate is refused by a test.
+3. *Secrets.* A new test runs a wrong code and a pairing through the relay and finds neither the
+   token nor the code in the trace log. `InvitationCode` and the relay setting redact themselves.
+4. *No relay set.* `builder` returns before an endpoint builder exists; the test sees the error.
+   **Only read from source, not observed:** that nothing is bound then; that the address lookup is
+   cleared and mDNS never started; that the port mapper is disabled and its feature not built; that
+   the captive portal check is off; and that the resolver has no public fallback.
+5. *Without the subnet check*, as below.
+6. *The proof*, as below.
+7. *Pins.* `iroh` =1.7.0, `iroh-mdns-address-lookup` =0.6.1, `swarm-discovery` =0.6.6,
+   `pakery-core`, `pakery-cpace` and `pakery-crypto` =0.6.2. `iroh-relay`, `iroh-base` and
+   `iroh-dns` are held only by `Cargo.lock` in a normal build. `curve25519-dalek` is required as
+   5.1.0 or later for the CPace crates, and 5.1.1 is locked. A 4.1.4 copy is also in the build,
+   through `p2panda-core`'s `ed25519-dalek` 2, not through CPace. The draft's ristretto255 vector
+   test was run and passed. **No vulnerability database was consulted.**
+
+**Fixed**
+
+- `format!("{:?}", session)` printed the relay access token: `Session` derived `Debug`, and an iroh
+  endpoint's output includes its relay configuration. It now shows only the role and the end. No
+  shipped build had a token to print.
+- The two-NAT proof reported that a router had dropped UDP when its rules listing held no counter
+  at all. It now requires a counter above zero.
+
+**What a hostile peer can do with no subnet check**
+
+Before the code is proved, a peer needs the host's endpoint key, which the relay sees. From source:
+
+- At most 4 connections without a message 1 at a time, each for at most 10 s, with one
+  bidirectional stream, no other streams or datagrams, and messages of at most 1 KiB. iroh's default
+  receive windows still apply.
+- There is no limit on how many such connections follow one another in the invitation's 10 minutes.
+  So such a peer can keep all 4 places and deny pairing, and **the probe counts below are per
+  connection, not per invitation**.
+- A run counts against the 5 attempts only with the right invitation identifier.
+- It can offer up to 32 addresses for NAT traversal, and the other side probes them, off the subnet
+  too.
+
+After the code is proved, the peer has a session on any path: silence limit 1.5 s, lifetime
+60 minutes, 20 control messages a second. Nothing in this code refuses `control-request`, and the
+returned host can still be told to announce on the LAN. Step 4 must do both (decisions 3 and 5).
+
+**Question 5.** Step 3c measured **more probes than the ADR 0023 bounds that the recommendation
+depends on: 19 and 22 datagrams per address against 10 and 18**, addresses off the subnet included.
+So the proposed condition for "yes" is not met as written, and the alternative this record states
+is an iroh change before step 4. The question stays undecided.
+
+**What the proof does not show** (recorded, not changed)
+
+- The captures are between the routers and the relay. mDNS and port mapper traffic stay on a LAN,
+  so no capture there could show them. The hostile cases capture the victim's LAN link but do not
+  judge multicast.
+- The relay is named by an IP address, so no name is ever looked up: "no unicast DNS" does not show
+  that the public fallback is off.
+- The direct case's count of datagrams between the NATs could be met by probes alone. That the
+  session took the path rests on the role tests reading the selected path. The handshake check
+  covers only datagrams between the two NAT addresses.
+- The probe counts, the delayed session's rate and whether it lasted, and the datagrams to private
+  addresses are printed and not judged. The hostile peers use iroh, not their own QUIC code.
+- The proof was not run for this review (the machine lacked `ip`, `nft` and `tcpdump`).
+
+**For step 4**, besides the two above: never `Debug`-print an iroh `Endpoint`, endpoint builder or
+`RelayConfig`, which include the token. iroh keeps an unwiped copy of it and logs the relay URL, so
+a secret in the URL's path or query can reach the log.
 
 A run over real home networks with a relay someone set up is manual evidence for the same dated
 directory. The simulated NATs do not show how often hole punching works.

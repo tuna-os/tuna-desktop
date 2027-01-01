@@ -322,3 +322,42 @@ async fn an_internet_endpoint_listens_on_the_default_route() {
     assert!(sockets.iter().any(|s| s.ip() == Ipv4Addr::UNSPECIFIED));
     endpoint.close().await;
 }
+
+/// On one thread, so that the log holds everything iroh's tasks say, at every
+/// level, of a run through the relay with its token.
+#[tokio::test]
+async fn an_internet_pairing_logs_neither_the_token_nor_the_code() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+
+    let relay = TestRelay::start().await;
+    let setting = relay.setting();
+    let (host, id, code) = relay.host(&setting).await;
+    let host_key = host.endpoint_key();
+    let running = tokio::spawn(host.run_session(Timing::default(), |_| {}));
+    let helper = key();
+    let refused = relay.join(host_key, id, &wrong(&code), &helper).await;
+    assert!(refused.is_err());
+    let (paired, mut there) = relay.join(host_key, id, &code, &helper).await.unwrap();
+    let (_, here) = timeout(WAIT, running).await.unwrap().unwrap().unwrap();
+    // A session holds the endpoint, whose configuration holds the token.
+    let (sender, receiver) = (here.frame_sender(), there.take_frames());
+    let shown = format!("{here:?} {there:?} {paired:?} {sender:?} {receiver:?}");
+    there.end();
+    there.closed().await;
+    here.closed().await;
+
+    assert!(log.text().contains("relay"), "nothing was logged");
+    let log = log.text() + &shown;
+    let plain = code.replace('-', "");
+    for secret in [TOKEN, code.as_str(), plain.as_str()] {
+        let at = log.find(secret);
+        let line = at.map(|at| log[..at].rsplit('\n').next().unwrap_or(""));
+        assert!(at.is_none(), "a secret is logged after: {line:?}");
+    }
+}

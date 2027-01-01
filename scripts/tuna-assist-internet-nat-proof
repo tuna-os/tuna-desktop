@@ -318,7 +318,7 @@ def nat_case(case, binary, artifacts):
                 listed = subprocess.run(
                     [*router.enter, "nft", "list", "chain", "ip", "filter", "forward"],
                     capture_output=True, text=True, check=True, timeout=30).stdout
-                net.check("counter packets 0 " not in listed,
+                net.check(capture.dropped_some(listed),
                           f"the {name}'s router dropped UDP meant for the other NAT")
 
     if delayed:

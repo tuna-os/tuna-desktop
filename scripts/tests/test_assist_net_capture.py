@@ -352,6 +352,18 @@ class Nat(unittest.TestCase):
         self.refused("missing-control", direct=True, packets=natted(False))
 
 
+class RouterDrops(unittest.TestCase):
+    CHAIN = "chain forward {\n ct state new drop\n %s\n}"
+    RULE = 'oifname "wan" meta l4proto udp counter packets %d bytes %d drop'
+
+    def test_a_counted_drop_is_seen(self):
+        self.assertTrue(capture.dropped_some(self.CHAIN % (self.RULE % (7, 441))))
+
+    def test_nothing_dropped_or_no_counter_is_not(self):
+        self.assertFalse(capture.dropped_some(self.CHAIN % (self.RULE % (0, 0))))
+        self.assertFalse(capture.dropped_some(self.CHAIN % ""))
+
+
 class Privileges(unittest.TestCase):
     # CapEff of root on a machine, and in a container with SYS_ADMIN added to
     # the default set, as on the tuna-ci runner pods: no NET_ADMIN.
