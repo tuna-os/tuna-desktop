@@ -34,7 +34,7 @@ use crate::session::{
 use crate::switcher::{self, Follow, Switcher};
 
 /// The dialogs with large text.
-mod large_text;
+pub(crate) mod large_text;
 mod launcher;
 /// Notifications, media players and the calendar.
 mod messages;
