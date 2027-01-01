@@ -40,6 +40,42 @@ struct V120UserData {
 /// WlSurface role of a cursor image icon
 pub const CURSOR_IMAGE_ROLE: &str = "cursor_image";
 
+impl<D: SeatHandler + 'static> PointerHandle<D>
+where
+    <D as SeatHandler>::PointerFocus: WaylandFocus,
+{
+    /// Register a new [`WlPointer`], and tell it where the pointer already is.
+    ///
+    /// Tuna: a client may create its wl_pointer after the pointer came to rest
+    /// on its surface (it maps a window under the pointer right after binding
+    /// the seat). Without the enter it sees motion and buttons on no surface
+    /// until the pointer leaves and comes back, as `new_kbd` avoids for the
+    /// keyboard.
+    pub(super) fn new_pointer(&self, pointer: WlPointer) {
+        let inner = self.inner.lock().unwrap();
+        self.wl_pointer.new_pointer(pointer.clone());
+        let Some((focus, origin)) = inner.focus.as_ref() else {
+            return;
+        };
+        let (Some(surface), Some(serial)) = (focus.wl_surface(), *self.wl_pointer.last_enter.lock().unwrap()) else {
+            return;
+        };
+        if !surface.is_alive() || !focus.same_client_as(&pointer.id()) {
+            return;
+        }
+        let client_scale = pointer
+            .data::<PointerUserData<D>>()
+            .unwrap()
+            .client_scale
+            .load(Ordering::Acquire);
+        let location = (inner.location - *origin).to_client(client_scale);
+        pointer.enter(serial.into(), &surface, location.x, location.y);
+        if pointer.version() >= 5 {
+            pointer.frame();
+        }
+    }
+}
+
 impl<D: SeatHandler + 'static> PointerHandle<D> {
     /// Attempt to retrieve a [`PointerHandle`] from an existing resource
     ///

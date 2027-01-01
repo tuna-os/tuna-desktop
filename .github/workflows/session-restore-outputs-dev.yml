@@ -1,4 +1,4 @@
-name: session restore on two outputs (temporary)
+name: session restore on two outputs (temporary, second run)
 on:
   push:
     branches: [claude/project-thread-4t5axj]

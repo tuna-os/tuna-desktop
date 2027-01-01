@@ -139,5 +139,7 @@ jobs:
         if: always()
         with:
           name: hotplug-stress
-          path: hotplug-artifacts/
+          path: |
+            hotplug-artifacts/
+            hotplug-restore-artifacts/
           retention-days: 14
