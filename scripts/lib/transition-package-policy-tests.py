@@ -65,6 +65,7 @@ SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
+SPEAKER_PLUGIN = 'usr/libexec/tuna-audio/libtuna_speaker_dsp.so'
 DICTATION_MODELS = 'usr/share/tuna-dictation/models'
 # What the package must carry of the speech model; stand-ins in fixtures.
 DICTATION_MODEL_FILES = ('en-es-it-pt.tzf', 'silero_vad.onnx', 'NOTICE')
@@ -232,6 +233,8 @@ Provides: roost
         (cls.stage / 'usr/libexec').mkdir()
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', cls.stage / 'usr/libexec/tuna-geoclue-agent-policy')
         shutil.copyfile(cls.elf, cls.stage / DICTATION_ENGINE)
+        (cls.stage / SPEAKER_PLUGIN).parent.mkdir()
+        shutil.copyfile(cls.elf, cls.stage / SPEAKER_PLUGIN)
         for path in cls.stage.rglob('*'):
             if not path.is_symlink():
                 executable = path.parent in (cls.stage / 'usr/bin', cls.stage / 'usr/libexec')
@@ -291,7 +294,7 @@ Provides: roost
         target.mkdir(parents=True)
         runa = work / 'target/runa/release'
         runa.mkdir(parents=True)
-        for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine'):
+        for name in (*BINS, 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so'):
             shutil.copyfile(self.elf, (runa if name in ('runa-tuna', 'tuna-settings') else target) / name)
         (work / 'runa').mkdir()
         (work / 'runa/setup').write_text(RUNA_SETUP_STUB)
@@ -304,7 +307,7 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app'
+            'cargo': '''test "$*" = 'build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa' || test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
@@ -621,7 +624,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
         for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
-                     'tuna-portal-accounts', 'tuna-read-aloud'):
+                     'tuna-portal-accounts', 'tuna-read-aloud', 'libtuna_speaker_dsp.so'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()

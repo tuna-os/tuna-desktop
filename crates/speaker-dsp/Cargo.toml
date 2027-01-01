@@ -1,0 +1,10 @@
+[package]
+name = "tuna-speaker-dsp"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "LADSPA plugin that makes small laptop speakers louder without clipping"
+
+[lib]
+# cdylib: PipeWire's filter-chain loads it. rlib: its tests and examples.
+crate-type = ["cdylib", "rlib"]

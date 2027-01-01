@@ -997,6 +997,8 @@ OWNED = [
     # G-TRANSFER-APP. Nothing packages them yet.
     # Apps' saved state: only session-restore-gtk has a GTK that saves it
     # (G-RESTORE-EXTENSIONS); the packages build it into tuna-extensions.
+    # runa/speakers plays through it in the merge queue (runa-gpu.yml), not in a lane.
+    ("crates/speaker-dsp/*", ["arch-package"]),
     ("crates/restorable/*", ["journey", "arch-package", "gtk-shell", "session-restore-gtk"]),
     ("crates/transfer-list/*", ["desktop-proofs"]),
     ("crates/transfer-app/*", ["desktop-proofs"]),

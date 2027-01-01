@@ -363,6 +363,13 @@ reason = """The crash-to-agent service (#1913) is a session process that reads G
 the journal and talks to org.freedesktop.Notifications through GIO; it links the agent registry
 and no display server, toolkit, zbus, control protocol or other workspace crate."""
 
+[[rule]]
+name = "audio-plugin"
+crates = ["tuna-speaker-dsp"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """PipeWire loads the speaker compressor into its own real-time process
+(docs/speaker-compression.md), so it is sound processing and the LADSPA interface, and nothing else."""
+
 # --- Processes are leaves -----------------------------------------------------------
 
 [[rule]]
@@ -377,6 +384,7 @@ crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-contro
           "tuna-extensions-app",
           "tuna-ipp",
           "tuna-read-aloud",
+          "tuna-speaker-dsp",
           "tuna-shell-agents"]
 forbid = ["@processes"]
 reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as

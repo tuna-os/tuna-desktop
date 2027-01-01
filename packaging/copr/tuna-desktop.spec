@@ -114,7 +114,7 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-read-aloud -p tuna-speaker-dsp
 # The default shell, Runa (ADR 0027), and its settings app: a workspace of its own.
 runa/setup
 cargo build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa
@@ -197,6 +197,9 @@ install -Dpm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service %{b
 install -Dpm0644 share/xdg-desktop-portal/portals/tuna.portal %{buildroot}%{_datadir}/xdg-desktop-portal/portals/tuna.portal
 install -Dpm0644 packaging/marlin/tuna-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/tuna-portals.conf
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
+# The compressor for built-in speakers (docs/speaker-compression.md), a plugin
+# that Runa has PipeWire load.
+install -Dpm0755 target/release/libtuna_speaker_dsp.so %{buildroot}%{_libexecdir}/tuna-audio/libtuna_speaker_dsp.so
 # The opt-in dictation input method (#1915, docs/dictation.md).
 install -Dpm0755 target/release/tuna-dictation-engine %{buildroot}%{_libexecdir}/tuna-dictation-engine
 install -Dpm0644 share/ibus/component/tuna-dictation.xml %{buildroot}%{_datadir}/ibus/component/tuna-dictation.xml
@@ -270,6 +273,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/glib-2.0/schemas/org.tuna.speech.gschema.xml
 %{_datadir}/ibus/component/tuna-dictation.xml
 %{_libexecdir}/tuna-dictation-engine
+%{_libexecdir}/tuna-audio/
 %{_datadir}/tuna-dictation/
 %{_libexecdir}/tuna-geoclue-agent-policy
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock

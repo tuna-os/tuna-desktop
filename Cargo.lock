@@ -8076,6 +8076,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-speaker-dsp"
+version = "0.1.0"
+
+[[package]]
 name = "tuna-transfer-app"
 version = "0.1.0"
 dependencies = [

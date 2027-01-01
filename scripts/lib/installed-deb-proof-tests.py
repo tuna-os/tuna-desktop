@@ -308,6 +308,11 @@ class PackagePolicy(unittest.TestCase):
         engine = self.stage / 'usr/libexec/tuna-dictation-engine'
         engine.write_text('#!/bin/sh\nexit 0\n')
         engine.chmod(0o755)
+        # The compressor for built-in speakers that Runa has PipeWire load.
+        plugin = self.stage / 'usr/libexec/tuna-audio/libtuna_speaker_dsp.so'
+        plugin.parent.mkdir()
+        plugin.write_bytes(b'')
+        plugin.chmod(0o755)
         # Its speech model: stand-ins, the checker only asks that they ship.
         models = self.stage / 'usr/share/tuna-dictation/models'
         models.mkdir(parents=True)
@@ -674,7 +679,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app"')
+            tool('cargo', 'test "$*" = "build --locked --release --manifest-path runa/Cargo.toml --target-dir target/runa" || test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-extensions-app -p tuna-dictation -p tuna-identityd -p tuna-clouddrive -p tuna-assisted -p tuna-assist-app -p tuna-speaker-dsp"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -692,6 +697,7 @@ for path in usr usr/libexec usr/share usr/share/wayland-sessions etc etc/pam.d; 
 done
 assert_mode 755 "$3/usr/libexec/tuna-geoclue-agent-policy"
 assert_mode 755 "$3/usr/libexec/tuna-dictation-engine"
+assert_mode 755 "$3/usr/libexec/tuna-audio/libtuna_speaker_dsp.so"
 for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -735,7 +741,7 @@ printf '%s\\n' '[Desktop Entry]' Type=Application Name=Settings Exec=tuna-settin
 printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
 ''')
             setup.chmod(0o755)
-            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine'):
+            for name in (*M.BINS, 'tuna-identityd', 'tuna-clouddrive', 'tuna-assisted', 'tuna-assist-app', 'tuna-extensions', 'tuna-dictation-engine', 'libtuna_speaker_dsp.so'):
                 # Runa is a workspace of its own, built beside the others.
                 runa = name in ('runa-tuna', 'tuna-settings')
                 path = root / ('target/runa/release' if runa else 'target/release') / name

@@ -157,6 +157,70 @@ impl AudioState {
             })
     }
 
+    /// Every object of the graph, as pw-dump describes it.
+    #[allow(dead_code)] // Runa's filters; the GTK shell has none.
+    pub fn objects(&self) -> impl Iterator<Item = &Value> {
+        self.objects.values()
+    }
+
+    /// The id of the node with this name.
+    #[allow(dead_code)] // As above.
+    pub fn node_named(&self, name: &str) -> Option<u64> {
+        let mut all = self.objects.iter();
+        all.find(|(_, o)| o["info"]["props"]["node.name"] == name)
+            .map(|(id, _)| *id)
+    }
+
+    /// The node that sound goes to unless an app says otherwise.
+    #[allow(dead_code)] // As above.
+    pub fn default_sink(&self) -> Option<&Value> {
+        let name = self.default_name("default.audio.sink")?;
+        self.objects.values().find(|o| {
+            let props = &o["info"]["props"];
+            props["media.class"] == "Audio/Sink" && props["node.name"] == name
+        })
+    }
+
+    /// The device of an output node, and the port of it that is in use.
+    #[allow(dead_code)] // As above.
+    pub fn route_in_use(&self, node: &Value) -> Option<(&Value, &Value)> {
+        let (device, index, profile_device) = self.active_route(node)?;
+        let device = self.objects.get(&device)?;
+        let routes = device["info"]["params"]["Route"].as_array()?;
+        let route = routes.iter().find(|r| {
+            number(&r["index"]) == Some(index) && number(&r["device"]) == Some(profile_device)
+        })?;
+        Some((device, route))
+    }
+
+    /// Whether a stream plays to a node, itself or through a filter: a pair
+    /// of nodes of one link group, where what goes into one comes out of the
+    /// other.
+    fn plays_to(&self, stream: u64, sink: u64) -> bool {
+        let links = |from: u64| {
+            self.objects.values().filter_map(move |link| {
+                let info = &link["info"];
+                (number(&info["output-node-id"]) == Some(from) && info["state"] == "active")
+                    .then(|| number(&info["input-node-id"]))
+                    .flatten()
+            })
+        };
+        let group = |id: &u64| {
+            self.objects
+                .get(id)
+                .and_then(|o| o["info"]["props"]["node.link-group"].as_str())
+        };
+        links(stream).any(|to| {
+            to == sink
+                || group(&to).is_some_and(|filter| {
+                    self.objects
+                        .keys()
+                        .filter(|id| **id != to && group(id) == Some(filter))
+                        .any(|out| links(*out).any(|to| to == sink))
+                })
+        })
+    }
+
     /// The owned feedback player must actually be running and linked to
     /// the current default sink; an alive player or a different output
     /// does not establish playback on this sink.
@@ -175,11 +239,7 @@ impl AudioState {
                 && object["info"]["props"]["media.class"] == "Stream/Output/Audio"
                 && number(&object["info"]["props"]["application.process.id"])
                     == Some(u64::from(pid))
-                && self.objects.values().any(|link| {
-                    number(&link["info"]["output-node-id"]) == Some(stream)
-                        && number(&link["info"]["input-node-id"]) == Some(sink)
-                        && link["info"]["state"] == "active"
-                })
+                && self.plays_to(stream, sink)
         })
     }
 
@@ -946,6 +1006,33 @@ mod tests {
         );
         assert!(!state.default_sink_has_running_process(42));
         feed(&mut state, json!([{"id":4,"info":null}]));
+        assert!(!state.default_sink_has_running_process(42));
+    }
+
+    /// With a filter in front of the speakers, such as Runa's compressor.
+    #[test]
+    fn a_player_behind_a_filter_plays_on_the_sink_the_filter_feeds() {
+        let mut state = AudioState::default();
+        feed(
+            &mut state,
+            json!([
+                {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"subject":0,"key":"default.audio.sink","value":{"name":"main"}}]},
+                {"id":2,"info":{"props":{"media.class":"Audio/Sink","node.name":"main"}}},
+                {"id":3,"info":{"props":{"media.class":"Audio/Sink","node.name":"other"}}},
+                {"id":4,"info":{"state":"running","props":{"media.class":"Stream/Output/Audio","application.process.id":42}}},
+                {"id":6,"info":{"props":{"media.class":"Audio/Sink/Internal","node.name":"f","node.link-group":"g"}}},
+                {"id":7,"info":{"props":{"media.class":"Stream/Output/Audio/Internal","node.name":"f.output","node.link-group":"g"}}},
+                {"id":8,"info":{"state":"active","output-node-id":4,"input-node-id":6}},
+                {"id":9,"info":{"state":"active","output-node-id":7,"input-node-id":2}}
+            ]),
+        );
+        assert!(state.default_sink_has_running_process(42));
+        // The filter isn't an output to choose.
+        assert_eq!(state.snapshot().outputs.len(), 2);
+        feed(
+            &mut state,
+            json!([{"id":9,"info":{"state":"active","output-node-id":7,"input-node-id":3}}]),
+        );
         assert!(!state.default_sink_has_running_process(42));
     }
 
