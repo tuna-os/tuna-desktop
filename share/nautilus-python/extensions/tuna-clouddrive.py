@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: Tuna OS contributors
 
 """Files: "Open in Browser", "Copy Link", "Version History" and "Sharing" for
-cloud files, "Always Keep on This Device" and "Free Up Space" for those of a
-mounted drive, "Send to Cloud Drive" for local ones, and an emblem for the sync
-state of each file in a cloud folder.
+cloud files, "Always Keep on This Device" and "Free Up Space" for the files and
+folders of a mounted drive, "Send to Cloud Drive" for local ones, and an emblem
+for the sync state of each file in a cloud folder.
 
 A nautilus-python extension over the cloud drive service's D-Bus interface,
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md). The first two use
@@ -20,9 +20,10 @@ Send to Cloud Drive copies local files into a chosen folder of a cloud drive,
 where a later sync of the service uploads them, unless it holds local files. It never replaces a file, leaves
 the sources where they are and shares nothing.
 
-Always Keep on This Device and Free Up Space, also for several files at once,
-show only where the drive is mounted as placeholders: without the mount, freeing a file's space removes it
-from the folder, and Files could not bring it back.
+Always Keep on This Device and Free Up Space, also for several files and folders
+at once, show only where the drive is mounted as placeholders: without the
+mount, freeing a file's space removes it from the folder, and Files could not
+bring it back.
 
 The menu is built on Files's UI thread, so it only reads the lists of cloud
 folders and locations kept from when the service appeared on the bus, and for
@@ -171,15 +172,24 @@ FREE_MESSAGES = {
 NO_ANSWER_MESSAGE = ("The cloud drive has not answered. It may still be working. "
                      "Check the file later.")
 
-# For several files at once: one text whatever failed, also a lost answer, so
-# it does not say that nothing happened.
+# For several files and folders at once, and for one folder: one text whatever
+# failed, also a lost answer. The call may have done part of the work, so the
+# text does not say that nothing happened.
 SEVERAL_MESSAGES = {
-    "Pin": ("Could not keep every file on this device",
-            "Some of the selected files may not have been kept on this device. "
+    "Pin": ("Could not keep everything on this device",
+            "Some of the selected items may not have been kept on this device. "
             "Check them later and try again."),
-    "FreeUpSpace": ("Could not free up space for every file",
-                    "The space of some of the selected files may not have been freed. "
+    "FreeUpSpace": ("Could not free up all the space",
+                    "The space of some of the selected items may not have been freed. "
                     "Check them later and try again."),
+}
+FOLDER_MESSAGES = {
+    "Pin": ("Could not keep the whole folder on this device",
+            "Some files in this folder may not have been kept on this device. "
+            "Check it later and try again."),
+    "FreeUpSpace": ("Could not free up all space of the folder",
+                    "The space of some files in this folder may not have been freed. "
+                    "Check it later and try again."),
 }
 
 NOT_A_DRIVE_MESSAGE = "Choose a folder in a cloud drive."
@@ -195,8 +205,13 @@ STAND_IN = b"Tuna Cloud Drives: this item opens in a web browser.\n"
 
 def cloud_path(file_info):
     """The path of a local file that could be a cloud item, else None."""
+    return None if file_info.is_directory() else local_path(file_info)
+
+
+def local_path(file_info):
+    """The UTF-8 path of a local file or folder, else None."""
     # The scheme first: GVFS gives remote files a local path through FUSE.
-    if file_info.get_uri_scheme() != "file" or file_info.is_directory():
+    if file_info.get_uri_scheme() != "file":
         return None
     location = file_info.get_location()
     path = location.get_path() if location is not None else None
@@ -220,6 +235,14 @@ def is_local_file(path):
     does not tell an extension what is a symlink."""
     try:
         return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def is_local_folder(path):
+    """Whether path is a directory and not a symlink."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
     except OSError:
         return False
 
@@ -685,11 +708,12 @@ class CloudDrive:
         except Exception as error:
             failed(error)
 
-    def keep_or_free_each(self, paths, method):
+    def keep_or_free_each(self, paths, method, messages=SEVERAL_MESSAGES):
         """Call method, Pin or FreeUpSpace, on each of paths, the next once the
         last is answered: the service works on one file of a drive at a time,
         and a waiting call would run out of time. Never raises; any failures
-        are one notification at the end."""
+        are one notification at the end, with the summary and body that messages
+        has for method."""
         left, failures = iter(paths), []
 
         def answered(connection, result):
@@ -708,7 +732,7 @@ class CloudDrive:
                 except Exception:
                     failures.append(True)
             if failures:
-                notify(self.connection, *SEVERAL_MESSAGES[method])
+                notify(self.connection, *messages[method])
 
         send_next()
 
@@ -1146,17 +1170,21 @@ def address_items(path, cloud, method="GetWebUrl"):
 
 def pin_items(paths, cloud):
     """Always Keep on This Device and Free Up Space, if every one of paths is a
-    local regular file of a mounted drive. The first is left out if every one
-    is known to be kept on this device."""
+    local regular file or folder below the root of a mounted drive. The first
+    is left out if every one is a file known to be kept on this device: keeping
+    a folder again also keeps the files below it that were freed since."""
     # The mount table is read once for each root, however many files there are.
     mounted = [root for root in cloud.roots
                if any(is_below(root, path) for path in paths) and is_mounted_drive(root)]
-    if not all(any(is_below(root, path) for root in mounted) and is_local_file(path)
-               for path in paths):
+    if not all(any(is_below(root, path) for root in mounted)
+               and (is_local_file(path) or is_local_folder(path)) for path in paths):
         return []
     paths = tuple(paths)
+    folders = any(is_local_folder(path) for path in paths)
 
     def run(method, summary, messages):
+        if len(paths) == 1 and folders:
+            return lambda: cloud.keep_or_free_each(paths, method, FOLDER_MESSAGES)
         if len(paths) == 1:
             return lambda: cloud.keep_or_free(paths[0], method, summary, messages)
         return lambda: cloud.keep_or_free_each(paths, method)
@@ -1165,7 +1193,7 @@ def pin_items(paths, cloud):
                 run("Pin", "Could not keep on this device", PIN_MESSAGES))
     free = Item("TunaCloudDrive::FreeUpSpace", "Free Up Space",
                 run("FreeUpSpace", "Could not free up space", FREE_MESSAGES))
-    if cloud.pinned is not None and cloud.pinned.issuperset(paths):
+    if not folders and cloud.pinned is not None and cloud.pinned.issuperset(paths):
         return [free]
     return [keep, free]
 
@@ -1197,6 +1225,10 @@ def menu_for(files, cloud=CLOUD):
             if not any(is_in_location(root, uri) for root in cloud.locations):
                 return []
             return address_items(uri, cloud, "GetLocationWebUrl")
+    if any(f.is_directory() for f in files):
+        # A folder has only the items that keep and free it.
+        paths = [local_path(f) for f in files]
+        return [] if None in paths else pin_items(paths, cloud)
     return items_for([cloud_path(f) for f in files], cloud)
 
 

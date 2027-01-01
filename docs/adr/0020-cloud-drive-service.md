@@ -666,16 +666,19 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 
 **Keep offline and free up space in Files.** The same menu has Always Keep on
 This Device and Free Up Space (`G-CLOUDDRIVE-FILES-PIN`), which call `Pin` and
-`FreeUpSpace`. The menu offers them for files only, although the service also
-takes folders.
+`FreeUpSpace`, for files and folders.
 
-- They show only if every selected item is a local regular file strictly below
-  a root that the plugin finds in `/proc/self/mountinfo` with a
-  `fuse.tuna-clouddrive` mount on top; a mixed selection shows neither. So only with `--placeholders`. Without the mount, `FreeUpSpace` removes
+- They show only if every selected item is a local regular file or a real
+  directory (not a symlink) strictly below a root that the plugin finds in
+  `/proc/self/mountinfo` with a `fuse.tuna-clouddrive` mount on top; if one
+  item is not, neither shows. A drive's root, a GVfs location and a path that
+  is not UTF-8 have neither. A folder has no other item of this menu. So only with `--placeholders`. Without the mount, `FreeUpSpace` removes
   the file from the real folder and Files could not bring it back. If the table
   cannot be read or understood, neither shows.
-- Always Keep on This Device is hidden if every selected file is known to be
-  pinned; Free Up Space always shows. Building the menu makes no D-Bus call:
+- Always Keep on This Device is hidden if every selected item is a file known
+  to be pinned; Free Up Space always shows. A selection with a folder always
+  shows it, also if the folder is pinned, as pinning it again also keeps the
+  files below it that were freed one by one. Building the menu makes no D-Bus call:
   the plugin reads `ListPinned` when the service appears and at each
   `StatusChanged`, and follows `PinnedChanged`. While it does not know the set,
   as with a service that has no `ListPinned`, both show.
@@ -684,13 +687,18 @@ takes folders.
   bus has one name, `Failed`, for open and for held files, so its text names
   both. Without an answer from the service, the text does not say that the
   call failed.
-- Several files get one call each, the next once the last is answered, as the
-  service works on one file of a drive at a time and a waiting call would run
-  out of time. A failure does not stop the rest; any failures are one
-  notification at the end, with a fixed text for the method and no path. Files
-  quitting before the end leaves the rest without a call (*unverified*).
+- Several files and folders get one call each, the next once the last is
+  answered, as the service works on one file of a drive at a time and a waiting
+  call would run out of time. A failure does not stop the rest; any failures
+  are one notification at the end, with a fixed text for the method and no
+  path. Files quitting before the end leaves the rest without a call
+  (*unverified*).
+- A single folder has its own fixed text for each method, whatever failed, also
+  without an answer. The service may have kept or freed part of the folder, and
+  leaves unsynced, changed, open and held files as they are, so the text says
+  that some files may not have been kept or freed.
 - They are **untested in a running Nautilus**, and the test stands in for the
-  mount check. Folders remain.
+  mount check.
 
 **Files emblems (slice 4).** The same plugin adds a `Nautilus.InfoProvider` that
 shows the sync state of each file (`G-CLOUDDRIVE-FILES-EMBLEMS`).
@@ -1695,9 +1703,8 @@ open call, not a file on disk.
 4. Emblems and conflict notifications in Files. Done: the emblems (above) and
    the shell's notifications of conflicts. Always Keep on This Device and Free
    Up Space are in the Files menu of mounted drives only, untested in a running
-   Nautilus (above), also for several files, without Keep for pinned ones.
-   The service keeps and frees whole folders (Pinned folders, above); the
-   folder menu in Files remains.
+   Nautilus (above), for files and folders, also several at once, without Keep
+   where every one is a pinned file.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
