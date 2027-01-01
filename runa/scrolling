@@ -6,8 +6,8 @@
 #
 # The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
 # map while Super is held; where the workspace popup is; the rows of the list of shortcuts; the offer
-# of the tour, its steps and its end; and an agent that opens in a terminal, or can't. Takes about a
-# minute.
+# of the tour, its steps and its end; and an agent that opens in a terminal, as a desktop app on its
+# link, or can't. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -22,6 +22,7 @@ done
 # Stand-ins that write down what they are asked.
 printf '#!/bin/sh\npwd >"%s"\n' "$dir/where" >"$dir/path/tuna-where"
 printf '#!/bin/sh\necho "$PWD: $*" >>"%s"\n' "$dir/terminal" >"$dir/path/xdg-terminal-exec"
+printf '#!/bin/sh\nprintf %%s "$1" >"%s"\n' "$dir/link" >"$dir/path/tuna-link"
 cp "$dir/path/tuna-where" "$dir/path/claude"
 chmod +x "$dir"/path/*
 export PATH="$dir/path:$PATH"
@@ -99,6 +100,18 @@ tour=tuna-layout-tour
 agent start --bin-dir "$dir/bin" >/dev/null
 state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 check "the bar has its buttons" shows 'button "Activities"'
+# A stand-in for OpenCode Desktop's AppImage or deb. Installed this early, the shell has long
+# seen it by the time the shortcut asks for it.
+home=$(agent run printenv HOME)
+apps=$(agent run printenv XDG_DATA_HOME)/applications
+mkdir -p "$apps"
+cat >"$apps/ai.opencode.desktop.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=OpenCode
+Exec=$dir/path/tuna-link %u
+MimeType=x-scheme-handler/opencode;
+END
 set_key org.gnome.desktop.wm.preferences workspace-names "['Mail', 'Code']"
 sleep 1
 hides '"Mail"' || fail "the other layouts don't name the workspace"
@@ -203,6 +216,11 @@ echo "ok: nothing opens before an agent is chosen"
 set_key org.tuna.shell default-agent claude
 super_f8
 check "the chosen agent opens in a terminal" grep -q ": .*$dir/path/claude" "$dir/terminal"
+set_key org.tuna.shell default-agent opencode-desktop
+super_f8
+folder=$("$python" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$home")
+check "a desktop app opens on its link, in the home folder" \
+    grep -qxF "opencode://new-session?prompt=&directory=$folder" "$dir/link"
 rm "$dir/path/claude"
 set_key org.tuna.shell default-agent crush
 super_f8

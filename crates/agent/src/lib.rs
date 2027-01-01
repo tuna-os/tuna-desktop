@@ -713,6 +713,18 @@ mod tests {
             .nth(1)
             .unwrap();
         assert!(key.trim_start().starts_with("<default>''</default>"));
+        // `gsettings describe` names every id there is to choose.
+        let text = key
+            .split("<description>")
+            .nth(1)
+            .and_then(|rest| rest.split("</description>").next())
+            .unwrap();
+        let words: Vec<_> = text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .collect();
+        for agent in AGENTS {
+            assert!(words.contains(&agent.id), "{} is not described", agent.id);
+        }
         let key = xml
             .split(r#"<key name="open-agent" type="as">"#)
             .nth(1)

@@ -4,7 +4,7 @@
 
 **Status:** deviation
 
-**Owner:** Deliberate addition, off by default so GNOME 51 is unchanged. Not yet: a nested or VM proof that presses the shortcut and drives a coredump through the notification action, and a Settings UI to choose the agent. Owner: shell; tracked in [#1912](https://github.com/tuna-os/tuna-desktop/issues/1912) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
+**Owner:** Deliberate addition, off by default so GNOME 51 is unchanged. Not yet: a nested or VM proof that drives a coredump through the notification action, and a Settings UI to choose the agent. Owner: shell; tracked in [#1912](https://github.com/tuna-os/tuna-desktop/issues/1912) and [#1913](https://github.com/tuna-os/tuna-desktop/issues/1913)
 
 **Approved:** James, 2026-12-31
 
@@ -44,4 +44,4 @@
 
 `crates/agent` (registry, terminal resolution, argv), `crates/shell-common/src/default_agent.rs` (the shortcut), `crates/crash-agent` (`tuna-crash-agent`, `share/systemd/user/tuna-crash-agent.service`, wanted by `tuna-session.target`).
 [default-agent.md](../default-agent.md)
-Runa Tuna runs the same shortcut file, checked in a session by `runa/scrolling`.
+Runa Tuna runs the same shortcut file, checked in a session by `runa/scrolling`: a CLI in a terminal, a missing agent, and OpenCode Desktop (a stand-in for its AppImage or deb) launched on its link.

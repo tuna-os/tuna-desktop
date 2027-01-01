@@ -154,8 +154,7 @@ the server that showed the notification.
 
 ## Not yet
 
-- A nested or VM proof that presses the shortcut and drives a coredump
-  through the notification; the ledger row `P-EX-DEFAULT-AGENT` cites unit tests
-  only.
+- A nested or VM proof that drives a coredump through the notification.
+  The shortcut is checked in a session by `runa/scrolling`.
 - A Settings page to choose the agent; `gsettings` or an image's dconf
   defaults set it today.
