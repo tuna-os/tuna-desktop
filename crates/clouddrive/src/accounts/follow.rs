@@ -19,8 +19,10 @@ use zbus::names::{BusName, OwnedUniqueName};
 use zbus::{Connection, MatchRule, MessageStream};
 use zeroize::Zeroizing;
 
-use super::{leave, list, open_drive, password, usable, Account, Error, Names, Unmounted, Usable};
-use super::{BUS_NAME, MANAGER_PATH};
+use super::{
+    engine, leave, list, open_drive, secret, usable, Account, Error, Names, Unmounted, Usable,
+};
+use super::{BUS_NAME, GRAPH, MANAGER_PATH};
 use crate::open::{notify_closed, notify_kept};
 use crate::schedule::{Alarm, Woken};
 use crate::service::{Mounts, Served, Service, Take};
@@ -119,7 +121,22 @@ pub async fn follow_with_trash(
     settle: Duration,
     trash: Trash,
 ) -> zbus::Result<Following> {
-    start(connection, home, state, settle, trash, None).await
+    start(connection, home, state, settle, trash, None, GRAPH).await
+}
+
+/// [`follow_with_trash`], with the OneDrives of Microsoft 365 accounts at
+/// `graph`, such as `https://graph.microsoft.com/v1.0`, instead of Microsoft's
+/// own address. Plain `http` is taken only to a loopback IP address, so this is
+/// for a test against a mock Graph server.
+pub async fn follow_with_graph(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    trash: Trash,
+    graph: &str,
+) -> zbus::Result<Following> {
+    start(connection, home, state, settle, trash, None, graph).await
 }
 
 /// [`follow`], with placeholders, as
@@ -148,7 +165,7 @@ pub async fn follow_with_placeholders_and_trash(
 ) -> zbus::Result<Following> {
     leave(home, state, data, false);
     let data = Some(data.to_owned());
-    start(connection, home, state, settle, trash, data).await
+    start(connection, home, state, settle, trash, data, GRAPH).await
 }
 
 async fn start(
@@ -158,6 +175,7 @@ async fn start(
     settle: Duration,
     trash: Trash,
     data: Option<PathBuf>,
+    graph: &str,
 ) -> zbus::Result<Following> {
     let service = Service::on(connection).await?;
     // Before the first listing, so that no change between the two is lost.
@@ -180,6 +198,7 @@ async fn start(
         home: home.to_owned(),
         state: state.to_owned(),
         data,
+        graph: graph.to_owned(),
         settle,
         alarm,
         signals,
@@ -327,6 +346,8 @@ struct Follower {
     state: PathBuf,
     /// Of the content folders, with placeholders.
     data: Option<PathBuf>,
+    /// Where the OneDrives are.
+    graph: String,
     settle: Duration,
     alarm: Arc<Alarm>,
     signals: Signals,
@@ -543,9 +564,10 @@ impl Follower {
         names.mountable(&account.id, self.data.as_deref()).ok()?;
         names.existing(&account.id).ok()?;
         let (connection, path) = (self.connection.clone(), account.path.clone());
+        let onedrive = account.is_onedrive();
         Some(Asking {
             identity: account.identity(),
-            password: Box::pin(async move { password(&connection, &path).await }),
+            password: Box::pin(async move { secret(&connection, onedrive, &path).await }),
         })
     }
 
@@ -553,7 +575,7 @@ impl Follower {
     fn open(
         &self,
         account: &Usable,
-        password: Option<Zeroizing<String>>,
+        secret: Option<Zeroizing<String>>,
     ) -> Option<(Open, Arc<AtomicBool>)> {
         let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names = Names::read(&self.home, &self.state).ok()?;
@@ -566,7 +588,8 @@ impl Follower {
                 }
             }
         };
-        let folder = open_drive(account, password, &mut names, self.data.as_deref(), &tell);
+        let engine = engine(&self.connection, account, secret, &self.graph);
+        let folder = open_drive(account, engine, &mut names, self.data.as_deref(), &tell);
         // Also if it failed: a folder that could not be moved back stays one.
         for root in names.mounted_roots() {
             self.service.refuse_removal(root);

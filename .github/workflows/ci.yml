@@ -2257,6 +2257,25 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/onedrive.log"
             exit 1
           fi
+      # The OneDrives of Microsoft 365 accounts (#1977, ADR 0020 slice 5,
+      # sub-slice 2), on the stand-in for Online Accounts and the Graph mock.
+      # Appends to the assertions of the steps above.
+      - name: Verify the OneDrive accounts
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test follow onedrive_ > "$RUNNER_TEMP/clouddrive/onedrive-account.log" 2>&1 \
+            && grep -q '^test onedrive_account_follows_files_switch ... ok' "$RUNNER_TEMP/clouddrive/onedrive-account.log" \
+            && grep -q '^test onedrive_token_is_not_stored ... ok' "$RUNNER_TEMP/clouddrive/onedrive-account.log" \
+            && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/clouddrive/onedrive-account.log"; then
+            cat "$RUNNER_TEMP/clouddrive/onedrive-account.log"
+            printf '%s\n' 'G-CLOUDDRIVE-ONEDRIVE-ACCOUNT pass A Microsoft 365 account with Files on gets a read-only drive at ~/OneDrive that lists a Graph mock, a second one takes OneDrive 2, switching Files off goes the way of a Nextcloud account (the unsynced file is told, and only a clear yes removes the folder), and an account of another provider or without a token is ignored; each request asks GOA for a new token, and no token is in the state, data, home or trash folders, or in what the service writes. Against the GOA stand-in and a Graph mock only: not tried against a real Microsoft account' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/onedrive-account.log"
+            exit 1
+          fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),
       # against a real Nextcloud of the recorded version. No share code runs
       # here; the step below runs the service's.
