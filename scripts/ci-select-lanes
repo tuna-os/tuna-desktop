@@ -415,6 +415,10 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
     # G-ORCA-SPEECH-OUTSIDE-OFF (#3918) runs only in orca-speech.
     ("crates/shell-gtk/src/orca.rs", ["orca-speech"]),
+    # Which window a screen reader takes for the active one, and the one under
+    # the pointer, depends on accessibility.rs's order and parking of the
+    # shell's windows: G-ORCA-SPEECH-LOCK* and -MOUSE-REVIEW.
+    ("crates/shell-gtk/src/accessibility.rs", ["orca-speech"]),
     # The reader-only PointerLocator (G-ORCA-SPEECH-POINTER-DENIED), served
     # beside the KeyboardMonitor.
     ("crates/compositor/src/a11y_keyboard.rs", ["orca-speech"]),

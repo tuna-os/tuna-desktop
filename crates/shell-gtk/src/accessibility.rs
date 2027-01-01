@@ -397,11 +397,6 @@ pub fn keep_last_toplevel(window: &impl IsA<gtk::Window>) {
 /// in no window and in no tree. A client files it there, and GTK gives
 /// the parent itself index -1, which clients do not file at all.
 pub fn park_hidden_toplevels() {
-    let limbo: gtk::Widget = gtk::Box::new(gtk::Orientation::Horizontal, 0).upcast();
-    let place = move |window: &gtk::Window| {
-        let parent = (!window.is_visible()).then_some(&limbo);
-        window.set_accessible_parent(parent, None::<&gtk::Widget>);
-    };
     // Once per window: `keep_last_toplevel` re-appends the panel, which
     // the list reports as an added item again.
     let parked: RefCell<Vec<glib::WeakRef<gtk::Window>>> = RefCell::new(Vec::new());
@@ -414,8 +409,22 @@ pub fn park_hidden_toplevels() {
             }
             parked.push(window.downgrade());
         }
+        // A new parent for each window each time. One parent for all has a
+        // realized AT context once a client has asked about it, and GTK then
+        // realizes the context of a window as it is given that parent. A
+        // window realized before it was ever shown does not send
+        // `window:activate`, so Orca did not take the lock screen for the
+        // active window.
+        let limbo: RefCell<Option<gtk::Widget>> = RefCell::new(None);
+        let place = move |window: &gtk::Window| {
+            let parent = (!window.is_visible())
+                .then(|| gtk::Box::new(gtk::Orientation::Horizontal, 0).upcast());
+            window.set_accessible_parent(parent.as_ref(), None::<&gtk::Widget>);
+            // GTK keeps only a weak pointer to it.
+            limbo.replace(parent);
+        };
         place(&window);
-        window.connect_visible_notify(place.clone());
+        window.connect_visible_notify(place);
     };
     let windows = gtk::Window::toplevels();
     // The whole list, not the positions the signal names: by the time this
@@ -608,6 +617,35 @@ mod tests {
             .collect();
         assert_eq!(at_root, [(0, "Top Bar")], "{items:?}");
 
+        // Both a window shown in the turn that made it, as the lock screen's
+        // are, and one parked before it is shown tell a screen reader that
+        // they are the active window. The replies above matter: GTK has now
+        // given out parents of hidden windows.
+        let activated = Rc::new(Cell::new(0));
+        let heard = activated.clone();
+        let _listening = bus.subscribe_to_signal(
+            None,
+            Some("org.a11y.atspi.Event.Window"),
+            None,
+            None,
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if signal.signal_name.eq_ignore_ascii_case("activate") {
+                    heard.set(heard.get() + 1);
+                }
+            },
+        );
+        for wait in [0.0, 0.3] {
+            activated.set(0);
+            let (shown, _) = window();
+            drain(wait);
+            shown.present();
+            drain(0.3);
+            assert_eq!(activated.get(), 1, "shown {wait} s after it was made");
+            shown.destroy();
+            drain(0.1);
+        }
         // A window that is shown again is the application's child again.
         closed.set_title(Some("Shown again"));
         closed.present();
