@@ -3962,7 +3962,10 @@ strip_answers "('null',)" ||
 strip_do false FocusColumnLeft
 strip_run_refused org.tuna.shell.strip.keybindings focus-column-left WrongLayout
 strip_run_refused org.tuna.shell.strip.keybindings no-such-key UnknownAction
-strip_run_refused org.tuna.shell.keybindings open-agent UnknownAction
+strip_run_refused org.tuna.shell.keybindings no-such-key UnknownAction
+strip_run_refused org.tuna.shell.keybindings toggle-mosaic-float WrongLayout
+strip_run_refused org.tuna.shell.keybindings toggle-floating-layer WrongLayout
+strip_run_refused org.tuna.shell.clipboard no-such-key UnknownAction
 strip_run_refused org.tuna.shell.mosaic.actions focus-left WrongLayout
 strip_run_refused org.tuna.shell.mosaic.actions no-such-key UnknownAction
 strip_run_refused org.tuna.shell.wm.actions no-such-key UnknownAction

@@ -567,7 +567,7 @@ strip RunAction org.tuna.shell.strip.keybindings toggle-full-width
 
 `RunAction(schema, key)` runs a binding by its key name, as its chord would,
 wherever you have bound it or with no chord at all. It answers `()` once the
-binding ran; it does not say whether anything changed. Three schemas are known:
+binding ran; it does not say whether anything changed. These schemas are known:
 
 - `org.tuna.shell.strip.keybindings`: any of its 86 keys, in scroll mode. A
   drift key slides the view one step, as there is no key held to keep it going.
@@ -580,8 +580,20 @@ binding ran; it does not say whether anything changed. Three schemas are known:
   `toggle-scrolling`, which goes back to the previous layout as
   Super+Shift+T does.
 
-The Tuna Shell and clipboard keys are not yet reachable this way: the shell
-handles them ([#4137](https://github.com/tuna-os/tuna-desktop/issues/4137)).
+- `org.tuna.shell.keybindings`: all 13 keys of Tuna Shell. The compositor runs
+  `power-off-monitors`, the four `toggle-tiled-*` quarter tiles (on the focused
+  window), `toggle-mosaic-float` (`WrongLayout` outside mosaic layout) and
+  `toggle-floating-layer` / `toggle-recent-floating-window` (`WrongLayout`
+  outside scroll mode). It hands `show-keyboard-shortcuts`, `speak-selection`,
+  `read-window`, `dictate` and `open-agent` to the shell, which does what the
+  key does; with no shell connected that lists the `shell_action` feature they
+  answer `Unavailable`.
+- `org.tuna.shell.clipboard`: `toggle-clipboard-history`, handed to the shell
+  the same way.
+
+Any other key of these schemas answers `UnknownAction`. Part of
+[#4137](https://github.com/tuna-os/tuna-desktop/issues/4137) remains: the
+Switchblade plugin that calls this.
 
 An action answers `(true,)` when it changed the focus, the order of the
 columns or a width. It answers `(false,)` when it changed none of them: at the
@@ -610,8 +622,9 @@ A refused call fails with one of these errors, named
 - `NotAllowed`: the caller is a Flatpak or Snap app or another user's program,
   or the compositor could not identify it in time.
 - `TooBusy`: more than 20 calls in a second from one connection.
-- `Unavailable`: the compositor did not answer within 5 seconds. The action may
-  still run later, so read `GetLayout` before trying again.
+- `Unavailable`: the compositor did not answer within 5 seconds, or a
+  `RunAction` needs the shell and none is connected. The action may still run
+  later in the first case, so read `GetLayout` before trying again.
 
 Still missing compared with `niri msg`: niri's other actions, an event stream
 (read `GetLayout` again instead) and a dedicated command.

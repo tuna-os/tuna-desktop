@@ -20565,6 +20565,44 @@ impl WindowManager {
         Some(true)
     }
 
+    /// Carry out the window and layer bindings of
+    /// `org.tuna.shell.keybindings` named `key`, as their chords would
+    /// (`org.tuna.Shell.Strip1.RunAction`). `None` when `key` is not one
+    /// of them; `Some(false)` in a layout the binding is not for. With no
+    /// window to act on, or none to hide or recall, the answer is still
+    /// `Some(true)`: the layout is the right one.
+    pub fn run_shell_binding(&mut self, state: &mut State, key: &str) -> Option<bool> {
+        use tuna_shell_control::features::floating_layer::FloatingLayer;
+        use tuna_shell_control::WindowAction;
+        let action = match key {
+            "toggle-tiled-top-left" => WindowAction::ToggleTiledTopLeft,
+            "toggle-tiled-top-right" => WindowAction::ToggleTiledTopRight,
+            "toggle-tiled-bottom-left" => WindowAction::ToggleTiledBottomLeft,
+            "toggle-tiled-bottom-right" => WindowAction::ToggleTiledBottomRight,
+            "toggle-mosaic-float" => WindowAction::ToggleMosaicFloat,
+            "toggle-floating-layer" | "toggle-recent-floating-window" => {
+                if self.mode != SessionMode::Scroll {
+                    return Some(false);
+                }
+                let toggle = if key == "toggle-floating-layer" {
+                    FloatingLayer::ToggleLayer
+                } else {
+                    FloatingLayer::ToggleRecent
+                };
+                self.floating_layer(state, toggle);
+                return Some(true);
+            }
+            _ => return None,
+        };
+        if action == WindowAction::ToggleMosaicFloat && !self.mosaic_active() {
+            return Some(false);
+        }
+        if let Some(id) = self.model.focused() {
+            self.window_action(state, id, action);
+        }
+        Some(true)
+    }
+
     /// Switch layout as the action `key` of `org.tuna.shell.wm.actions`
     /// says, persisting the choice as Super+Shift+T does. `None` when no
     /// action has that name.

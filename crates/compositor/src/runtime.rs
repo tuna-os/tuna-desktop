@@ -7843,24 +7843,48 @@ impl Runtime {
             Method::GetLayout { reply } => {
                 reply.send(admitted.map(|()| self.manager.strip_layout_info(&self.state)));
             }
-            Method::RunAction { schema, key, reply } => reply.send(admitted.and_then(|()| {
-                use crate::strip_dbus::{
-                    Refusal, MOSAIC_ACTIONS_SCHEMA, STRIP_BINDINGS_SCHEMA, WM_ACTIONS_SCHEMA,
-                };
-                let ran = match schema.as_str() {
-                    STRIP_BINDINGS_SCHEMA => self.manager.run_strip_binding(&mut self.state, &key),
-                    MOSAIC_ACTIONS_SCHEMA => self.manager.run_mosaic_action(&mut self.state, &key),
-                    WM_ACTIONS_SCHEMA => self
-                        .manager
-                        .run_layout_action(&mut self.state, &key)
-                        .map(|()| true),
-                    _ => None,
-                }
-                .ok_or(Refusal::UnknownAction)?;
-                eprintln!("tuna-compositor: D-Bus action {schema} {key}: ran {ran}");
-                ran.then_some(()).ok_or(Refusal::WrongLayout)
-            })),
+            Method::RunAction { schema, key, reply } => {
+                reply.send(admitted.and_then(|()| self.run_named_action(&schema, &key)));
+            }
         }
+    }
+
+    /// `RunAction`: the action `key` of `schema`, whoever runs it.
+    fn run_named_action(
+        &mut self,
+        schema: &str,
+        key: &str,
+    ) -> Result<(), crate::strip_dbus::Refusal> {
+        use crate::strip_dbus::{
+            shell_action, Refusal, MOSAIC_ACTIONS_SCHEMA, SHELL_KEYBINDINGS_SCHEMA,
+            STRIP_BINDINGS_SCHEMA, WM_ACTIONS_SCHEMA,
+        };
+        if let Some(action) = shell_action(schema, key) {
+            // Only a shell can carry these out.
+            let sent = self.control.send_feature_if_supported(&action);
+            eprintln!("tuna-compositor: D-Bus action {schema} {key}: sent {sent:?}");
+            return match sent {
+                Ok(true) => Ok(()),
+                _ => Err(Refusal::Unavailable),
+            };
+        }
+        let ran = match schema {
+            STRIP_BINDINGS_SCHEMA => self.manager.run_strip_binding(&mut self.state, key),
+            MOSAIC_ACTIONS_SCHEMA => self.manager.run_mosaic_action(&mut self.state, key),
+            WM_ACTIONS_SCHEMA => self
+                .manager
+                .run_layout_action(&mut self.state, key)
+                .map(|()| true),
+            SHELL_KEYBINDINGS_SCHEMA if key == "power-off-monitors" => {
+                self.power_off_monitors();
+                Some(true)
+            }
+            SHELL_KEYBINDINGS_SCHEMA => self.manager.run_shell_binding(&mut self.state, key),
+            _ => None,
+        }
+        .ok_or(Refusal::UnknownAction)?;
+        eprintln!("tuna-compositor: D-Bus action {schema} {key}: ran {ran}");
+        ran.then_some(()).ok_or(Refusal::WrongLayout)
     }
 
     fn sync_clipboard_dbus(&mut self) {

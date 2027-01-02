@@ -33,14 +33,38 @@ pub(crate) enum Refusal {
     UnknownAction,
     /// `RunAction` names a binding of a layout the session is not in.
     WrongLayout,
+    /// `RunAction` names an action only a shell can run, and none that can
+    /// is connected.
+    Unavailable,
 }
 
 /// The schema whose keys `RunAction` runs as scroll mode's bindings.
 pub(crate) const STRIP_BINDINGS_SCHEMA: &str = "org.tuna.shell.strip.keybindings";
 /// Pseudo-schema of Mosaic's fixed chords, which have no GSettings keys.
 pub(crate) const MOSAIC_ACTIONS_SCHEMA: &str = "org.tuna.shell.mosaic.actions";
+/// Tuna's own shortcuts: some run here, the rest in the shell.
+pub(crate) const SHELL_KEYBINDINGS_SCHEMA: &str = "org.tuna.shell.keybindings";
+/// Tuna's clipboard history shortcut, run by the shell.
+pub(crate) const CLIPBOARD_SCHEMA: &str = "org.tuna.shell.clipboard";
 /// Pseudo-schema of the layout switch.
 pub(crate) const WM_ACTIONS_SCHEMA: &str = "org.tuna.shell.wm.actions";
+
+/// The action the shell runs for `key` of `schema`, if it is one of those.
+pub(crate) fn shell_action(
+    schema: &str,
+    key: &str,
+) -> Option<tuna_shell_control::features::shell_action::ShellAction> {
+    use tuna_shell_control::features::shell_action::ShellAction;
+    Some(match (schema, key) {
+        (SHELL_KEYBINDINGS_SCHEMA, "show-keyboard-shortcuts") => ShellAction::ShowKeyboardShortcuts,
+        (SHELL_KEYBINDINGS_SCHEMA, "speak-selection") => ShellAction::SpeakSelection,
+        (SHELL_KEYBINDINGS_SCHEMA, "read-window") => ShellAction::ReadWindow,
+        (SHELL_KEYBINDINGS_SCHEMA, "dictate") => ShellAction::Dictate,
+        (SHELL_KEYBINDINGS_SCHEMA, "open-agent") => ShellAction::OpenAgent,
+        (CLIPBOARD_SCHEMA, "toggle-clipboard-history") => ShellAction::ToggleClipboardHistory,
+        _ => return None,
+    })
+}
 
 /// Whether a call may run: `scripting` is on and the session is unlocked.
 pub(crate) fn admit(scripting: bool, locked: bool) -> Result<(), Refusal> {
@@ -76,6 +100,7 @@ impl From<Refusal> for StripDbusError {
                 Self::UnknownAction("no action has that schema and key".into())
             }
             Refusal::WrongLayout => Self::WrongLayout("that action is for another layout".into()),
+            Refusal::Unavailable => Self::Unavailable("no shell is connected to run that".into()),
         }
     }
 }
@@ -294,10 +319,12 @@ impl Service {
 
     /// Run the binding `key` of `schema` as its chord would, wherever the
     /// user has bound it: `org.tuna.shell.strip.keybindings` (scrolling
-    /// layout), `org.tuna.shell.mosaic.actions` (mosaic layout) or
-    /// `org.tuna.shell.wm.actions` (the layout switch, in any layout). Fails
-    /// with `UnknownAction` for a name that has no action and with
-    /// `WrongLayout` in a layout the action is not for.
+    /// layout), `org.tuna.shell.mosaic.actions` (mosaic layout),
+    /// `org.tuna.shell.wm.actions` (the layout switch, in any layout),
+    /// `org.tuna.shell.keybindings` or `org.tuna.shell.clipboard`
+    /// (`toggle-clipboard-history`). Fails with `UnknownAction` for a name
+    /// that has no action, with `WrongLayout` in a layout the action is not
+    /// for and with `Unavailable` when it needs a shell and none is connected.
     async fn run_action(
         &self,
         schema: String,
@@ -625,6 +652,8 @@ mod tests {
         for (schema, key) in [
             (MOSAIC_ACTIONS_SCHEMA, "swap-left"),
             (WM_ACTIONS_SCHEMA, "toggle-scrolling"),
+            (SHELL_KEYBINDINGS_SCHEMA, "toggle-tiled-top-left"),
+            (CLIPBOARD_SCHEMA, "toggle-clipboard-history"),
         ] {
             zbus::block_on(client.call_method(
                 Some(NAME),
@@ -642,6 +671,7 @@ mod tests {
         for (refusal, error) in [
             (Refusal::UnknownAction, "UnknownAction"),
             (Refusal::WrongLayout, "WrongLayout"),
+            (Refusal::Unavailable, "Unavailable"),
         ] {
             *f.run_answer.lock().unwrap() = Err(refusal);
             match call(&client, "RunAction") {
@@ -650,6 +680,42 @@ mod tests {
                 }
                 other => panic!("expected {error}, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn the_shell_keys_are_the_shells_to_run() {
+        use tuna_shell_control::features::shell_action::ShellAction as A;
+        for (schema, key, action) in [
+            (
+                SHELL_KEYBINDINGS_SCHEMA,
+                "show-keyboard-shortcuts",
+                A::ShowKeyboardShortcuts,
+            ),
+            (
+                SHELL_KEYBINDINGS_SCHEMA,
+                "speak-selection",
+                A::SpeakSelection,
+            ),
+            (SHELL_KEYBINDINGS_SCHEMA, "read-window", A::ReadWindow),
+            (SHELL_KEYBINDINGS_SCHEMA, "dictate", A::Dictate),
+            (SHELL_KEYBINDINGS_SCHEMA, "open-agent", A::OpenAgent),
+            (
+                CLIPBOARD_SCHEMA,
+                "toggle-clipboard-history",
+                A::ToggleClipboardHistory,
+            ),
+        ] {
+            assert_eq!(shell_action(schema, key), Some(action), "{key}");
+        }
+        for (schema, key) in [
+            (SHELL_KEYBINDINGS_SCHEMA, "power-off-monitors"),
+            (SHELL_KEYBINDINGS_SCHEMA, "toggle-mosaic-float"),
+            (SHELL_KEYBINDINGS_SCHEMA, "toggle-clipboard-history"),
+            (CLIPBOARD_SCHEMA, "dictate"),
+            (STRIP_BINDINGS_SCHEMA, "dictate"),
+        ] {
+            assert_eq!(shell_action(schema, key), None, "{schema} {key}");
         }
     }
 
