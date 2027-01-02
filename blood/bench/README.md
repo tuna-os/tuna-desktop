@@ -33,6 +33,11 @@ descriptors, generates typed proxies and handles signals and abstract sockets. T
 answer one call at a time. The D-Bus time is mostly the bus daemon's. Fat LTO is a large part of
 Rust's build times.
 
+## The two compositors
+
+With the Blood bar and two terminals open, the Wayland server used 16.9 MB of memory and the
+wlroots compositor 17.0 MB. The server does far less: no display, keyboard or GPU.
+
 ## Beside the desktop
 
 Release sizes only, from `tuna-desktop_1.0.0.beta.5_amd64.deb`, not a like-for-like comparison:

@@ -217,6 +217,10 @@ void tbw_spawn(const uint8_t *cmd, size_t len, const uint8_t *display, size_t dl
     char *line = strndup((const char *)cmd, len), *name = strndup((const char *)display, dlen);
     if (line && name && *line && fork() == 0) {
         setenv("WAYLAND_DISPLAY", name, 1);
+        const char *dir = getenv("XDG_RUNTIME_DIR");
+        char control[4096];
+        if (dir && snprintf(control, sizeof control, "%s/tuna-blood.sock", dir) < (int)sizeof control)
+            setenv("TUNA_BLOOD_SOCK", control, 1);
         unsetenv("DISPLAY");
         execl("/bin/sh", "sh", "-c", line, (char *)NULL);
         _exit(127);

@@ -204,3 +204,38 @@ test "a top panel is sized to the output and keeps windows below it" {
         assert Sys.pixel(s.screen, 319, 31) == RED && Sys.pixel(s.screen, 0, 32) == BACKGROUND
     }
 }
+
+test "the pointer enters the window under it, and a click raises that window" {
+    provide { Sys } {
+        let s = connected()
+        bind(mut s, 6, "wl_seat", 30)
+        let pointer: [u32; 1] = [31]
+        request(mut s, 30, 0, pointer)
+        window(mut s)
+        commit(mut s)
+        attach(mut s, 10)
+        commit(mut s)
+        let at = s.desk.wins[0].at
+        s.control("move ${at.x + 5} ${at.y + 5}")
+        assert has(sent(s), 31, 0) && s.pointed != 0
+        s.control("click")
+        assert has(sent(s), 31, 3)
+        s.control("move 0 0")
+        assert has(sent(s), 31, 1) && s.pointed == 0
+    }
+}
+
+test "the overview command tiles the windows" {
+    provide { Sys } {
+        let s = connected()
+        window(mut s)
+        commit(mut s)
+        attach(mut s, 10)
+        commit(mut s)
+        let before = s.desk.wins[0].at
+        s.control("1")
+        assert s.clients[0].surfaces[0].x != before.x
+        s.control("1")
+        assert s.clients[0].surfaces[0].x == before.x
+    }
+}

@@ -10,7 +10,8 @@ compositor in Rust. The Cargo build, CI and images do not use anything here.
 - `wayland/` the start of a Smithay replacement: a Wayland server in Blood (wire format, registry,
   shared memory, surfaces, subsurfaces, xdg-shell, layer-shell, software compositing) with no wlroots or
   libwayland. `c/sys.c` holds the system calls. Its output exists only in memory: there is no input,
-  real display or GPU rendering yet. The Blood bar runs on it.
+  real display, keyboard or GPU rendering yet. A control socket moves and clicks a stand-in
+  pointer. The Blood bar runs on it, and `run-server.sh` clicks Activities there.
 - `bar/` a layer-shell top bar with Blood's `ui` library. `c/battery.c` reads UPower over D-Bus.
 - The bar's Activities button talks to the compositor over a Unix socket.
 - `adwaita/` an Adwaita-looking toolkit on Blood's `ui` library, after
@@ -42,7 +43,8 @@ For run.sh also: foot grim wlrctl dbus python3-dbusmock.
     out/tuna-blood-server --seconds 5 --shot out/shot.ppm foot
     blood build dbus.main -o out/tuna-blood-dbus           # serve | call N | ping N
     blood build varlink.main -o out/tuna-blood-varlink     # serve PATH | call PATH N
-    ./run.sh    # headless: screenshots in shots/
+    ./run.sh          # the wlroots compositor, headless: screenshots in shots/
+    ./run-server.sh   # the Blood Wayland server, headless
 
 ## Not done
 

@@ -1,10 +1,11 @@
 /// `tuna-blood-server [--seconds N] [--shot FILE.ppm] [COMMAND]` serves Wayland clients on an
-/// output that exists only in memory, and can write what it shows to a file.
+/// output that exists only in memory, and can write what it shows to a file. A control socket,
+/// `$XDG_RUNTIME_DIR/tuna-blood.sock`, moves and clicks a stand-in pointer.
 namespace wayland
 
 const FRAME_MS: u64 = 16
 
-priv fn number(text: str) -> u64 {
+fn number(text: str) -> u64 {
     let n = 0u64
     for b in std.bytes.of_str(text).view_of() {
         if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() }
@@ -13,23 +14,50 @@ priv fn number(text: str) -> u64 {
 }
 
 /// Waits for input for one frame at most, and handles what arrived.
-priv fn pump(mut s: Server, listener: i32) needs { Sys } {
+priv fn pump(mut s: Server, listener: i32, control: i32) needs { Sys } {
     let fds: Vec<i32> = Vec.new()
     fds.push(listener)
+    fds.push(control)
     for c in s.clients { fds.push(c.fd) }
     let ready: [u8; 64] = [0; 64]
     let _ = Sys.poll(fds.view_of(), mut ready, FRAME_MS.to_i32())
     let waiting = fds.len()
     // Clients first, from the last, so that dropping one leaves the others' places alone.
     let n = if waiting > 64 { 64u64 } else { waiting }
-    while n > 1 {
+    while n > 2 {
         n -= 1
-        if ready[n] == 1 { read(mut s, n - 1) }
+        if ready[n] == 1 { read(mut s, n - 2) }
     }
-    if ready[0] == 1 && s.clients.len() < 63 {
+    if ready[1] == 1 { command(mut s, control) }
+    if ready[0] == 1 && s.clients.len() < 62 {
         let fd = Sys.accept(listener)
         if fd >= 0 { s.clients.push(Client.new(fd)) }
     }
+}
+
+/// One short message per connection.
+priv fn command(mut s: Server, control: i32) needs { Sys } {
+    let fd = Sys.accept(control)
+    if fd < 0 { return }
+    let ready: [u8; 1] = [0]
+    let one: [i32; 1] = [fd]
+    if Sys.poll(one, mut ready, 100) > 0 {
+        let buf: [u8; 64] = [0; 64]
+        let fds: [i32; 1] = [0]
+        let got = 0u32
+        let n = Sys.recv(fd, mut buf, mut fds, mut got)
+        if got > 0 { Sys.close(fds[0]) }
+        if n > 0 {
+            let text: Vec<u8> = Vec.new()
+            let count: u64 = 0
+            while count < n.cast_unsigned() && count < 64 {
+                text.push(buf[count])
+                count += 1
+            }
+            s.control(std.text.from_utf8_lossy(text.view_of()))
+        }
+    }
+    Sys.close(fd)
 }
 
 priv fn read(mut s: Server, ci: u64) needs { Sys } {
@@ -78,12 +106,14 @@ pub fn main() -> u8 {
         let name = "wayland-tuna"
         let listener = Sys.listen(std.bytes.of_str(name).view_of())
         if listener < 0 { return 10 }
+        let control = Sys.listen(std.bytes.of_str("tuna-blood.sock").view_of())
+        if control < 0 { return 10 }
         let s = Server.new(1280, 800)
         if command != "" { Sys.spawn(std.bytes.of_str(command).view_of(), std.bytes.of_str(name).view_of()) }
         let start = Sys.millis()
         let last = start
         loop {
-            pump(mut s, listener)
+            pump(mut s, listener, control)
             let now = Sys.millis()
             if now - last >= FRAME_MS {
                 last = now

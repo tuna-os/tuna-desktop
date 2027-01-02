@@ -50,7 +50,7 @@ pub fn Client.fail(mut c: Client, object: u32, code: u32, why: str) {
     c.dead = true
 }
 
-priv fn Client.event(mut c: Client, object: u32, opcode: u32, words: [u32]) {
+fn Client.event(mut c: Client, object: u32, opcode: u32, words: [u32]) {
     let e = Event.new(object, opcode)
     for w in words { e.uint(w) }
     e.finish(mut c.out)
@@ -141,12 +141,12 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: A
         .Popup => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Output => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Seat => {
-            if opcode == 0 { let id = a.uint(); s.clients[ci].add(id, .Pointer, 0) }
+            if opcode == 0 { let id = a.uint(); s.clients[ci].add(id, .Pointer, o.link) }
             if opcode == 1 { let id = a.uint(); s.clients[ci].add(id, .Keyboard, 0) }
             if opcode == 2 { let id = a.uint(); s.clients[ci].add(id, .Touch, 0) }
             if opcode == 3 { s.clients[ci].remove(object) }
         }
-        // No input yet: only their destructors matter.
+        // set_cursor is ignored: no cursor is drawn.
         .Pointer => { if opcode == 1 { s.clients[ci].remove(object) } }
         .Keyboard => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Touch => { if opcode == 0 { s.clients[ci].remove(object) } }
@@ -192,7 +192,7 @@ priv fn Server.bind(mut s: Server, ci: u64, mut a: Args) {
         s.clients[ci].fail(1, 0, "no such global")
         return
     }
-    s.clients[ci].add(id, g.kind, 0)
+    s.clients[ci].add(id, g.kind, version.to_u64())
     // An event a client's version lacks would crash it, so later events are only sent when asked for.
     match g.kind {
         .Shm => {
@@ -204,8 +204,9 @@ priv fn Server.bind(mut s: Server, ci: u64, mut a: Args) {
         }
         .Output => s.describe_output(ci, id, version),
         .Seat => {
-            let none: [u32; 1] = [0]
-            s.clients[ci].event(id, 0, none)
+            // A pointer only: there is no keyboard to offer yet.
+            let pointer: [u32; 1] = [1]
+            s.clients[ci].event(id, 0, pointer)
             if version >= 2 {
                 let e = Event.new(id, 1)
                 e.text("seat0")

@@ -98,6 +98,10 @@ pub struct Server {
     screen: u64
     next_key: u64 = 1
     serial: u32 = 1
+    pointer_x: i32 = 0
+    pointer_y: i32 = 0
+    /// The surface under the pointer, by key. 0 when there is none.
+    pointed: u64 = 0
 }
 
 pub fn Server.new(width: i32, height: i32) -> Server needs { Sys } {
