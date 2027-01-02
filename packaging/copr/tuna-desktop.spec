@@ -162,6 +162,8 @@ install -Dpm0644 share/systemd/user/tuna-portal-accounts.service %{buildroot}%{_
 install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_userunitdir}/tuna-initial-setup.service
 install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
+%{_datadir}/switchblade/providers.d/tuna-desktop.toml
+install -Dpm0644 share/switchblade/providers.d/tuna-desktop.toml %{buildroot}%{_datadir}/switchblade/providers.d/tuna-desktop.toml
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
 # Without it Runa has no Settings in the app grid or quick settings, unless
 # GNOME Settings is installed. runa/setup fetched it.

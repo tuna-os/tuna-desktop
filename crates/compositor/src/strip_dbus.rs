@@ -683,6 +683,120 @@ mod tests {
         }
     }
 
+    const MANIFEST: &str = include_str!("../../../share/switchblade/providers.d/tuna-desktop.toml");
+    const SCHEMAS: &str =
+        include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+
+    /// The `as` keys of the schema `id`, which are its bindings.
+    fn binding_keys(id: &str) -> Vec<String> {
+        let mut in_schema = false;
+        let mut keys = Vec::new();
+        for line in SCHEMAS.lines().map(str::trim) {
+            if line.starts_with("<schema ") {
+                in_schema = line.contains(&format!("id=\"{id}\""));
+            } else if in_schema && line.starts_with("<key name=\"") && line.contains("type=\"as\"")
+            {
+                keys.push(
+                    line["<key name=\"".len()..]
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+        }
+        keys
+    }
+
+    /// Whether `RunAction` knows the action: the lookups `run_named_action`
+    /// makes, and `power-off-monitors`, which it runs itself.
+    fn accepted(schema: &str, key: &str) -> bool {
+        use crate::windows::{is_strip_key, LAYOUT_ACTIONS, MOSAIC_ACTIONS, SHELL_WINDOW_BINDINGS};
+        shell_action(schema, key).is_some()
+            || match schema {
+                STRIP_BINDINGS_SCHEMA => is_strip_key(key),
+                MOSAIC_ACTIONS_SCHEMA => MOSAIC_ACTIONS.iter().any(|(name, ..)| *name == key),
+                WM_ACTIONS_SCHEMA => LAYOUT_ACTIONS.contains(&key),
+                SHELL_KEYBINDINGS_SCHEMA => {
+                    key == "power-off-monitors" || SHELL_WINDOW_BINDINGS.contains(&key)
+                }
+                _ => false,
+            }
+    }
+
+    #[test]
+    fn the_switchblade_pack_has_a_command_for_every_action_and_no_other() {
+        use crate::windows::{LAYOUT_ACTIONS, MOSAIC_ACTIONS};
+        let quoted = |line: &str| -> Vec<String> {
+            line.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut commands: Vec<(String, String)> = Vec::new();
+        let mut names = Vec::new();
+        for line in MANIFEST.lines() {
+            if let Some(name) = line.strip_prefix("name = ") {
+                names.push(quoted(name).remove(0));
+            } else if let Some(argv) = line.strip_prefix("argv = ") {
+                let argv = quoted(argv);
+                assert_eq!(
+                    argv[..argv.len() - 2],
+                    [
+                        "busctl",
+                        "--user",
+                        "call",
+                        NAME,
+                        PATH,
+                        "org.tuna.Shell.Strip1",
+                        "RunAction",
+                        "ss"
+                    ],
+                    "{argv:?}"
+                );
+                commands.push((argv[argv.len() - 2].clone(), argv[argv.len() - 1].clone()));
+            }
+        }
+        assert_eq!(names.len(), commands.len());
+        for ((schema, key), name) in commands.iter().zip(&names) {
+            assert!(accepted(schema, key), "{schema} {key} is no action");
+            let group = match schema.as_str() {
+                SHELL_KEYBINDINGS_SCHEMA => "shell",
+                CLIPBOARD_SCHEMA => "clipboard",
+                STRIP_BINDINGS_SCHEMA => "scrolling",
+                MOSAIC_ACTIONS_SCHEMA => "mosaic",
+                WM_ACTIONS_SCHEMA => "layout",
+                other => panic!("{other} is no schema of RunAction"),
+            };
+            assert_eq!(name, &format!("{group}-{key}"));
+        }
+
+        let mut wanted = Vec::new();
+        for schema in [
+            SHELL_KEYBINDINGS_SCHEMA,
+            CLIPBOARD_SCHEMA,
+            STRIP_BINDINGS_SCHEMA,
+        ] {
+            let keys = binding_keys(schema);
+            assert!(!keys.is_empty(), "{schema} has no keys");
+            wanted.extend(keys.into_iter().map(|key| (schema.to_owned(), key)));
+        }
+        wanted.extend(
+            MOSAIC_ACTIONS
+                .iter()
+                .map(|(key, ..)| (MOSAIC_ACTIONS_SCHEMA.to_owned(), (*key).to_owned())),
+        );
+        wanted.extend(
+            LAYOUT_ACTIONS
+                .iter()
+                .map(|key| (WM_ACTIONS_SCHEMA.to_owned(), (*key).to_owned())),
+        );
+        commands.sort();
+        wanted.sort();
+        assert_eq!(commands, wanted);
+    }
+
     #[test]
     fn the_shell_keys_are_the_shells_to_run() {
         use tuna_shell_control::features::shell_action::ShellAction as A;

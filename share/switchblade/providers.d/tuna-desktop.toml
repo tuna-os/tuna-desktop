@@ -1,0 +1,686 @@
+# Tuna Desktop's own commands for Switchblade's Root search (#4137): a
+# Tier-0 `schema = 1` extension pack. Every command calls
+# org.tuna.Shell.Strip1.RunAction, which runs the action by name as its chord
+# would, however it is bound. It needs `org.tuna.shell.strip scripting` on and
+# Switchblade running unsandboxed. Keep this file in step with the schemas: a
+# test in crates/compositor/src/strip_dbus.rs fails when they differ.
+
+schema = 1
+slug = "tuna-desktop"
+title = "Tuna Desktop"
+icon = "macwindow"
+
+[capabilities]
+exec = true
+
+[[commands]]
+name = "shell-show-keyboard-shortcuts"
+title = "Show keyboard shortcuts"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "show-keyboard-shortcuts"]
+
+[[commands]]
+name = "shell-speak-selection"
+title = "Speak the selection"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "speak-selection"]
+
+[[commands]]
+name = "shell-read-window"
+title = "Read the window aloud"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "read-window"]
+
+[[commands]]
+name = "shell-dictate"
+title = "Dictate into the focused text field"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "dictate"]
+
+[[commands]]
+name = "shell-open-agent"
+title = "Open the default coding agent"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "open-agent"]
+
+[[commands]]
+name = "shell-power-off-monitors"
+title = "Turn off the displays"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "power-off-monitors"]
+
+[[commands]]
+name = "shell-toggle-tiled-top-left"
+title = "Tile window to top left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-tiled-top-left"]
+
+[[commands]]
+name = "shell-toggle-tiled-top-right"
+title = "Tile window to top right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-tiled-top-right"]
+
+[[commands]]
+name = "shell-toggle-tiled-bottom-left"
+title = "Tile window to bottom left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-tiled-bottom-left"]
+
+[[commands]]
+name = "shell-toggle-tiled-bottom-right"
+title = "Tile window to bottom right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-tiled-bottom-right"]
+
+[[commands]]
+name = "shell-toggle-mosaic-float"
+title = "Float window above the mosaic"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-mosaic-float"]
+
+[[commands]]
+name = "shell-toggle-floating-layer"
+title = "Hide or show the floating windows"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-floating-layer"]
+
+[[commands]]
+name = "shell-toggle-recent-floating-window"
+title = "Hide or recall a floating window"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.keybindings", "toggle-recent-floating-window"]
+
+[[commands]]
+name = "clipboard-toggle-clipboard-history"
+title = "Show the clipboard history"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.clipboard", "toggle-clipboard-history"]
+
+[[commands]]
+name = "scrolling-focus-column-left"
+title = "Scrolling layout only: Focus the column on the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-left"]
+
+[[commands]]
+name = "scrolling-focus-column-right"
+title = "Scrolling layout only: Focus the column on the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-right"]
+
+[[commands]]
+name = "scrolling-focus-column-first"
+title = "Scrolling layout only: Focus the first column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-first"]
+
+[[commands]]
+name = "scrolling-focus-column-last"
+title = "Scrolling layout only: Focus the last column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-last"]
+
+[[commands]]
+name = "scrolling-focus-window-up"
+title = "Scrolling layout only: Focus the window above in the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-window-up"]
+
+[[commands]]
+name = "scrolling-focus-window-down"
+title = "Scrolling layout only: Focus the window below in the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-window-down"]
+
+[[commands]]
+name = "scrolling-focus-monitor-left"
+title = "Scrolling layout only: Focus the monitor to the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-monitor-left"]
+
+[[commands]]
+name = "scrolling-focus-monitor-right"
+title = "Scrolling layout only: Focus the monitor to the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-monitor-right"]
+
+[[commands]]
+name = "scrolling-focus-monitor-up"
+title = "Scrolling layout only: Focus the monitor above"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-monitor-up"]
+
+[[commands]]
+name = "scrolling-focus-monitor-down"
+title = "Scrolling layout only: Focus the monitor below"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-monitor-down"]
+
+[[commands]]
+name = "scrolling-move-column-left"
+title = "Scrolling layout only: Move the column left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-left"]
+
+[[commands]]
+name = "scrolling-move-column-right"
+title = "Scrolling layout only: Move the column right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-right"]
+
+[[commands]]
+name = "scrolling-move-column-to-first"
+title = "Scrolling layout only: Move the column to the first place"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-first"]
+
+[[commands]]
+name = "scrolling-move-column-to-last"
+title = "Scrolling layout only: Move the column to the last place"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-last"]
+
+[[commands]]
+name = "scrolling-move-column-to-monitor-left"
+title = "Scrolling layout only: Move the column to the monitor to the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-monitor-left"]
+
+[[commands]]
+name = "scrolling-move-column-to-monitor-right"
+title = "Scrolling layout only: Move the column to the monitor to the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-monitor-right"]
+
+[[commands]]
+name = "scrolling-move-column-to-monitor-up"
+title = "Scrolling layout only: Move the column to the monitor above"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-monitor-up"]
+
+[[commands]]
+name = "scrolling-move-column-to-monitor-down"
+title = "Scrolling layout only: Move the column to the monitor below"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-monitor-down"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-up"
+title = "Scrolling layout only: Move the column to the previous workspace"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-up"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-down"
+title = "Scrolling layout only: Move the column to the next workspace"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-down"]
+
+[[commands]]
+name = "scrolling-move-workspace-up"
+title = "Scrolling layout only: Move the workspace up"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-workspace-up"]
+
+[[commands]]
+name = "scrolling-move-workspace-down"
+title = "Scrolling layout only: Move the workspace down"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-workspace-down"]
+
+[[commands]]
+name = "scrolling-move-window-up"
+title = "Scrolling layout only: Move the window up in the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-window-up"]
+
+[[commands]]
+name = "scrolling-move-window-down"
+title = "Scrolling layout only: Move the window down in the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-window-down"]
+
+[[commands]]
+name = "scrolling-drift-left"
+title = "Scrolling layout only: Slide the view left without moving focus"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "drift-left"]
+
+[[commands]]
+name = "scrolling-drift-right"
+title = "Scrolling layout only: Slide the view right without moving focus"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "drift-right"]
+
+[[commands]]
+name = "scrolling-consume-or-expel-window-left"
+title = "Scrolling layout only: Move the window into or out of the column on the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "consume-or-expel-window-left"]
+
+[[commands]]
+name = "scrolling-consume-or-expel-window-right"
+title = "Scrolling layout only: Move the window into or out of the column on the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "consume-or-expel-window-right"]
+
+[[commands]]
+name = "scrolling-consume-window-into-column"
+title = "Scrolling layout only: Take the next column's top window into this column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "consume-window-into-column"]
+
+[[commands]]
+name = "scrolling-expel-window-from-column"
+title = "Scrolling layout only: Move the column's bottom window out"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "expel-window-from-column"]
+
+[[commands]]
+name = "scrolling-expel-focused-window"
+title = "Scrolling layout only: Move the focused window out of its column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "expel-focused-window"]
+
+[[commands]]
+name = "scrolling-decrease-column-width"
+title = "Scrolling layout only: Shrink the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "decrease-column-width"]
+
+[[commands]]
+name = "scrolling-increase-column-width"
+title = "Scrolling layout only: Grow the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "increase-column-width"]
+
+[[commands]]
+name = "scrolling-decrease-window-height"
+title = "Scrolling layout only: Shrink the window's height"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "decrease-window-height"]
+
+[[commands]]
+name = "scrolling-increase-window-height"
+title = "Scrolling layout only: Grow the window's height"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "increase-window-height"]
+
+[[commands]]
+name = "scrolling-cycle-column-width"
+title = "Scrolling layout only: Cycle the column width"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "cycle-column-width"]
+
+[[commands]]
+name = "scrolling-cycle-column-width-backward"
+title = "Scrolling layout only: Cycle the column width backward"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "cycle-column-width-backward"]
+
+[[commands]]
+name = "scrolling-cycle-window-height"
+title = "Scrolling layout only: Cycle the window height"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "cycle-window-height"]
+
+[[commands]]
+name = "scrolling-cycle-window-height-backward"
+title = "Scrolling layout only: Cycle the window height backward"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "cycle-window-height-backward"]
+
+[[commands]]
+name = "scrolling-reset-window-height"
+title = "Scrolling layout only: Give the window its automatic height back"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "reset-window-height"]
+
+[[commands]]
+name = "scrolling-toggle-full-width"
+title = "Scrolling layout only: Give the column the full width, or its width back"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "toggle-full-width"]
+
+[[commands]]
+name = "scrolling-expand-column-to-available-width"
+title = "Scrolling layout only: Widen the column to the free space in view"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "expand-column-to-available-width"]
+
+[[commands]]
+name = "scrolling-toggle-fullscreen"
+title = "Scrolling layout only: Toggle fullscreen in the strip"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "toggle-fullscreen"]
+
+[[commands]]
+name = "scrolling-toggle-windowed-fullscreen"
+title = "Scrolling layout only: Toggle windowed fullscreen"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "toggle-windowed-fullscreen"]
+
+[[commands]]
+name = "scrolling-toggle-window-floating"
+title = "Scrolling layout only: Float the window above the strip, or tile it again"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "toggle-window-floating"]
+
+[[commands]]
+name = "scrolling-switch-focus-between-floating-and-tiling"
+title = "Scrolling layout only: Switch focus between floating windows and the strip"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "switch-focus-between-floating-and-tiling"]
+
+[[commands]]
+name = "scrolling-center-column"
+title = "Scrolling layout only: Center the column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "center-column"]
+
+[[commands]]
+name = "scrolling-center-visible-columns"
+title = "Scrolling layout only: Center the columns in view"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "center-visible-columns"]
+
+[[commands]]
+name = "scrolling-switch-focus-mode"
+title = "Scrolling layout only: Switch how the focused column is centered"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "switch-focus-mode"]
+
+[[commands]]
+name = "scrolling-switch-open-window-position"
+title = "Scrolling layout only: Switch where new windows open"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "switch-open-window-position"]
+
+[[commands]]
+name = "scrolling-toggle-column-tabbed"
+title = "Scrolling layout only: Show the column's windows as tabs, or stacked"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "toggle-column-tabbed"]
+
+[[commands]]
+name = "scrolling-toggle-top-bar"
+title = "Scrolling layout only: Hide or show the top bar"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "toggle-top-bar"]
+
+[[commands]]
+name = "scrolling-take-window"
+title = "Scrolling layout only: Take the window, or drop the taken windows"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "take-window"]
+
+[[commands]]
+name = "scrolling-take-another-window"
+title = "Scrolling layout only: Take another window"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "take-another-window"]
+
+[[commands]]
+name = "scrolling-close-window"
+title = "Scrolling layout only: Close the focused window"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "close-window"]
+
+[[commands]]
+name = "scrolling-focus-window-or-workspace-up"
+title = "Scrolling layout only: Focus the window above, or the previous workspace"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-window-or-workspace-up"]
+
+[[commands]]
+name = "scrolling-focus-window-or-workspace-down"
+title = "Scrolling layout only: Focus the window below, or the next workspace"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-window-or-workspace-down"]
+
+[[commands]]
+name = "scrolling-swap-window-left"
+title = "Scrolling layout only: Swap the window with the one in the column on the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "swap-window-left"]
+
+[[commands]]
+name = "scrolling-swap-window-right"
+title = "Scrolling layout only: Swap the window with the one in the column on the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "swap-window-right"]
+
+[[commands]]
+name = "scrolling-focus-column-left-or-last"
+title = "Scrolling layout only: Focus the column on the left, or the last one"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-left-or-last"]
+
+[[commands]]
+name = "scrolling-focus-column-right-or-first"
+title = "Scrolling layout only: Focus the column on the right, or the first one"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-right-or-first"]
+
+[[commands]]
+name = "scrolling-focus-window-up-or-bottom"
+title = "Scrolling layout only: Focus the window above, or the column's bottom one"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-window-up-or-bottom"]
+
+[[commands]]
+name = "scrolling-focus-window-down-or-top"
+title = "Scrolling layout only: Focus the window below, or the column's top one"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-window-down-or-top"]
+
+[[commands]]
+name = "scrolling-focus-column-second"
+title = "Scrolling layout only: Focus the second column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-second"]
+
+[[commands]]
+name = "scrolling-focus-column-third"
+title = "Scrolling layout only: Focus the third column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-third"]
+
+[[commands]]
+name = "scrolling-focus-column-fourth"
+title = "Scrolling layout only: Focus the fourth column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-fourth"]
+
+[[commands]]
+name = "scrolling-focus-column-fifth"
+title = "Scrolling layout only: Focus the fifth column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-fifth"]
+
+[[commands]]
+name = "scrolling-focus-column-sixth"
+title = "Scrolling layout only: Focus the sixth column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-sixth"]
+
+[[commands]]
+name = "scrolling-focus-column-seventh"
+title = "Scrolling layout only: Focus the seventh column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-seventh"]
+
+[[commands]]
+name = "scrolling-focus-column-eighth"
+title = "Scrolling layout only: Focus the eighth column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-eighth"]
+
+[[commands]]
+name = "scrolling-focus-column-ninth"
+title = "Scrolling layout only: Focus the ninth column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-ninth"]
+
+[[commands]]
+name = "scrolling-focus-column-tenth"
+title = "Scrolling layout only: Focus the tenth column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-tenth"]
+
+[[commands]]
+name = "scrolling-focus-column-eleventh"
+title = "Scrolling layout only: Focus the eleventh column"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-column-eleventh"]
+
+[[commands]]
+name = "scrolling-focus-workspace-previous"
+title = "Scrolling layout only: Focus the workspace used before this one"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "focus-workspace-previous"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-previous"
+title = "Scrolling layout only: Move the column to the workspace used before this one"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-previous"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-1"
+title = "Scrolling layout only: Move the column to workspace 1"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-1"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-2"
+title = "Scrolling layout only: Move the column to workspace 2"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-2"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-3"
+title = "Scrolling layout only: Move the column to workspace 3"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-3"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-4"
+title = "Scrolling layout only: Move the column to workspace 4"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-4"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-5"
+title = "Scrolling layout only: Move the column to workspace 5"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-5"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-6"
+title = "Scrolling layout only: Move the column to workspace 6"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-6"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-7"
+title = "Scrolling layout only: Move the column to workspace 7"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-7"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-8"
+title = "Scrolling layout only: Move the column to workspace 8"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-8"]
+
+[[commands]]
+name = "scrolling-move-column-to-workspace-9"
+title = "Scrolling layout only: Move the column to workspace 9"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-workspace-9"]
+
+[[commands]]
+name = "scrolling-move-column-to-new-workspace-below"
+title = "Scrolling layout only: Move the column to a new workspace below"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-new-workspace-below"]
+
+[[commands]]
+name = "scrolling-move-column-to-new-workspace-above"
+title = "Scrolling layout only: Move the column to a new workspace above"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.strip.keybindings", "move-column-to-new-workspace-above"]
+
+[[commands]]
+name = "mosaic-focus-left"
+title = "Mosaic layout only: Focus the window on the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "focus-left"]
+
+[[commands]]
+name = "mosaic-focus-right"
+title = "Mosaic layout only: Focus the window on the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "focus-right"]
+
+[[commands]]
+name = "mosaic-focus-up"
+title = "Mosaic layout only: Focus the window above"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "focus-up"]
+
+[[commands]]
+name = "mosaic-focus-down"
+title = "Mosaic layout only: Focus the window below"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "focus-down"]
+
+[[commands]]
+name = "mosaic-swap-left"
+title = "Mosaic layout only: Swap the window with the one on the left"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "swap-left"]
+
+[[commands]]
+name = "mosaic-swap-right"
+title = "Mosaic layout only: Swap the window with the one on the right"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "swap-right"]
+
+[[commands]]
+name = "mosaic-swap-up"
+title = "Mosaic layout only: Swap the window with the one above"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "swap-up"]
+
+[[commands]]
+name = "mosaic-swap-down"
+title = "Mosaic layout only: Swap the window with the one below"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.mosaic.actions", "swap-down"]
+
+[[commands]]
+name = "layout-set-layout-windowed"
+title = "Set the window layout to Windowed"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.wm.actions", "set-layout-windowed"]
+
+[[commands]]
+name = "layout-set-layout-scrolling"
+title = "Set the window layout to Scrolling"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.wm.actions", "set-layout-scrolling"]
+
+[[commands]]
+name = "layout-set-layout-mosaic"
+title = "Set the window layout to Mosaic"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.wm.actions", "set-layout-mosaic"]
+
+[[commands]]
+name = "layout-toggle-scrolling"
+title = "Switch between Scrolling and the previous layout"
+icon = "macwindow"
+argv = ["busctl", "--user", "call", "org.tuna.Shell.Strip", "/org/tuna/Shell/Strip", "org.tuna.Shell.Strip1", "RunAction", "ss", "org.tuna.shell.wm.actions", "toggle-scrolling"]

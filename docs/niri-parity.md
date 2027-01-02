@@ -597,9 +597,15 @@ binding ran; it does not say whether anything changed. These schemas are known:
 - `org.tuna.shell.clipboard`: `toggle-clipboard-history`, handed to the shell
   the same way.
 
-Any other key of these schemas answers `UnknownAction`. Part of
-[#4137](https://github.com/tuna-os/tuna-desktop/issues/4137) remains: the
-Switchblade plugin that calls this.
+Any other key of these schemas answers `UnknownAction`.
+
+[`share/switchblade/providers.d/tuna-desktop.toml`](../share/switchblade/providers.d/tuna-desktop.toml)
+is a Switchblade extension pack with one Root command per action above, each a
+`busctl` call of `RunAction`
+([#4137](https://github.com/tuna-os/tuna-desktop/issues/4137)). The commands
+need the `org.tuna.shell.strip` `scripting` key turned on (it is off by
+default), and Switchblade must run unsandboxed, because `RunAction` refuses
+Flatpak and Snap callers.
 
 An action answers `(true,)` when it changed the focus, the order of the
 columns or a width. It answers `(false,)` when it changed none of them: at the
