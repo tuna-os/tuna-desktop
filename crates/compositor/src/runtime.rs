@@ -10777,11 +10777,16 @@ impl Runtime {
                 let rules = strip.window_rules.clone().unwrap_or_default();
                 if self.window_rules != rules {
                     let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
+                    let skipped_count = skipped.len();
                     for reason in skipped {
                         eprintln!(
                             "tuna-compositor: org.tuna.shell.strip window-rules: skipped {reason}"
                         );
                     }
+                    eprintln!(
+                        "tuna-compositor: {}",
+                        crate::wm_preferences::window_rules_loaded(rules.len(), skipped_count)
+                    );
                     self.manager.set_window_rules(parsed);
                     self.window_rules = rules;
                 }
