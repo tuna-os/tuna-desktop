@@ -690,6 +690,18 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_dash_shrinks_from_32_to_fit_26_pinned_apps() {
+        let mut s = crate::tests::session();
+        s.dash_icon = None;
+        s.screen = (1280.0, 800.0);
+        // 26 pinned and Show Apps (#4131): 32 pixel icons would be 1316 long.
+        let l = layout_on(&s, &Spot::primary(s.screen), 25, false);
+        assert_eq!(l.look.icon, 24.0);
+        assert!(l.at[0] >= 60.0 && l.at[0] + l.at[2] <= 1220.0, "{:?}", l.at);
+        assert_eq!(l.length, l.at[2], "it does not scroll");
+    }
+
+    #[test]
     fn the_built_in_dash_shrinks_to_fit_its_monitor() {
         let mut s = crate::tests::session();
         s.screen = (1366.0, 768.0);
