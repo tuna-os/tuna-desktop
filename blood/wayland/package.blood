@@ -1,0 +1,15 @@
+/// A Wayland server written in Blood: the part of Smithay a compositor needs to show clients.
+Package {
+    name: "wayland"
+    entry: "wayland.main"
+    deps: [
+        Dep { name: "policy" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["tbw_*"]
+        common: Link {
+            c_sources: ["c/sys.c"]
+            c_flags: ["-std=gnu11", "-Wall"]
+        }
+    } }
+}

@@ -1,0 +1,24 @@
+/// What the server needs from C (c/sys.c): sockets that pass descriptors, shared memory, pixels.
+namespace wayland
+
+pub extern service Sys {
+    fn listen(name: [u8]) -> i32 = "tbw_listen"
+    fn accept(fd: i32) -> i32 = "tbw_accept"
+    fn poll(fds: [i32], mut ready: [u8], timeout_ms: i32) -> i32 = "tbw_poll"
+    fn recv(fd: i32, mut buf: [u8], mut fds: [i32], mut got: u32) -> i64 = "tbw_recv"
+    fn send(fd: i32, buf: [u8]) -> i32 = "tbw_send"
+    fn close(fd: i32) = "tbw_close"
+    fn pool_map(fd: i32, size: i32) -> u64 = "tbw_pool_map"
+    fn pool_resize(pool: u64, size: i32) -> i32 = "tbw_pool_resize"
+    fn pool_free(pool: u64) = "tbw_pool_free"
+    fn image_new(w: i32, h: i32) -> u64 = "tbw_image_new"
+    fn image_free(image: u64) = "tbw_image_free"
+    fn image_from_pool(pool: u64, offset: i32, w: i32, h: i32, stride: i32, opaque: u32) -> u64 = "tbw_image_from_pool"
+    fn fill(image: u64, x: i32, y: i32, w: i32, h: i32, argb: u32) = "tbw_fill"
+    fn blend(under: u64, over: u64, x: i32, y: i32) = "tbw_blend"
+    fn write_ppm(image: u64, path: [u8]) -> i32 = "tbw_write_ppm"
+    fn spawn(cmd: [u8], display: [u8]) = "tbw_spawn"
+    fn millis() -> u64 = "tbw_millis"
+    fn test_memfd(argb: u32, size: i32) -> i32 = "tbw_test_memfd"
+    fn pixel(image: u64, x: i32, y: i32) -> u32 = "tbw_pixel"
+}

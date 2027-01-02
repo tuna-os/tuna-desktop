@@ -5,8 +5,12 @@ A compositor and a top bar written in [Blood](https://github.com/anomalyco/blood
 [RFC 0002](../docs/rfc/0002-tuna-on-blood.md) and goes further than the RFC, which keeps the
 compositor in Rust. The Cargo build, CI and images do not use anything here.
 
-- `compositor/` window policy in Blood (`policy.blood`, tested without a display), over wlroots 0.17
-  through `c/glue.c`.
+- `policy/` window policy in Blood, tested without a display and used by both compositors.
+- `compositor/` that policy over wlroots 0.17 through `c/glue.c`.
+- `wayland/` the start of a Smithay replacement: a Wayland server in Blood (wire format, registry,
+  shared memory, surfaces, subsurfaces, xdg-shell, software compositing) with no wlroots or
+  libwayland. `c/sys.c` holds the system calls. Its output exists only in memory: there is no input,
+  real display, GPU rendering or layer-shell yet, so the Blood bar doesn't run on it.
 - `bar/` a layer-shell top bar with Blood's `ui` library. `c/battery.c` reads UPower over D-Bus.
 - The bar's Activities button talks to the compositor over a Unix socket.
 - `adwaita/` an Adwaita-looking toolkit on Blood's `ui` library, after
@@ -28,6 +32,8 @@ For run.sh also: foot grim wlrctl dbus python3-dbusmock.
     blood build compositor.main -o out/tuna-blood
     blood build bar.main -o out/tuna-blood-bar
     blood build settings.main -o out/tuna-blood-settings   # run inside the compositor
+    blood build wayland.main -o out/tuna-blood-server
+    out/tuna-blood-server --seconds 5 --shot out/shot.ppm foot
     ./run.sh    # headless: screenshots in shots/
 
 ## Not done

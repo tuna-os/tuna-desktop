@@ -1,4 +1,4 @@
-namespace compositor
+namespace policy
 
 priv fn two_windows(mut out: Vec<Effect>) -> Desk {
     let d = Desk.new()

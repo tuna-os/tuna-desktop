@@ -1,0 +1,97 @@
+/// The Wayland wire format: a message is an object id, then size and opcode in one word, then
+/// arguments padded to four bytes. Little endian, as on every machine this runs on.
+namespace wayland
+
+pub const HEADER: u64 = 8
+pub const MAX_MESSAGE: u64 = 4096
+
+@derive(Copy, Eq, Show)
+pub struct Header { object: u32, opcode: u32, size: u64 }
+
+pub fn get_u32(bytes: [u8], at: u64) -> u32 {
+    if at + 4 > bytes.len() { return 0 }
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8) | (bytes[at + 2].to_u32() << 16) | (bytes[at + 3].to_u32() << 24)
+}
+
+pub fn push_u32(mut out: Vec<u8>, x: u32) {
+    out.push((x & 0xff).to_u8())
+    out.push(((x >> 8) & 0xff).to_u8())
+    out.push(((x >> 16) & 0xff).to_u8())
+    out.push(((x >> 24) & 0xff).to_u8())
+}
+
+/// The header at `at`, once the whole message has arrived. `size` 0 marks a broken header.
+pub fn header(bytes: [u8], at: u64) -> Option<Header> {
+    if at + HEADER > bytes.len() { return .None }
+    let word = get_u32(bytes, at + 4)
+    let size = (word >> 16).to_u64()
+    if size < HEADER || size > MAX_MESSAGE || (size % 4) != 0 {
+        return .Some(Header { object: get_u32(bytes, at), opcode: word & 0xffff, size: 0 })
+    }
+    if at + size > bytes.len() { return .None }
+    .Some(Header { object: get_u32(bytes, at), opcode: word & 0xffff, size })
+}
+
+/// The arguments of one request, read in order. Reading past the end yields zeroes.
+pub struct Args {
+    body: Vec<u8>
+    at: u64
+}
+
+pub fn Args.uint(mut a: Args) -> u32 {
+    let x = get_u32(a.body.view_of(), a.at)
+    a.at += 4
+    x
+}
+
+pub fn Args.int(mut a: Args) -> i32 { a.uint().cast_signed() }
+
+/// A string: its length with the NUL, the bytes, then padding.
+pub fn Args.text(mut a: Args) -> str {
+    let len = a.uint().to_u64()
+    if len == 0 || a.at + len > a.body.len() { return "" }
+    let out = std.text.from_utf8_lossy(a.body.view_of()[a.at..a.at + len - 1])
+    a.at += (len + 3) / 4 * 4
+    out
+}
+
+/// An event being written. `finish` fills in the size and adds it to `out`.
+pub struct Event {
+    bytes: Vec<u8>
+    opcode: u32
+}
+
+pub fn Event.new(object: u32, opcode: u32) -> Event {
+    let bytes: Vec<u8> = Vec.new()
+    push_u32(mut bytes, object)
+    push_u32(mut bytes, 0)
+    Event { bytes, opcode }
+}
+
+pub fn Event.uint(mut e: Event, x: u32) {
+    push_u32(mut e.bytes, x)
+}
+
+pub fn Event.int(mut e: Event, x: i32) {
+    push_u32(mut e.bytes, x.cast_unsigned())
+}
+
+pub fn Event.text(mut e: Event, s: str) {
+    let raw = std.bytes.of_str(s)
+    push_u32(mut e.bytes, (raw.len() + 1).to_u32())
+    for b in raw.view_of() { e.bytes.push(b) }
+    e.bytes.push(0)
+    while (e.bytes.len() % 4) != 0 { e.bytes.push(0) }
+}
+
+/// An array of words: its length in bytes, then the words.
+pub fn Event.words(mut e: Event, words: [u32]) {
+    push_u32(mut e.bytes, (words.len() * 4).to_u32())
+    for w in words { push_u32(mut e.bytes, w) }
+}
+
+pub fn Event.finish(move e: Event, mut out: Vec<u8>) {
+    let word = (e.bytes.len().to_u32() << 16) | e.opcode
+    for i in 0..4u64 { e.bytes[4 + i] = ((word >> (i.to_u32() * 8)) & 0xff).to_u8() }
+    for b in e.bytes.view_of() { out.push(b) }
+}

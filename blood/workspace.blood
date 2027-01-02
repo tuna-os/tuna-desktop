@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["compositor", "bar", "adwaita", "settings"]
+    members: ["policy", "compositor", "bar", "adwaita", "settings", "wayland"]
 }

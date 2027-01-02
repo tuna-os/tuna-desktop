@@ -1,0 +1,102 @@
+/// What the server remembers about each client: its objects, shared memory and surfaces.
+namespace wayland
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Display, Registry, Callback, Compositor, Subcompositor, Subsurface, Surface, Region, Shm,
+    Pool, Buffer, WmBase, Positioner, XdgSurface, Toplevel, Popup, Output, Seat, Pointer,
+    Keyboard, Touch, DataManager, DataSource, DataDevice,
+}
+
+/// One protocol object. `link` is the key of the pool, buffer or surface it stands for.
+@derive(Copy)
+pub struct Obj { id: u32, kind: Kind, link: u64 }
+
+/// A pool stays mapped while its object or any of its buffers is alive.
+@derive(Copy)
+pub struct Pool { key: u64, handle: u64, buffers: u32, gone: bool }
+
+@derive(Copy)
+pub struct Buffer { key: u64, object: u32, pool: u64, offset: i32, w: i32, h: i32, stride: i32, format: u32 }
+
+pub struct Surface {
+    key: u64
+    object: u32
+    /// The buffer attached since the last commit: 0 detaches, `.None` changes nothing.
+    pending: Option<u32> = .None
+    /// The committed contents, copied out of the client's memory. 0 while there are none.
+    image: u64 = 0
+    w: i32 = 0
+    h: i32 = 0
+    next_frames: Vec<u32>
+    frames: Vec<u32>
+    xdg: u32 = 0
+    toplevel: u32 = 0
+    /// Nonzero once the window policy knows this window.
+    mapped: bool = false
+    x: i32 = 0
+    y: i32 = 0
+    /// The window inside the surface, from `xdg_surface.set_window_geometry`.
+    geometry: policy.Rect
+    configured: bool = false
+    /// For a subsurface: the parent's key and the offset from it.
+    parent: u64 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+}
+
+pub struct Client {
+    fd: i32
+    objects: Vec<Obj>
+    pools: Vec<Pool>
+    buffers: Vec<Buffer>
+    surfaces: Vec<Surface>
+    /// Bytes received that don't yet make a whole message, and descriptors not yet claimed.
+    input: Vec<u8>
+    fds: Vec<i32>
+    /// Events waiting to be sent.
+    out: Vec<u8>
+    dead: bool = false
+}
+
+pub fn Client.new(fd: i32) -> Client {
+    let objects: Vec<Obj> = Vec.new()
+    objects.push(Obj { id: 1, kind: .Display, link: 0 })
+    Client {
+        fd
+        objects
+        pools: Vec.new()
+        buffers: Vec.new()
+        surfaces: Vec.new()
+        input: Vec.new()
+        fds: Vec.new()
+        out: Vec.new()
+    }
+}
+
+pub struct Server {
+    clients: Vec<Client>
+    desk: policy.Desk
+    width: i32
+    height: i32
+    /// The output's pixels.
+    screen: u64
+    next_key: u64 = 1
+    serial: u32 = 1
+}
+
+pub fn Server.new(width: i32, height: i32) -> Server needs { Sys } {
+    let desk = policy.Desk.new()
+    desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
+    Server { clients: Vec.new(), desk, width, height, screen: Sys.image_new(width, height) }
+}
+
+pub fn Client.find(c: Client, id: u32) -> Option<Obj> {
+    for o in c.objects { if o.id == id { return .Some(o) } }
+    .None
+}
+
+pub fn Client.surface_at(c: Client, key: u64) -> Option<u64> {
+    for i in 0..c.surfaces.len() { if c.surfaces[i].key == key { return .Some(i) } }
+    .None
+}

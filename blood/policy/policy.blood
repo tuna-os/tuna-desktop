@@ -1,6 +1,6 @@
 /// Window policy: where windows go, which one has focus, and what keys do. It only returns
 /// effects, so it is tested without a display.
-namespace compositor
+namespace policy
 
 @derive(Copy, Eq, Show)
 pub struct Rect { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
