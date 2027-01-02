@@ -21,6 +21,7 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.tuna.shell.clipboard",
     "org.tuna.shell.color-filter",
     "org.tuna.shell.dock",
+    "org.tuna.shell.keyboard",
     "org.tuna.shell.magnifier",
     "org.tuna.shell.mosaic",
     "org.tuna.shell.panel",

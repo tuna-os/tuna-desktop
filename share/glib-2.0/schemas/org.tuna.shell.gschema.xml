@@ -51,6 +51,10 @@
     <value nick="minimum" value="1"/>
     <value nick="off" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.SuperTapAction">
+    <value nick="overview" value="0"/>
+    <value nick="switchblade" value="1"/>
+  </enum>
   <enum id="org.tuna.shell.FocusIndicator">
     <value nick="paperwm" value="0"/>
     <value nick="ring" value="1"/>
@@ -2166,6 +2170,20 @@
         game, or the session is locked. With reduced motion the pointer
         grows and shrinks without animating. Off by default: GNOME Shell 51
         has no such feature.
+      </description>
+    </key>
+  </schema>
+  <!-- What a lone tap of Super does (#4136). Super+key shortcuts are not
+       affected: the tap is only a press and release with nothing between. -->
+  <schema id="org.tuna.shell.keyboard" path="/org/tuna/shell/keyboard/">
+    <key name="super-tap-action" enum="org.tuna.shell.SuperTapAction">
+      <default>'overview'</default>
+      <summary>What a lone Super key press does</summary>
+      <description>
+        'overview' toggles the Activities Overview, as GNOME does;
+        'switchblade' starts the Switchblade launcher instead. It follows
+        org.gnome.mutter overlay-key, so with that key off nothing happens.
+        A Super press used in a shortcut with another key never counts.
       </description>
     </key>
   </schema>

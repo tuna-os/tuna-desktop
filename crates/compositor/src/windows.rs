@@ -120,6 +120,7 @@ use modifiers::{builtin_opener, is_modifier};
 pub(crate) use strip_keys::strip_keybinding_defaults;
 use strip_keys::{PressedKey, StripAction, StripKeys};
 use tuna_shell_control::features::floating_windows::{FloatingWindows, MAX_FLOATING_WINDOWS};
+use tuna_shell_control::features::super_tap_action::SuperTapChoice;
 use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
@@ -18922,6 +18923,8 @@ pub enum TriggerAction {
     Toggle,
     /// Open the overview.
     Open,
+    /// Start the launcher a lone Super tap was set to (`super_tap_action`).
+    Launcher,
 }
 
 /// Read-only queries on the seat keymap. smithay's `Xkb::keymap` is
@@ -19026,6 +19029,8 @@ pub struct TriggerState {
     overlay: OverlayKey,
     /// The evdev keycodes producing it in the current keymap.
     overlay_keycodes: Vec<u32>,
+    /// What a lone tap of it does.
+    tap: SuperTapChoice,
 }
 
 impl Default for TriggerState {
@@ -19041,6 +19046,7 @@ impl Default for TriggerState {
             overlay: OverlayKey::default(),
             // Super_L and Super_R in every evdev keymap.
             overlay_keycodes: vec![SUPER_LEFT_KEYCODE, SUPER_RIGHT_KEYCODE],
+            tap: SuperTapChoice::default(),
         }
     }
 }
@@ -19209,6 +19215,20 @@ impl TriggerState {
             }
             self.overlay_keycodes = codes;
         }
+    }
+
+    /// Choose what a lone tap of the overlay key does; a tap in progress
+    /// is dropped so the change is not half applied.
+    pub fn set_tap_action(&mut self, tap: SuperTapChoice) {
+        if tap != self.tap {
+            self.super_armed = false;
+        }
+        self.tap = tap;
+    }
+
+    /// What a lone tap of the overlay key does now.
+    pub fn tap_action(&self) -> SuperTapChoice {
+        self.tap
     }
 
     /// The evdev keycodes that toggle the overview on a lone tap.
@@ -19384,7 +19404,10 @@ impl TriggerState {
                     TriggerAction::None
                 } else if self.super_armed {
                     self.super_armed = false;
-                    TriggerAction::Toggle
+                    match self.tap {
+                        SuperTapChoice::Overview => TriggerAction::Toggle,
+                        SuperTapChoice::Switchblade => TriggerAction::Launcher,
+                    }
                 } else {
                     TriggerAction::None
                 }
@@ -22196,6 +22219,37 @@ mod tests {
         );
         assert_eq!(
             triggers.feed(&key(SUPER_RIGHT_KEYCODE, false), true, (0.0, 100.0).into()),
+            TriggerAction::Toggle
+        );
+    }
+
+    #[test]
+    fn lone_super_tap_follows_the_chosen_action_and_combos_stay_shortcuts() {
+        use tuna_shell_control::features::super_tap_action::SuperTapChoice;
+        let at = (0.0, 100.0).into();
+        let mut triggers = TriggerState::default();
+        triggers.set_tap_action(SuperTapChoice::Switchblade);
+        triggers.feed(&key(SUPER_LEFT_KEYCODE, true), false, at);
+        assert_eq!(
+            triggers.feed(&key(SUPER_LEFT_KEYCODE, false), false, at),
+            TriggerAction::Launcher
+        );
+        // Super+T is the client's or a shortcut's, whatever the tap does.
+        triggers.feed(&key(SUPER_LEFT_KEYCODE, true), false, at);
+        triggers.feed(&key(20, true), false, at);
+        assert_eq!(
+            triggers.feed(&key(SUPER_LEFT_KEYCODE, false), false, at),
+            TriggerAction::None
+        );
+        // Only the tap changes: the corner and Activities still toggle.
+        assert_eq!(
+            triggers.feed(&motion(2.0, 3.0), false, (0.0, 3.0).into()),
+            TriggerAction::Open
+        );
+        triggers.set_tap_action(SuperTapChoice::Overview);
+        triggers.feed(&key(SUPER_RIGHT_KEYCODE, true), false, at);
+        assert_eq!(
+            triggers.feed(&key(SUPER_RIGHT_KEYCODE, false), false, at),
             TriggerAction::Toggle
         );
     }

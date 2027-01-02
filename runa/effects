@@ -4,7 +4,7 @@
 #
 # Usage: runa/effects GTK_BIN_DIR RUNA_BINARY
 #
-# The magnifier and its keys, the colour filter, shake to find, the overview's own key, Activities
+# The magnifier and its keys, the colour filter, shake to find, the overview's own key, what a lone Super tap does, Activities
 # and auto-maximize; the pointer in a screenshot; the shell started again from Run a Command; the busy pointer while an app starts;
 # and apps that come to the front with a key or a notification. Takes about a minute.
 #
@@ -54,6 +54,11 @@ never() {
     echo "ok: $1"
 }
 
+# A launcher that only says it ran, for the Super tap's choice of Switchblade.
+mkdir "$bins/path"
+printf '#!/bin/sh\necho started >>"%s/switchblade"\n' "$bins" >"$bins/path/switchblade"
+chmod +x "$bins/path/switchblade"
+export PATH="$bins/path:$PATH"
 agent start --bin-dir "$bins" >/dev/null
 state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 check "the bar has its buttons" shows 'button "Activities"'
@@ -152,6 +157,27 @@ agent key Super_L >/dev/null
 never "then no key opens it" "$open"
 agent run gsettings reset org.gnome.mutter overlay-key >/dev/null
 check "and the usual one again" has '125 in s["multitasking"]["overlay_keycodes"]'
+
+# What a lone Super tap does (#4136): Super with another key stays the shortcut's.
+launched() { [ "$(wc -l <"$bins/switchblade" 2>/dev/null || echo 0)" -ge "$1" ]; }
+check "a tap opens the overview by default" has 's["multitasking"]["super_tap_action"] == "overview"'
+set_key org.tuna.shell.keyboard super-tap-action switchblade
+check "the compositor hears the launcher choice" has 's["multitasking"]["super_tap_action"] == "switchblade"'
+agent key Super_L >/dev/null
+check "a lone tap starts the launcher" launched 1
+never "and leaves the overview shut" "$open"
+agent key super+v >/dev/null
+sleep 1
+agent key Escape >/dev/null
+sleep 1
+! launched 2 || fail "a Super shortcut started the launcher"
+echo "ok: Super with a key is still its shortcut"
+set_key org.tuna.shell.keyboard super-tap-action overview
+check "the choice goes back to the overview" has 's["multitasking"]["super_tap_action"] == "overview"'
+agent key Super_L >/dev/null
+check "and the tap opens it" has "$open"
+agent key Super_L >/dev/null
+check "and closes it" has "not $open"
 
 # The compositor opens the overview as the button goes down; the shell must not close it again as it
 # comes up.
