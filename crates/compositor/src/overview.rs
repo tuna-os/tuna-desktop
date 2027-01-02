@@ -3094,11 +3094,15 @@ impl OverviewMotion {
         // A row panned by the wheel has a selected preview: while the
         // pointer is on no other one, that is the active preview, so the
         // shell draws and activates it as it does a hovered one (#4159).
-        let chosen = settled
+        // Only the window picker's panned row on the workspace the
+        // selection was made on has one: not a closing overview, the app
+        // grid, a search, a row that fits its card, or another workspace.
+        let chosen = (settled && cues.open && !cues.app_grid && !cues.search)
             .then(|| {
-                self.row_selected
-                    .map(|(_, id)| id)
-                    .filter(|id| base.previews.iter().any(|p| p.active && p.id == *id))
+                let workspace = base.cards.iter().find(|c| c.active)?.workspace;
+                let (on, id) = self.row_selected?;
+                (on == workspace && base.row.as_ref().is_some_and(|row| row.selected == id))
+                    .then_some(id)
             })
             .flatten();
         let left = self.hovered.filter(|id| {
@@ -9300,6 +9304,77 @@ mod tests {
         // A closed overview forgets the selection.
         motion.reset_scene();
         assert_eq!(motion.hovered(), None);
+    }
+
+    /// The selection a pan made is the hovered preview only while the
+    /// window picker shows that row: on the workspace it was made on, open,
+    /// not the app grid or a search, and with a row to pan (#4159).
+    #[test]
+    fn a_pan_selection_is_hovered_only_where_the_row_shows_it() {
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        let wide = |workspace_of_last: u32, count: u64| -> Vec<OverviewWindow> {
+            (0..count)
+                .map(|n| {
+                    let ws = if n == count - 1 { workspace_of_last } else { 0 };
+                    win(1 + n, ws, 20 + 450 * n as i32, 180, 400, 300)
+                })
+                .collect()
+        };
+        let base_for = |windows: &[OverviewWindow], active: u32, selected: (u32, u64)| {
+            let mut base = layout_directed(output(), 32, &[0, 1], active, windows, true, column);
+            let mut motion = OverviewMotion::default();
+            motion.select_in_row(selected.0, selected.1);
+            motion.pan_row(&mut base, active);
+            (motion, base)
+        };
+        // Whether the selection is the hovered preview once the frames ran.
+        let hovered_with = |motion: &mut OverviewMotion,
+                            base: &OverviewLayout,
+                            cues: OverviewCues|
+         -> Option<u64> {
+            opened(motion);
+            for _ in 0..3 {
+                motion.step_scene(1000.0, base, cues, None, AWAY);
+            }
+            motion.hovered()
+        };
+        let nine = wide(0, 9);
+        let (mut motion, base) = base_for(&nine, 0, (0, 4));
+        assert_eq!(base.row.as_ref().map(|r| r.selected), Some(4));
+        assert_eq!(
+            hovered_with(&mut motion, &base, cues(false, false)),
+            Some(4)
+        );
+        // The overview is closing.
+        let (mut motion, base) = base_for(&nine, 0, (0, 4));
+        let closing = OverviewCues {
+            open: false,
+            ..cues(false, false)
+        };
+        assert_eq!(hovered_with(&mut motion, &base, closing), None);
+        // The app grid and a search have no row to select in.
+        for (app_grid, search) in [(true, false), (false, true)] {
+            let (mut motion, base) = base_for(&nine, 0, (0, 4));
+            assert_eq!(
+                hovered_with(&mut motion, &base, cues(app_grid, search)),
+                None,
+                "app grid {app_grid}, search {search}"
+            );
+        }
+        // The selected window moved to workspace 1, which is now active:
+        // the selection was made on workspace 0, so the row is not panned
+        // to it and it is not the hovered one.
+        let moved = wide(1, 9);
+        let (mut motion, base) = base_for(&moved, 1, (0, 9));
+        assert_ne!(base.row.as_ref().map(|r| r.selected), Some(9));
+        assert_eq!(hovered_with(&mut motion, &base, cues(false, false)), None);
+        // Windows closed until the row fits its card: nothing to pan.
+        let (mut motion, base) = base_for(&nine[..1], 0, (0, 1));
+        assert!(base.row.is_none());
+        assert_eq!(hovered_with(&mut motion, &base, cues(false, false)), None);
     }
 
     /// A window more than half off its workspace has its miniature's
