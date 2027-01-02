@@ -13,6 +13,7 @@ use support::graph::{GraphServer, TOKEN};
 use support::webdav::respond;
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
 use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, Revision};
+use tuna_clouddrive::onedrive::{Case, Measurement, Probe, Step};
 
 fn ctag(version: u64) -> Revision {
     Revision::new(format!("\"c:{{guid}},{version}\""))
@@ -389,4 +390,155 @@ fn onedrive_keeps_a_local_change() {
     assert_eq!(f.server.read("a.txt").unwrap(), "theirs");
     assert_eq!(f.server.paths(), ["a.txt", "b.txt"]);
     assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 1);
+}
+
+fn step(what: &'static str, status: u16) -> Step {
+    Step { what, status }
+}
+
+fn measured(case: Case, steps: &[Step], remained: Option<&str>) -> Measurement {
+    Measurement {
+        case,
+        steps: steps.to_vec(),
+        remained: remained.map(str::to_owned),
+    }
+}
+
+fn probe_of(server: &GraphServer) -> Probe {
+    Probe::new(&server.url(), Box::new(|| Some(TOKEN.to_owned().into()))).unwrap()
+}
+
+#[test]
+fn onedrive_probe_reports_each_status() {
+    const OTHER: &str = "changed by another device";
+    const SESSION: &str = "written through the upload session";
+    let the_same = |report: &[Measurement]| {
+        assert_eq!(
+            report[0],
+            measured(
+                Case::StaleSession,
+                &[step("create session", 412)],
+                Some(OTHER)
+            )
+        );
+        assert_eq!(
+            report[3],
+            measured(
+                Case::EmptyPutWithStaleMatch,
+                &[step("PUT of no bytes", 412)],
+                Some(OTHER)
+            )
+        );
+        assert_eq!(
+            report[4],
+            measured(
+                Case::EmptyFileUnderTakenName,
+                &[step("PUT of no bytes", 409)],
+                Some("original")
+            )
+        );
+    };
+
+    // A server that refuses every condition: each case changes nothing.
+    let server = GraphServer::with(&[("keep.txt", "kept")]);
+    let report = probe_of(&server).run("scratch/probe").unwrap();
+    assert_eq!(report.len(), 5);
+    the_same(&report);
+    assert_eq!(
+        report[1],
+        measured(
+            Case::ChangeDuringSession,
+            &[step("create session", 200), step("last fragment", 412)],
+            Some(OTHER)
+        )
+    );
+    assert_eq!(
+        report[2],
+        measured(
+            Case::ChangeDuringDeferredSession,
+            &[
+                step("create session", 200),
+                step("last fragment", 202),
+                step("commit", 412)
+            ],
+            Some(OTHER)
+        )
+    );
+
+    // Only the scratch folder is written to.
+    assert_eq!(server.read("keep.txt").as_deref(), Some("kept"));
+    assert!(server
+        .paths()
+        .iter()
+        .all(|path| path == "keep.txt" || path.starts_with("scratch/probe/probe-")));
+
+    // A server that lets a session overwrite a changed file: the report says
+    // so, with the content that remained.
+    let server = GraphServer::with(&[]);
+    server.sessions_overwrite_changes();
+    let report = probe_of(&server).run("scratch").unwrap();
+    the_same(&report);
+    assert_eq!(
+        report[1].steps,
+        [step("create session", 200), step("last fragment", 200)]
+    );
+    assert_eq!(report[1].remained.as_deref(), Some(SESSION));
+    assert_eq!(
+        report[2].steps,
+        [
+            step("create session", 200),
+            step("last fragment", 202),
+            step("commit", 200)
+        ]
+    );
+    assert_eq!(report[2].remained.as_deref(), Some(SESSION));
+    let text: Vec<_> = report.iter().map(ToString::to_string).collect();
+    assert!(text[2].contains("commit -> 200") && text[2].contains(SESSION));
+
+    // The token goes to Graph only: not to the upload address, and it is in
+    // no report.
+    let bearer = Some(format!("Bearer {TOKEN}"));
+    assert!(server.requests().iter().all(|r| r.authorization == bearer));
+    assert!(server.downloads().iter().all(|r| r.authorization.is_none()));
+    assert!(server.downloads().iter().any(|r| r.method == "PUT"));
+    assert!(!format!("{report:?}{text:?}").contains(TOKEN));
+
+    // Only a folder below the root is written to.
+    let server = GraphServer::with(&[]);
+    let probe = probe_of(&server);
+    for scratch in ["", "a/../b", "a//b", "./a"] {
+        let refused = probe.run(scratch).unwrap_err();
+        assert!(matches!(refused, EngineError::Other(_)), "{scratch:?}");
+    }
+    assert!(server.requests().is_empty());
+
+    // No token, or a refused one, fails without saying it.
+    let tokenless = Probe::new(&server.url(), Box::new(|| None)).unwrap();
+    assert!(is_sign_in(&tokenless.run("scratch").map(|_| ())));
+    server.set_token("another-token");
+    let error = probe.run("scratch").unwrap_err();
+    assert!(!format!("{error:?}{error}").contains(TOKEN));
+    assert!(server.paths().is_empty());
+
+    // A session made without a usable upload address is an error, not a case
+    // that ends early; nothing is sent to an unsafe address.
+    for body in [
+        r#"{}"#,
+        r#"{"uploadUrl":"not a url"}"#,
+        r#"{"uploadUrl":"http://graph.example/upload/1"}"#,
+    ] {
+        let server = GraphServer::with(&[]);
+        server.answer(move |seen| {
+            seen.target
+                .ends_with("createUploadSession")
+                .then(|| respond("200 OK", "", body))
+        });
+        let error = probe_of(&server).run("scratch").unwrap_err();
+        assert!(matches!(error, EngineError::Other(_)), "{body}");
+        assert!(server.downloads().is_empty(), "{body}");
+    }
+
+    // Plain http only to a loopback address, as for the engine.
+    let remote = Probe::new("http://graph.example/v1.0", Box::new(|| None));
+    assert!(remote.is_err());
 }

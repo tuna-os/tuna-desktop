@@ -24,6 +24,19 @@ pub struct Seen {
     /// As sent, still encoded.
     pub target: String,
     pub authorization: Option<String>,
+    pub if_match: Option<String>,
+    pub content_range: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// An upload session, as far as the probe needs it.
+struct Session {
+    path: String,
+    /// The file's version when the session was made, if it existed.
+    version: Option<u64>,
+    deferred: bool,
+    /// What the last fragment sent, held until a commit.
+    data: Option<Vec<u8>>,
 }
 
 /// Answers in place of the server, with a whole HTTP response, or `None` to let
@@ -48,6 +61,9 @@ struct State {
     package: BTreeSet<String>,
     /// Sends each download to the final address through a redirect.
     redirect: bool,
+    sessions: BTreeMap<u64, Session>,
+    /// Whether a session also refuses a file that changed after it was made.
+    sessions_refuse_changes: bool,
     log: Vec<Seen>,
     downloads: Vec<Seen>,
     rule: Option<Rule>,
@@ -142,6 +158,8 @@ impl GraphServer {
             no_ctag: BTreeSet::new(),
             package: BTreeSet::new(),
             redirect: false,
+            sessions: BTreeMap::new(),
+            sessions_refuse_changes: true,
             log: Vec::new(),
             downloads: Vec::new(),
             rule: None,
@@ -220,6 +238,12 @@ impl GraphServer {
         self.lock().package.insert(path.to_owned());
     }
 
+    /// Makes an upload session take the last fragment, or the commit, of a file
+    /// that changed after the session was made, as it may on a real server.
+    pub fn sessions_overwrite_changes(&self) {
+        self.lock().sessions_refuse_changes = false;
+    }
+
     pub fn redirect_downloads(&self, redirect: bool) {
         self.lock().redirect = redirect;
     }
@@ -286,18 +310,24 @@ fn serve(
         method: first.next().unwrap(),
         target: first.next().unwrap(),
         authorization: None,
+        if_match: None,
+        content_range: None,
+        body: Vec::new(),
     };
     let mut length = 0;
     for line in &lines[1..] {
         let (name, value) = line.split_once(':').unwrap();
         match name.to_ascii_lowercase().as_str() {
             "authorization" => seen.authorization = Some(value.trim().to_owned()),
+            "if-match" => seen.if_match = Some(value.trim().to_owned()),
+            "content-range" => seen.content_range = Some(value.trim().to_owned()),
             "content-length" => length = value.trim().parse().unwrap(),
             _ => {}
         }
     }
     let mut body = Vec::new();
     reader.by_ref().take(length).read_to_end(&mut body)?;
+    seen.body = body;
     let rule = {
         let mut state = state.lock().unwrap();
         if is_api {
@@ -315,8 +345,8 @@ fn serve(
     });
     let answer = match ruled {
         Some(answer) => answer,
-        None if is_api => graph(&seen, &state.lock().unwrap(), api, download),
-        None => content(&seen, &state.lock().unwrap()),
+        None if is_api => graph(&seen, &mut state.lock().unwrap(), api, download),
+        None => content(&seen, &mut state.lock().unwrap()),
     };
     (&*stream).write_all(&answer)
 }
@@ -329,7 +359,7 @@ fn below(target: &str, prefix: &str) -> Option<(String, String)> {
     Some((decoded.into_owned(), query.to_owned()))
 }
 
-fn graph(seen: &Seen, state: &State, api: SocketAddr, download: SocketAddr) -> Vec<u8> {
+fn graph(seen: &Seen, state: &mut State, api: SocketAddr, download: SocketAddr) -> Vec<u8> {
     let bearer = seen
         .authorization
         .as_deref()
@@ -343,7 +373,7 @@ fn graph(seen: &Seen, state: &State, api: SocketAddr, download: SocketAddr) -> V
         );
     }
     if seen.method != "GET" {
-        return status("405 Method Not Allowed");
+        return write(seen, state, download);
     }
     let Some((path, query)) = below(&seen.target, "/v1.0/me/drive/root") else {
         return status("404 Not Found");
@@ -409,6 +439,120 @@ fn graph(seen: &Seen, state: &State, api: SocketAddr, download: SocketAddr) -> V
     json(answer)
 }
 
+fn item_answer(state: &State, path: &str, line: &str) -> Vec<u8> {
+    let item = state.item(path).unwrap().to_string();
+    respond(line, "Content-Type: application/json\r\n", &item)
+}
+
+fn precondition_failed() -> Vec<u8> {
+    respond(
+        "412 Precondition Failed",
+        "",
+        r#"{"error":{"code":"preconditionFailed"}}"#,
+    )
+}
+
+/// What a `PUT` of a file's content, or the creation of an upload session,
+/// does. A condition that the server documents is refused with `412`; a
+/// session refuses a change after its creation only while the test says so.
+fn write(seen: &Seen, state: &mut State, download: SocketAddr) -> Vec<u8> {
+    let target = below(&seen.target, "/v1.0/me/drive/root:/");
+    let Some((rest, query)) = target else {
+        return status("405 Method Not Allowed");
+    };
+    let version = |state: &State, path: &str| state.files.get(path).map(|(_, version)| *version);
+    let stale = |state: &State, path: &str| {
+        let current = version(state, path).map(ctag);
+        seen.if_match.is_some() && seen.if_match != current
+    };
+    match (seen.method.as_str(), rest.rsplit_once(":/")) {
+        ("PUT", Some((path, "content"))) => {
+            let exists = state.files.contains_key(path);
+            if exists && query.contains("conflictBehavior=fail") {
+                return respond(
+                    "409 Conflict",
+                    "",
+                    r#"{"error":{"code":"nameAlreadyExists"}}"#,
+                );
+            }
+            if stale(state, path) {
+                return precondition_failed();
+            }
+            state.write(path, seen.body.clone());
+            let line = if exists { "200 OK" } else { "201 Created" };
+            item_answer(state, path, line)
+        }
+        ("POST", Some((path, "createUploadSession"))) => {
+            if stale(state, path) {
+                return precondition_failed();
+            }
+            let id = state.sessions.len() as u64 + 1;
+            let deferred = serde_json::from_slice::<Value>(&seen.body)
+                .is_ok_and(|body| body["deferCommit"] == json!(true));
+            state.sessions.insert(
+                id,
+                Session {
+                    path: path.to_owned(),
+                    version: version(state, path),
+                    deferred,
+                    data: None,
+                },
+            );
+            let upload = format!("http://{download}/upload/{id}");
+            respond(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                &json!({"uploadUrl": upload}).to_string(),
+            )
+        }
+        _ => status("405 Method Not Allowed"),
+    }
+}
+
+/// The last fragment of a session, or its commit, which writes the file.
+fn finish(state: &mut State, id: u64, data: Vec<u8>, commit_match: Option<&str>) -> Vec<u8> {
+    let session = &state.sessions[&id];
+    let path = session.path.clone();
+    let current = state.files.get(&path).map(|(_, version)| *version);
+    let changed = current != session.version;
+    let stale = commit_match.is_some_and(|tag| Some(tag) != current.map(ctag).as_deref());
+    if state.sessions_refuse_changes && (changed || stale) {
+        return precondition_failed();
+    }
+    state.write(&path, data);
+    let line = if current.is_some() {
+        "200 OK"
+    } else {
+        "201 Created"
+    };
+    item_answer(state, &path, line)
+}
+
+/// A request to an upload address: a fragment, or a commit.
+fn upload(seen: &Seen, state: &mut State) -> Vec<u8> {
+    let id = seen
+        .target
+        .strip_prefix("/upload/")
+        .and_then(|id| id.parse().ok());
+    let Some(id) = id.filter(|id| state.sessions.contains_key(id)) else {
+        return status("404 Not Found");
+    };
+    match seen.method.as_str() {
+        "PUT" if seen.content_range.is_some() => {
+            if state.sessions[&id].deferred {
+                state.sessions.get_mut(&id).unwrap().data = Some(seen.body.clone());
+                return status("202 Accepted");
+            }
+            finish(state, id, seen.body.clone(), None)
+        }
+        "POST" => match state.sessions.get_mut(&id).and_then(|s| s.data.take()) {
+            Some(data) => finish(state, id, data, seen.if_match.as_deref()),
+            None => status("400 Bad Request"),
+        },
+        _ => status("405 Method Not Allowed"),
+    }
+}
+
 fn utf8(path: &str) -> String {
     use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
     path.split('/')
@@ -418,7 +562,10 @@ fn utf8(path: &str) -> String {
 }
 
 /// A download: the address is enough to get the bytes.
-fn content(seen: &Seen, state: &State) -> Vec<u8> {
+fn content(seen: &Seen, state: &mut State) -> Vec<u8> {
+    if seen.method != "GET" {
+        return upload(seen, state);
+    }
     let found = ["/download/", "/final/"]
         .into_iter()
         .find_map(|prefix| below(&seen.target, prefix));

@@ -7,7 +7,9 @@
 //!   tested only against the server in `tests/support`.
 //! - [`onedrive::OneDrive`] is a read-only engine for OneDrive, over Microsoft
 //!   Graph. No account uses it yet, and it has been run only against the mock
-//!   in `tests/support`, not a real Microsoft account.
+//!   in `tests/support`, not a real Microsoft account. [`onedrive::Probe`]
+//!   measures, in a scratch folder, what OneDrive does with a conditional
+//!   write; it too has run only against the mock.
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
