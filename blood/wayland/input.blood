@@ -1,5 +1,5 @@
-/// A pointer driven over the control socket, and the overview command the bar sends. There is no
-/// libinput here: this stands in for a mouse while the output exists only in memory.
+/// The pointer, and the control socket, which can drive input and carries the overview command the
+/// bar sends. There is no libinput here.
 namespace wayland
 
 const BUTTON_LEFT: u32 = 272
@@ -84,13 +84,23 @@ priv fn words_of(a: u32, b: u32, c: u32) -> Vec<u32> {
 pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
     s.pointer_x = x
     s.pointer_y = y
+    // With a button held, motion goes to where it went down, even outside it.
+    if s.buttons > 0 && s.pointed != 0 {
+        let time = s.time
+        let sx = x - s.grab_x
+        let sy = y - s.grab_y
+        s.to_pointers(s.pointed, 2, { _surface => words_of(time, fixed(sx), fixed(sy)) })
+        return
+    }
     let found = s.hit(x, y)
     let key = match found { .Some((key, _, _, _)) => key, .None => 0 }
     let sx = match found { .Some((_, sx, _, _)) => sx, .None => 0 }
     let sy = match found { .Some((_, _, sy, _)) => sy, .None => 0 }
+    s.grab_x = x - sx
+    s.grab_y = y - sy
     if key == s.pointed {
         if key != 0 {
-            let time = s.tick_serial()
+            let time = s.time
             s.to_pointers(key, 2, { _surface => words_of(time, fixed(sx), fixed(sy)) })
         }
         return
@@ -114,27 +124,51 @@ pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
     }
 }
 
-/// A press and release of the left button where the pointer is.
-pub fn Server.click(mut s: Server) {
+/// A button went down or came up where the pointer is. A press on a window raises it.
+pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
+    if pressed { s.move_pointer(s.pointer_x, s.pointer_y) }
     let found = s.hit(s.pointer_x, s.pointer_y)
-    let .Some((key, _, _, window)) = found else { return }
-    for state in 0..2u32 {
-        let pressed = 1 - state
+    if s.pointed != 0 {
         let serial = s.tick_serial()
-        s.to_pointers(key, 3, { _surface =>
-            let out = words_of(serial, serial, BUTTON_LEFT)
-            out.push(pressed)
+        let time = s.time
+        let state = if pressed { 1u32 } else { 0u32 }
+        s.to_pointers(s.pointed, 3, { _surface =>
+            let out = words_of(serial, time, button)
+            out.push(state)
             out
         })
     }
-    if window != 0 {
-        let out: Vec<policy.Effect> = Vec.new()
-        s.desk.click(window, mut out)
-        s.apply(out)
+    if pressed {
+        s.buttons += 1
+        if found is .Some((_, _, _, window)) {
+            if window != 0 {
+                let out: Vec<policy.Effect> = Vec.new()
+                s.desk.click(window, mut out)
+                s.apply(out)
+            }
+        }
+    } else if s.buttons > 0 {
+        s.buttons -= 1
+        // The window may have moved under the pointer while the button was down.
+        if s.buttons == 0 { s.move_pointer(s.pointer_x, s.pointer_y) }
     }
 }
 
-/// One control message: `1` (the overview, as the bar sends it), `move X Y` or `click`.
+/// A press and release of the left button where the pointer is.
+pub fn Server.click(mut s: Server) {
+    s.button(BUTTON_LEFT, true)
+    s.button(BUTTON_LEFT, false)
+}
+
+/// The wheel: `axis` 0 is up and down, `value` is in 24.8 fixed point, as `wl_pointer.axis` has it.
+pub fn Server.scroll(mut s: Server, axis: u32, value: i32) {
+    if s.pointed == 0 { return }
+    let time = s.time
+    s.to_pointers(s.pointed, 4, { _surface => words_of(time, axis, value.cast_unsigned()) })
+}
+
+/// One control message: `1` (the overview, as the bar sends it), `move X Y`, `click`, or
+/// `key CODE down|up`.
 pub fn Server.control(mut s: Server, message: str) {
     let words: Vec<str> = Vec.new()
     let bytes = std.bytes.of_str(message)
@@ -152,6 +186,7 @@ pub fn Server.control(mut s: Server, message: str) {
         s.apply(out)
     }
     if words[0] == "click" { s.click() }
+    if words[0] == "key" && words.len() == 3 { s.key(number(words[1]).to_u32(), words[2] == "down") }
     if words[0] == "move" && words.len() == 3 {
         s.move_pointer(number(words[1]).to_i32(), number(words[2]).to_i32())
     }

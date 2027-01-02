@@ -122,15 +122,18 @@ priv fn serve(mut s: Bar, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.
                 .Resize { .. } => dirty = true,
                 .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
                 .Leave => { ui.leave(); dirty = true }
-                .Press => { ui.press(); dirty = true }
-                .Release => {
-                    if ui.release() == "activities" {
+                .Press { button } => { if button == 272 { ui.press(); dirty = true } }
+                .Release { button } => {
+                    if button == 272 && ui.release() == "activities" {
                         s.overview = !s.overview
                         toggle_overview()
                     }
                     dirty = true
                 }
                 .Close => closed = true,
+                .Scroll { .. } => (),
+                .Key { .. } => (),
+                .Unfocus => (),
             }
         }
     }

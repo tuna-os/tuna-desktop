@@ -14,6 +14,7 @@ pub enum Effect {
     Focus { id: u64 }
     Close { id: u64 }
     Terminal
+    Launcher
     Quit
 }
 
@@ -29,6 +30,7 @@ pub const KEY_ESCAPE: u32 = 0xff1b
 pub const KEY_Q: u32 = 0x71
 pub const KEY_E: u32 = 0x65
 pub const KEY_O: u32 = 0x6f
+pub const KEY_SPACE: u32 = 0x20
 
 /// Windows in stacking order: the last one is on top and has focus.
 pub struct Desk {
@@ -149,6 +151,7 @@ pub fn Desk.key(mut d: Desk, sym: u32, mods: u32, mut out: Vec<Effect>) -> bool 
     if (mods & SUPER) == 0 { return false }
     match sym {
         k if k == KEY_RETURN => { out.push(Effect.Terminal); true }
+        k if k == KEY_SPACE => { out.push(Effect.Launcher); true }
         k if k == KEY_Q => {
             if d.focused() != 0 { out.push(Effect.Close { id: d.focused() }) }
             true

@@ -120,13 +120,16 @@ priv fn serve(mut state: State, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, st
                 .Resize { .. } => dirty = true,
                 .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
                 .Leave => { ui.leave(); dirty = true }
-                .Press => { ui.press(); dirty = true }
-                .Release => {
-                    let clicked = ui.release()
+                .Press { button } => { if button == 272 { ui.press(); dirty = true } }
+                .Release { button } => {
+                    let clicked = if button == 272 { ui.release() } else { "" }
                     on(mut state, clicked)
                     dirty = true
                 }
                 .Close => state.closed = true,
+                .Scroll { .. } => (),
+                .Key { .. } => (),
+                .Unfocus => (),
             }
         }
     }

@@ -45,6 +45,7 @@ pub extern service Libc {
     fn lseek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek"
     fn pread(fd: i32, @ptr mut buf: [u32], count: u64, offset: i64) -> i64 = "pread"
     fn pwrite(fd: i32, @ptr buf: [u32], count: u64, offset: i64) -> i64 = "pwrite"
+    fn write(fd: i32, @ptr buf: [u8], count: u64) -> i64 = "write"
     fn memfd_create(@ptr name: [u8], flags: u32) -> i32 = "memfd_create"
     fn ftruncate(fd: i32, size: i64) -> i32 = "ftruncate"
     fn system(@ptr command: [u8]) -> i32 = "system"
@@ -167,6 +168,14 @@ pub fn shm_new(size: i32) -> i32 needs { Libc } {
     let fd = Libc.memfd_create(name.view_of(), 1)
     if fd < 0 { return -1 }
     if size <= 0 || Libc.ftruncate(fd, size.to_i64()) != 0 { close(fd); return -1 }
+    fd
+}
+
+/// Shared memory holding `bytes`, or -1.
+pub fn shm_bytes(bytes: [u8]) -> i32 needs { Libc } {
+    let fd = shm_new(bytes.len().to_i32())
+    if fd < 0 { return -1 }
+    if Libc.write(fd, bytes, bytes.len()) != bytes.len().cast_signed() { close(fd); return -1 }
     fd
 }
 

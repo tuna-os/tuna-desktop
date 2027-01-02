@@ -6,7 +6,7 @@ Package {
         symbols: [
             "accept4", "bind", "close", "connect", "ftruncate", "listen", "lseek", "memfd_create",
             "memset", "poll", "pread", "pwrite", "recvmsg", "send", "sendmsg", "socket", "system",
-            "unlink",
+            "unlink", "write",
         ]
     } }
 }

@@ -142,7 +142,13 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: w
         .Output => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Seat => {
             if opcode == 0 { let id = a.uint(); s.clients[ci].add(id, .Pointer, o.link) }
-            if opcode == 1 { let id = a.uint(); s.clients[ci].add(id, .Keyboard, 0) }
+            if opcode == 1 {
+                let id = a.uint()
+                s.clients[ci].add(id, .Keyboard, o.link)
+                s.send_keymap(ci, id, o.link)
+                // Enter is sent again, so that the new keyboard hears it too.
+                if s.clients[ci].surface_at(s.focus) is Option.Some(_) { s.focus = 0 }
+            }
             if opcode == 2 { let id = a.uint(); s.clients[ci].add(id, .Touch, 0) }
             if opcode == 3 { s.clients[ci].remove(object) }
         }
@@ -204,9 +210,9 @@ priv fn Server.bind(mut s: Server, ci: u64, mut a: wire.Args) {
         }
         .Output => s.describe_output(ci, id, version),
         .Seat => {
-            // A pointer only: there is no keyboard to offer yet.
-            let pointer: [u32; 1] = [1]
-            s.clients[ci].event(id, 0, pointer)
+            // A pointer and a keyboard.
+            let has: [u32; 1] = [3]
+            s.clients[ci].event(id, 0, has)
             if version >= 2 {
                 let e = wire.Event.new(id, 1)
                 e.text("seat0")
@@ -269,6 +275,7 @@ priv fn Server.surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.
 
 priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { linux.Libc } {
     let .Some(i) = s.clients[ci].surface_at(key) else { return }
+    s.damaged = true
     if s.clients[ci].surfaces[i].pending is Option.Some(buffer) {
         s.clients[ci].surfaces[i].pending = .None
         if buffer == 0 {
@@ -349,6 +356,7 @@ pub fn Server.unmap(mut s: Server, ci: u64, key: u64) {
     let .Some(i) = s.clients[ci].surface_at(key) else { return }
     if !s.clients[ci].surfaces[i].mapped { return }
     s.clients[ci].surfaces[i].mapped = false
+    s.damaged = true
     if s.clients[ci].surfaces[i].panel is Option.Some(_) {
         s.fit_area()
         return
@@ -360,6 +368,7 @@ pub fn Server.unmap(mut s: Server, ci: u64, key: u64) {
 
 /// Carries out what the window policy decided.
 pub fn Server.apply(mut s: Server, effects: Vec<policy.Effect>) {
+    s.damaged = true
     for e in effects {
         match e {
             .Place { id, at } => s.place(id, at),
@@ -371,10 +380,11 @@ pub fn Server.apply(mut s: Server, effects: Vec<policy.Effect>) {
                     s.clients[ci].event(toplevel, 1, none)
                 }
             }
-            // Stacking already follows focus; there is no keyboard to hand over yet.
+            // Stacking follows focus, and [[Server.refocus]] moves the keyboard after it.
             .Focus { id: _ } => (),
-            .Terminal => (),
-            .Quit => (),
+            .Terminal => s.launch.push("foot"),
+            .Launcher => s.launch.push("tuna-blood-launcher"),
+            .Quit => s.quit = true,
         }
     }
 }
@@ -573,6 +583,7 @@ priv fn Server.layer_surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a:
     }
     if opcode == 1 { next.anchor = a.uint() }
     if opcode == 2 { next.zone = a.int() }
+    if opcode == 4 { next.keyboard = a.uint() }
     s.clients[ci].surfaces[i].panel = .Some(next)
 }
 
@@ -581,6 +592,10 @@ priv fn along(anchored_low: bool, anchored_high: bool, length: i32, whole: i32) 
     if anchored_low && !anchored_high { return 0 }
     if anchored_high && !anchored_low { return whole - length }
     (whole - length) / 2
+}
+
+fn Server.recommit_panel(mut s: Server, ci: u64, i: u64) {
+    if s.clients[ci].surfaces[i].panel is Option.Some(panel) { s.commit_panel(ci, i, panel) }
 }
 
 priv fn Server.commit_panel(mut s: Server, ci: u64, i: u64, panel: Panel) {
@@ -607,7 +622,7 @@ priv fn Server.commit_panel(mut s: Server, ci: u64, i: u64, panel: Panel) {
 }
 
 /// Gives the window policy what the panels leave free.
-priv fn Server.fit_area(mut s: Server) {
+fn Server.fit_area(mut s: Server) {
     let x = 0i32
     let y = 0i32
     let w = s.width

@@ -1,0 +1,206 @@
+/// The keyboard: which keys are held, what the window policy keeps for itself, and which surface
+/// hears the rest. Key codes are Linux's (`evdev`), which is what Wayland carries too.
+namespace wayland
+
+const KEY_ESC: u32 = 1
+const KEY_TAB: u32 = 15
+const KEY_Q: u32 = 16
+const KEY_E: u32 = 18
+const KEY_O: u32 = 24
+const KEY_ENTER: u32 = 28
+const KEY_LEFTCTRL: u32 = 29
+const KEY_LEFTSHIFT: u32 = 42
+const KEY_RIGHTSHIFT: u32 = 54
+const KEY_LEFTALT: u32 = 56
+const KEY_SPACE: u32 = 57
+const KEY_CAPSLOCK: u32 = 58
+const KEY_RIGHTCTRL: u32 = 97
+const KEY_RIGHTALT: u32 = 100
+const KEY_LEFTMETA: u32 = 125
+const KEY_RIGHTMETA: u32 = 126
+
+/// XKB's modifier bits.
+const SHIFT: u32 = 1
+const LOCK: u32 = 2
+const CTRL: u32 = 4
+const ALT: u32 = 8
+const SUPER: u32 = 64
+
+/// A keymap that names its parts, for the client's libxkbcommon to fill in from its own copy of
+/// the keyboard data: a US layout.
+const KEYMAP: str = "xkb_keymap {\n xkb_keycodes { include \"evdev+aliases(qwerty)\" };\n xkb_types { include \"complete\" };\n xkb_compat { include \"complete\" };\n xkb_symbols { include \"pc+us+inet(evdev)\" };\n};\n"
+
+priv fn modifier_of(code: u32) -> u32 {
+    if code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT { SHIFT }
+    else if code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL { CTRL }
+    else if code == KEY_LEFTALT || code == KEY_RIGHTALT { ALT }
+    else if code == KEY_LEFTMETA || code == KEY_RIGHTMETA { SUPER }
+    else { 0 }
+}
+
+/// The X symbol the window policy knows a key by.
+priv fn keysym_of(code: u32) -> u32 {
+    if code == KEY_ENTER { policy.KEY_RETURN }
+    else if code == KEY_TAB { policy.KEY_TAB }
+    else if code == KEY_ESC { policy.KEY_ESCAPE }
+    else if code == KEY_Q { policy.KEY_Q }
+    else if code == KEY_E { policy.KEY_E }
+    else if code == KEY_O { policy.KEY_O }
+    else if code == KEY_SPACE { policy.KEY_SPACE }
+    else { 0 }
+}
+
+fn Server.modifiers(s: Server) -> u32 {
+    let mods = 0u32
+    for code in s.held { mods |= modifier_of(code) }
+    mods
+}
+
+priv fn contains(codes: Vec<u32>, code: u32) -> bool {
+    for c in codes { if c == code { return true } }
+    false
+}
+
+priv fn without(codes: Vec<u32>, code: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for c in codes { if c != code { out.push(c) } }
+    out
+}
+
+/// The surface that should hear the keyboard: a panel that asked for it, else the top window.
+priv fn Server.wants_keys(s: Server) -> u64 {
+    for c in s.clients {
+        for surface in c.surfaces {
+            let .Some(panel) = surface.panel else { continue }
+            if surface.mapped && panel.layer >= 2 && panel.keyboard != 0 { return surface.key }
+        }
+    }
+    s.desk.focused()
+}
+
+/// Sends a keyboard event to every keyboard of the client that owns the surface `key`.
+priv fn Server.to_keyboards(mut s: Server, key: u64, opcode: u32, words: |u32| -> Vec<u32>) {
+    for ci in 0..s.clients.len() {
+        let .Some(i) = s.clients[ci].surface_at(key) else { continue }
+        let args = words(s.clients[ci].surfaces[i].object)
+        let keyboards: Vec<u32> = Vec.new()
+        for o in s.clients[ci].objects { if o.kind == .Keyboard { keyboards.push(o.id) } }
+        for id in keyboards { s.clients[ci].event(id, opcode, args.view_of()) }
+    }
+}
+
+priv fn Server.send_modifiers(mut s: Server) {
+    let serial = s.tick_serial()
+    let mods = s.modifiers()
+    let locked = s.locked
+    s.to_keyboards(s.focus, 4, { _surface =>
+        let out: Vec<u32> = Vec.new()
+        out.push(serial)
+        out.push(mods)
+        out.push(0)
+        out.push(locked)
+        out.push(0)
+        out
+    })
+}
+
+/// Moves the keyboard to the surface that should have it, if that changed.
+pub fn Server.refocus(mut s: Server) {
+    let wanted = s.wants_keys()
+    if wanted == s.focus { return }
+    let serial = s.tick_serial()
+    if s.focus != 0 {
+        s.to_keyboards(s.focus, 2, { surface =>
+            let out: Vec<u32> = Vec.new()
+            out.push(serial)
+            out.push(surface)
+            out
+        })
+    }
+    s.focus = wanted
+    if wanted == 0 { return }
+    let down: Vec<u32> = Vec.new()
+    for code in s.held { if !contains(s.eaten, code) { down.push(code) } }
+    s.to_keyboards(wanted, 1, { surface =>
+        let out: Vec<u32> = Vec.new()
+        out.push(serial)
+        out.push(surface)
+        // An array: its length in bytes, then the keys already down.
+        out.push((down.len() * 4).to_u32())
+        for code in down { out.push(code) }
+        out
+    })
+    s.send_modifiers()
+}
+
+/// A key went down or came up.
+pub fn Server.key(mut s: Server, code: u32, pressed: bool) {
+    // A repeat, or a release of something never pressed, changes nothing.
+    if contains(s.held, code) == pressed { return }
+    s.refocus()
+    let before = s.modifiers()
+    if pressed { s.held.push(code) } else { s.held = without(s.held, code) }
+    if pressed && code == KEY_CAPSLOCK { s.locked = s.locked ^ LOCK }
+    let mods = s.modifiers()
+    if pressed {
+        // Ctrl+Alt stands in for Super, which a desktop this runs inside keeps for itself.
+        let bound = if mods & (CTRL | ALT) == (CTRL | ALT) { mods | SUPER } else { mods }
+        let out: Vec<policy.Effect> = Vec.new()
+        if s.desk.key(keysym_of(code), bound, mut out) {
+            s.eaten.push(code)
+            s.apply(out)
+            s.refocus()
+            return
+        }
+    } else if contains(s.eaten, code) {
+        s.eaten = without(s.eaten, code)
+        return
+    }
+    if s.focus == 0 { return }
+    let serial = s.tick_serial()
+    let time = s.time
+    let state = if pressed { 1u32 } else { 0u32 }
+    s.to_keyboards(s.focus, 3, { _surface =>
+        let out: Vec<u32> = Vec.new()
+        out.push(serial)
+        out.push(time)
+        out.push(code)
+        out.push(state)
+        out
+    })
+    if mods != before || code == KEY_CAPSLOCK { s.send_modifiers() }
+}
+
+/// Lets go of everything, as when the window this runs in loses the keyboard.
+pub fn Server.release_keys(mut s: Server) {
+    let held = s.held.clone()
+    for code in held { s.key(code, false) }
+}
+
+/// Hands a new keyboard its keymap. The descriptor has to travel with the event, so what is
+/// queued goes first.
+fn Server.send_keymap(mut s: Server, ci: u64, id: u32, version: u64) needs { linux.Libc } {
+    // The tests drive a client with no socket.
+    if s.clients[ci].fd >= 0 {
+        let text = std.bytes.of_str(KEYMAP)
+        text.push(0)
+        let fd = linux.shm_bytes(text.view_of())
+        let event = wire.Event.new(id, 0)
+        // Format 1 is XKB's text, then the size with its NUL.
+        event.uint(1)
+        event.uint(text.len().to_u32())
+        let bytes: Vec<u8> = Vec.new()
+        event.finish(mut bytes)
+        let sent = s.clients[ci].out.len() == 0 || linux.send(s.clients[ci].fd, s.clients[ci].out.view_of())
+        s.clients[ci].out = Vec.new()
+        if fd < 0 || !sent || !linux.send_with_fd(s.clients[ci].fd, mut bytes.view_of_mut(), fd) {
+            s.clients[ci].dead = true
+        }
+        if fd >= 0 { linux.close(fd) }
+    }
+    if version >= 4 {
+        // Keys repeat 25 times a second after 600 ms; the client does the repeating.
+        let repeat: [u32; 2] = [25, 600]
+        s.clients[ci].event(id, 5, repeat)
+    }
+}

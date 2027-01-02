@@ -19,8 +19,14 @@ pub enum Event {
     Resize { w: i32, h: i32 }
     Motion { x: i32, y: i32 }
     Leave
-    Press
-    Release
+    Press { button: u32 }
+    Release { button: u32 }
+    /// The wheel: axis 0 is up and down; `value` is 24.8 fixed point.
+    Scroll { axis: u32, value: i32 }
+    /// A key, by its Linux code.
+    Key { code: u32, pressed: bool }
+    /// The keyboard went elsewhere: whatever was down is no longer ours.
+    Unfocus
     Close
 }
 
@@ -40,6 +46,9 @@ pub struct Client {
     seat: u32 = 0
     seat_version: u32 = 0
     pointer: u32 = 0
+    keyboard: u32 = 0
+    /// Hide the compositor's cursor over this surface, for a program that draws its own.
+    pub hide_cursor: bool = false
     surface: u32 = 0
     /// The xdg surface or layer surface, and for a window its toplevel.
     shell: u32 = 0
@@ -137,6 +146,15 @@ fn Client.handle(mut c: Client, object: u32, opcode: u32, mut a: wire.Args) need
         c.events.push(.Close)
     } else if object == c.seat && opcode == 0 {
         c.capabilities(a.uint())
+    } else if object == c.keyboard && c.keyboard != 0 {
+        // The keymap is not read: keys are passed on by their Linux codes.
+        if opcode == 2 { c.events.push(.Unfocus) }
+        if opcode == 3 {
+            let _ = a.uint()
+            let _ = a.uint()
+            let code = a.uint()
+            c.events.push(.Key { code, pressed: a.uint() == 1 })
+        }
     } else if object == c.pointer && c.pointer != 0 {
         c.pointed(opcode, mut a)
     } else if opcode == 0 {
@@ -146,9 +164,22 @@ fn Client.handle(mut c: Client, object: u32, opcode: u32, mut a: wire.Args) need
     }
 }
 
-/// A pointer may only be asked for while the seat says it has one. It can come and go, as a
-/// mouse is plugged in or out.
+/// A pointer or keyboard may only be asked for while the seat says it has one. They can come and
+/// go, as a mouse is plugged in or out.
 fn Client.capabilities(mut c: Client, has: u32) {
+    if has & 2 != 0 && c.keyboard == 0 {
+        c.keyboard = c.new_id()
+        let words: [u32; 1] = [c.keyboard]
+        c.request(c.seat, 1, words)
+    }
+    if has & 2 == 0 && c.keyboard != 0 {
+        if c.seat_version >= 3 {
+            let none: [u32; 0] = []
+            c.request(c.keyboard, 0, none)
+        }
+        c.keyboard = 0
+        c.events.push(.Unfocus)
+    }
     if has & 1 != 0 && c.pointer == 0 {
         c.pointer = c.new_id()
         let words: [u32; 1] = [c.pointer]
@@ -168,8 +199,13 @@ fn Client.capabilities(mut c: Client, has: u32) {
 fn Client.pointed(mut c: Client, opcode: u32, mut a: wire.Args) {
     // Positions are 24.8 fixed point.
     if opcode == 0 {
+        let serial = a.uint()
         let _ = a.uint()
-        let _ = a.uint()
+        if c.hide_cursor {
+            // `set_cursor` with no surface.
+            let none: [u32; 4] = [serial, 0, 0, 0]
+            c.request(c.pointer, 0, none)
+        }
         let x = a.int() / 256
         c.events.push(.Motion { x, y: a.int() / 256 })
     }
@@ -184,8 +220,12 @@ fn Client.pointed(mut c: Client, opcode: u32, mut a: wire.Args) {
         let _ = a.uint()
         let button = a.uint()
         let state = a.uint()
-        // BTN_LEFT
-        if button == 272 { c.events.push(if state == 1 { .Press } else { .Release }) }
+        c.events.push(if state == 1 { .Press { button } } else { .Release { button } })
+    }
+    if opcode == 4 {
+        let _ = a.uint()
+        let axis = a.uint()
+        c.events.push(.Scroll { axis, value: a.int() })
     }
 }
 
@@ -303,6 +343,11 @@ fn Client.setup(mut c: Client, role: Role, w: i32, h: i32) needs { linux.Libc } 
     if !c.configured && c.failed == "" { c.failed = "the surface was never configured" }
 }
 
+/// No window at all, for a program that can run without one.
+pub fn Client.none() -> Client {
+    Client { fd: -1, input: Vec.new(), out: Vec.new(), buffers: Vec.new(), events: Vec.new() }
+}
+
 /// Connects to `$WAYLAND_DISPLAY` and puts up a surface of `w` by `h`. Check `failed` after.
 pub fn Client.open(role: Role, w: i32, h: i32) -> Client needs { linux.Libc, std.sys.Env } {
     let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
@@ -378,6 +423,9 @@ pub fn Client.present(mut c: Client, picture: canvas.Image) -> bool needs { linu
     c.flush()
     true
 }
+
+/// The socket, for a program that waits on it beside others.
+pub fn Client.descriptor(c: Client) -> i32 { c.fd }
 
 /// What happened since the last call, waiting up to `timeout_ms` for something.
 pub fn Client.wait(mut c: Client, timeout_ms: i32) -> Vec<Event> needs { linux.Libc } {

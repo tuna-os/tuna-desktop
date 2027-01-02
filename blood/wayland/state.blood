@@ -31,6 +31,8 @@ pub struct Panel {
     h: i32 = 0
     /// How much of its edge no window may cover.
     zone: i32 = 0
+    /// Nonzero when it asks for the keyboard.
+    keyboard: u32 = 0
 }
 
 pub struct Surface {
@@ -102,12 +104,51 @@ pub struct Server {
     pointer_y: i32 = 0
     /// The surface under the pointer, by key. 0 when there is none.
     pointed: u64 = 0
+    /// While a button is held the pointer stays with the surface it went down on, whose top
+    /// left this is.
+    grab_x: i32 = 0
+    grab_y: i32 = 0
+    buttons: u32 = 0
+    /// The surface with the keyboard, by key.
+    focus: u64 = 0
+    held: Vec<u32>
+    /// Keys the window policy took, whose releases are its too.
+    eaten: Vec<u32>
+    locked: u32 = 0
+    /// Milliseconds, for input events.
+    time: u32 = 0
+    /// What is on the screen no longer matches what clients have committed.
+    damaged: bool = true
+    /// Programs asked for, for the main loop to start.
+    launch: Vec<str>
+    quit: bool = false
 }
 
 pub fn Server.new(width: i32, height: i32) -> Server {
     let desk = policy.Desk.new()
     desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
-    Server { clients: Vec.new(), desk, width, height, screen: canvas.Image.new(width, height) }
+    Server {
+        clients: Vec.new(), desk, width, height, screen: canvas.Image.new(width, height)
+        held: Vec.new(), eaten: Vec.new(), launch: Vec.new()
+    }
+}
+
+/// A new size for the screen, as when the window it is shown in is resized.
+pub fn Server.resize(mut s: Server, w: i32, h: i32) {
+    if w <= 0 || h <= 0 || (w == s.width && h == s.height) { return }
+    s.width = w
+    s.height = h
+    s.screen = canvas.Image.new(w, h)
+    // Panels are asked for their new size at their next commit.
+    for ci in 0..s.clients.len() {
+        for i in 0..s.clients[ci].surfaces.len() {
+            if !(s.clients[ci].surfaces[i].panel is Option.Some(_)) { continue }
+            s.clients[ci].surfaces[i].configured = false
+            s.recommit_panel(ci, i)
+        }
+    }
+    s.fit_area()
+    s.damaged = true
 }
 
 pub fn Client.find(c: Client, id: u32) -> Option<Obj> {
