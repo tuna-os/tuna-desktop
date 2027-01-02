@@ -1567,7 +1567,15 @@ impl ControlClient {
     /// Authentication frames are never resent: an uncertain write shuts the
     /// stream down and requires a fresh snapshot, like [`unlock`](Self::unlock).
     fn write_auth_frame(&mut self, frame: &[u8]) -> Result<(), ControlError> {
-        if let Err(error) = self.stream.write_all(frame) {
+        let written = if self.closed {
+            Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "control connection closed",
+            ))
+        } else {
+            self.stream.write_all(frame)
+        };
+        if let Err(error) = written {
             let _ = self.stream.shutdown(std::net::Shutdown::Both);
             self.auth_needs_snapshot = true;
             self.read_buf.clear();
@@ -1619,8 +1627,18 @@ impl ControlClient {
     /// a fresh Hello even when the user sends no command. Failed idle
     /// redials are spaced by 250 ms; ordinary reads and sends never wait.
     pub fn poll(&mut self) -> Result<Handled, ControlError> {
-        let was_closed = self.closed;
-        match self.read_frame() {
+        // A closed client never reads its old stream again: after a decode
+        // failure that stream is desynchronised yet still open, so a redial
+        // that failed or waited out its cooldown must be retried, not skipped.
+        let read = if self.closed && self.socket_path.is_some() {
+            Err(ControlError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "control connection closed",
+            )))
+        } else {
+            self.read_frame()
+        };
+        match read {
             Ok(msg) => self.handle_message(msg),
             Err(e)
                 if self.socket_path.is_some()
@@ -1628,10 +1646,8 @@ impl ControlClient {
                         ControlError::Io(e) => {
                             is_dead_peer(e) || e.kind() == io::ErrorKind::UnexpectedEof
                         }
-                        // The first decode failure marks the client closed
-                        // so the caller sees the hang-up; the next poll
-                        // redials instead of re-reading the bad frame.
-                        ControlError::Decode(_) => was_closed,
+                        // The stream is desynchronised: only a redial recovers.
+                        ControlError::Decode(_) => true,
                         _ => false,
                     } =>
             {
@@ -2107,30 +2123,40 @@ impl ControlClient {
             ));
         }
         let frame = tuna_shell_control::encode_frame(msg);
+        // A decode failure closes the client while its stream is still open
+        // and desynchronised: redial instead of writing onto it.
+        if self.closed && self.socket_path.is_some() {
+            self.reconnect()?;
+            return self.resend_after_redial(msg, &frame);
+        }
         match self.stream.write_all(&frame) {
             Ok(()) => Ok(()),
             Err(e) if is_dead_peer(&e) && self.socket_path.is_some() => {
                 self.reconnect()?;
-                // Chosen for the old peer's minor; the new one may differ.
-                if matches!(
-                    msg,
-                    Message::Command {
-                        kind: CommandKind::SetRefractedBlurEffects { .. }
-                            | CommandKind::SetRefractedBlurPartStyle { .. }
-                            | CommandKind::SetBlurEffects { .. }
-                            | CommandKind::SetBlurPartStyle { .. }
-                            | CommandKind::FocusStripColumn { .. }
-                            | CommandKind::Feature { .. },
-                        ..
-                    }
-                ) {
-                    return Err(ControlError::WouldBlock);
-                }
-                self.stream.write_all(&frame)?;
-                Ok(())
+                self.resend_after_redial(msg, &frame)
             }
             Err(e) => Err(e.into()),
         }
+    }
+
+    fn resend_after_redial(&mut self, msg: &Message, frame: &[u8]) -> Result<(), ControlError> {
+        // Chosen for the old peer's minor; the new one may differ.
+        if matches!(
+            msg,
+            Message::Command {
+                kind: CommandKind::SetRefractedBlurEffects { .. }
+                    | CommandKind::SetRefractedBlurPartStyle { .. }
+                    | CommandKind::SetBlurEffects { .. }
+                    | CommandKind::SetBlurPartStyle { .. }
+                    | CommandKind::FocusStripColumn { .. }
+                    | CommandKind::Feature { .. },
+                ..
+            }
+        ) {
+            return Err(ControlError::WouldBlock);
+        }
+        self.stream.write_all(frame)?;
+        Ok(())
     }
 
     /// Redial the hub after an eviction: fresh stream, cleared buffers
@@ -4545,39 +4571,72 @@ mod tests {
         drop(inherited_peer);
     }
 
+    fn is_transient(e: &ControlError) -> bool {
+        matches!(e, ControlError::WouldBlock)
+            || matches!(e, ControlError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    // A length prefix far over the cap: the stream is desynchronised.
+    const OVERSIZE_FRAME: [u8; 8] = [0xFA, 0x00, 0x00, 0x7B, 0x00, 0x00, 0x00, 0x00];
+
+    fn poll_until_snapshot(client: &mut ControlClient, revision: u64) {
+        for _ in 0..200 {
+            match client.poll() {
+                Ok(Handled::Snapshot { revision: r }) if r == revision => return,
+                Err(e) if is_transient(&e) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        panic!("no snapshot {revision}");
+    }
+
     #[test]
-    fn a_decode_failure_marks_the_client_closed_and_the_next_poll_redials() {
-        use std::time::Duration;
-        let is_transient = |e: &ControlError| {
-            matches!(e, ControlError::WouldBlock)
-                || matches!(e, ControlError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
-        };
+    fn a_decode_failure_redials_on_the_same_poll() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (path, listener) = listener_at(&dir);
         let mut client = ControlClient::connect(&path).expect("connect");
         let (mut server1, _) = listener.accept().expect("accept one");
         let generation = client.connection_generation();
 
-        // A length prefix far over the cap: the stream is desynchronised.
-        server1
-            .write_all(&[0xFA, 0x00, 0x00, 0x7B, 0x00, 0x00, 0x00, 0x00])
-            .expect("server write");
-        let mut failure = None;
-        for _ in 0..200 {
-            match client.poll() {
-                Err(e) if is_transient(&e) => std::thread::sleep(Duration::from_millis(5)),
-                other => {
-                    failure = Some(other);
-                    break;
-                }
+        server1.write_all(&OVERSIZE_FRAME).expect("server write");
+        assert!(matches!(client.poll(), Err(e) if is_transient(&e)));
+        assert!(!client.is_closed());
+        assert!(!client.has_buffered_frame());
+        assert_ne!(client.connection_generation(), generation);
+        let (mut server2, _) = listener.accept().expect("accept redial");
+        assert_eq!(
+            server_read(&mut server2),
+            Message::Hello {
+                version: CURRENT_VERSION
             }
-        }
-        assert!(
-            matches!(failure, Some(Err(ControlError::Decode(_)))),
-            "{failure:?}"
         );
-        assert!(client.is_closed(), "the pump must see a hang-up to redial");
+        server_write(&mut server2, &snapshot_rev7());
+        poll_until_snapshot(&mut client, 7);
+    }
 
+    #[test]
+    fn a_decode_failure_recovers_after_a_failed_redial() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (mut server1, _) = listener.accept().expect("accept one");
+        let generation = client.connection_generation();
+
+        // The hub is unreachable while the decode failure arrives.
+        let away = dir.path().join("away.sock");
+        std::fs::rename(&path, &away).expect("hide socket");
+        server1.write_all(&OVERSIZE_FRAME).expect("server write");
+        assert!(client.poll().is_err());
+        assert!(client.is_closed());
+        assert!(!client.has_buffered_frame(), "the bad frame must not spin");
+        // Inside the cooldown: still closed, never reading the old stream.
+        assert!(matches!(client.poll(), Err(e) if is_transient(&e)));
+        assert!(client.is_closed());
+        assert!(!client.has_buffered_frame());
+
+        std::fs::rename(&away, &path).expect("restore socket");
         std::thread::sleep(REDIAL_INTERVAL);
         assert!(matches!(client.poll(), Err(e) if is_transient(&e)));
         assert!(!client.is_closed());
@@ -4590,13 +4649,38 @@ mod tests {
             }
         );
         server_write(&mut server2, &snapshot_rev7());
-        loop {
-            match client.poll() {
-                Ok(Handled::Snapshot { revision: 7 }) => break,
-                Err(e) if is_transient(&e) => std::thread::sleep(Duration::from_millis(5)),
-                other => panic!("unexpected {other:?}"),
+        poll_until_snapshot(&mut client, 7);
+    }
+
+    #[test]
+    fn a_send_on_a_closed_client_redials_instead_of_writing_to_the_old_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (mut server1, _) = listener.accept().expect("accept one");
+        client.peer_minor = Some(97);
+        let generation = client.connection_generation();
+
+        // The state a decode failure leaves when its redial failed: closed,
+        // with the old stream still open.
+        client.closed = true;
+        assert!(matches!(
+            client.focus_strip_column(1),
+            Err(ControlError::WouldBlock)
+        ));
+        assert!(!client.is_closed());
+        assert_ne!(client.connection_generation(), generation);
+        let (mut server2, _) = listener.accept().expect("accept redial");
+        assert_eq!(
+            server_read(&mut server2),
+            Message::Hello {
+                version: CURRENT_VERSION
             }
-        }
+        );
+        // Nothing was written to the old stream.
+        server1.set_nonblocking(true).expect("nonblocking");
+        let mut buf = [0u8; 64];
+        assert!(!matches!(server1.read(&mut buf), Ok(n) if n > 0));
     }
 
     #[test]

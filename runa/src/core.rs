@@ -156,7 +156,8 @@ pub fn spawn(
 }
 
 pub fn would_block(e: &ControlError) -> bool {
-    matches!(e, ControlError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    matches!(e, ControlError::WouldBlock)
+        || matches!(e, ControlError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
 /// Connects, greets and waits (at most [`ATTACH`]) for the first snapshot.
