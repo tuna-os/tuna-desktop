@@ -6,6 +6,8 @@
 #   ./run-vm.sh              open a window on the machine's screen
 #   ./run-vm.sh --build      only build the machine's files, into out/vm/
 set -eu
+# Blood builds for AVX2 processors unless told otherwise; generic runs on older ones too.
+export BLOOD_CPU="${BLOOD_CPU:-generic}"
 cd "$(dirname "$0")"
 KVER=${KVER:-$(ls /lib/modules | sort -V | tail -1)}
 KERNEL=${KERNEL:-/boot/vmlinuz-$KVER}

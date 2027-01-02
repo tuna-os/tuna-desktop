@@ -13,6 +13,9 @@ From a Wayland desktop, with Blood, `foot` and a system font with TrueType outli
 
     ./start.sh
 
+The scripts build for any x86-64 processor (`BLOOD_CPU=generic`). Blood on its own needs AVX2;
+set `BLOOD_CPU` if you build by hand or want a build for this machine (`native`).
+
 The desktop opens as a window, with your mouse and keyboard. **Apps** in the top bar finds and
 starts applications; **Activities** shows every window side by side. Drag a window by its title bar,
 maximize it there, and copy and paste between applications.

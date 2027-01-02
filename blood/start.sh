@@ -3,6 +3,8 @@
 #   ./start.sh [command]     the command starts inside it, in place of the top bar alone
 set -eu
 cd "$(dirname "$0")"
+# Blood builds for AVX2 processors unless told otherwise. Set BLOOD_CPU=native for this machine only.
+export BLOOD_CPU="${BLOOD_CPU:-generic}"
 blood pkg lock >/dev/null
 for p in wayland:server bar:bar launcher:launcher settings:settings; do
     blood build "${p%:*}.main" --release -o "out/tuna-blood-${p#*:}"
