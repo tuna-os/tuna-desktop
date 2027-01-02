@@ -1546,6 +1546,8 @@ pub struct Runtime {
     /// A scroll over the overview's scroll-mode workspace column, on its
     /// way to a step. Reset whenever the overview closes.
     overview_wheel: crate::overview::WheelSteps,
+    /// The same for a sideways scroll, which pans the active card's row.
+    overview_pan_wheel: crate::overview::WheelSteps,
     /// The overview shows the app grid: workspaces become thumbnails
     /// along the top (GNOME's app grid state). Reset on close.
     overview_app_grid: bool,
@@ -1800,7 +1802,7 @@ fn overview_base_for(
                     output, top, shown, workspace, &windows, dynamic, rtl,
                 )
             } else {
-                crate::overview::layout_directed(
+                let mut scene = crate::overview::layout_directed(
                     output,
                     top,
                     shown,
@@ -1808,7 +1810,9 @@ fn overview_base_for(
                     &windows,
                     dynamic,
                     arrangement,
-                )
+                );
+                overview_motion.pan_row(&mut scene, workspace);
+                scene
             }
         },
     )
@@ -1826,6 +1830,14 @@ fn overview_preview_base_ready(
         && overview_motion.progress() >= 1.0
         && !overview_search
         && !overview_app_grid
+}
+
+/// Whether a preview lies wholly inside its clip. The shell draws chrome and
+/// hit targets from the published rectangle without the clip, so a row panned
+/// past the card's edge publishes only the previews that stay on the card; the
+/// compositor still hovers and activates a cut-off one through its clip.
+fn preview_fits_clip(p: &crate::overview::Preview) -> bool {
+    p.clip.is_none_or(|clip| clip.contains_rect(p.rect))
 }
 
 /// Publish overview preview geometry, hovered window, the opacity of a
@@ -1853,6 +1865,7 @@ fn publish_overview_previews_into(
             .previews
             .iter()
             .filter(|p| p.active)
+            .filter(|p| preview_fits_clip(p))
             .map(|p| tuna_shell_control::PreviewInfo {
                 window: p.id,
                 x: p.rect.loc.x,
@@ -1861,7 +1874,10 @@ fn publish_overview_previews_into(
                 height: p.rect.size.h,
             })
             .collect();
-        (list, scene.hovered)
+        let hovered = scene
+            .hovered
+            .filter(|id| list.iter().any(|p| p.window == *id));
+        (list, hovered)
     } else {
         (Vec::new(), None)
     };
@@ -2842,6 +2858,7 @@ impl Runtime {
             x11_frames: crate::x11_frames::X11Frames::new(),
             overview_search: false,
             overview_wheel: crate::overview::WheelSteps::default(),
+            overview_pan_wheel: crate::overview::WheelSteps::default(),
             overview_app_grid: false,
             overview_drag: None,
             overview_close_requests: Vec::new(),
@@ -4732,7 +4749,19 @@ impl Runtime {
             // preview, whose caption and close button it shows, and that
             // close button's rect (#1530).
             "preview_hovered": self.control.overview_previews().1,
+            // The previews the shell was told to draw chrome and hit
+            // targets for: a row panned past the card's edge leaves the
+            // cut-off ones out (#4159).
+            "preview_published": self.control.overview_previews().0.iter()
+                .map(|p| serde_json::json!([p.window, p.x, p.y, p.width, p.height]))
+                .collect::<Vec<_>>(),
             "preview_close": preview_close,
+            // A scroll-mode row of previews wider than its card: how far it
+            // is panned and the preview that is in the middle, the selected
+            // one (#4159).
+            "overview_row": scene.as_ref().and_then(|s| s.row.as_ref()).map(|row| serde_json::json!({
+                "selected": row.selected, "offset": row.offset, "max": row.max, "ids": row.ids,
+            })),
             "thumbnails": thumbnails,
             "workspace_placeholder": scene.as_ref().and_then(|s| s.placeholder).map(|(at, r)| serde_json::json!({
                 "workspace": at, "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
@@ -5398,6 +5427,16 @@ impl Runtime {
             search: self.overview_search,
             secondary: self.swipe_over_secondary(self.manager.pointer_pos()),
         };
+        if let Some((sideways, source, stop, time)) = sideways_scroll(input) {
+            if !overview_scroll_allowed(&self.manager, &mut self.state, gate) {
+                return false;
+            }
+            let steps = self.overview_pan_wheel.feed(sideways, source, stop, time);
+            if steps != 0 {
+                self.pan_overview_row(steps);
+            }
+            return true;
+        }
         overview_wheel_step(
             &mut self.overview_wheel,
             &mut self.manager,
@@ -5405,6 +5444,17 @@ impl Runtime {
             gate,
             input,
         )
+    }
+
+    /// Pans the active card's row of previews `steps` columns, and selects
+    /// the preview that comes to its middle.
+    fn pan_overview_row(&mut self, steps: i32) {
+        let Some(row) = self.overview_base().row else {
+            return;
+        };
+        let workspace = self.manager.model().active_workspace();
+        self.overview_motion
+            .select_in_row(workspace, row.step(steps));
     }
 
     /// Whether a key waits for the search entry of an overview that opens
@@ -9793,6 +9843,7 @@ impl Runtime {
             self.overview_search = false;
             self.overview_app_grid = false;
             self.overview_wheel.reset();
+            self.overview_pan_wheel.reset();
         }
         // Administrative lockdown (#357): the live key arrives from its
         // settings watch, which wakes the loop when it changes; the shell
@@ -17654,6 +17705,43 @@ struct OverviewWheelGate {
     secondary: bool,
 }
 
+/// Whether a scroll belongs to the scroll-mode window picker: not over
+/// the dash, a menu or other shell surface (they scroll themselves), the
+/// app grid or the search results.
+fn overview_scroll_allowed(
+    manager: &WindowManager,
+    state: &mut State,
+    gate: OverviewWheelGate,
+) -> bool {
+    if !gate.overview_open
+        || manager.session_mode() != crate::windows::SessionMode::Scroll
+        || gate.app_grid
+        || gate.search
+        || gate.secondary
+    {
+        return false;
+    }
+    let pos = manager.pointer_pos();
+    crate::layer::topmost_layer_at(state, pos.x as i32, pos.y as i32).is_none()
+        && manager.popup_at(state, pos).is_none()
+}
+
+/// A scroll that goes more sideways than up or down: how far, from what,
+/// whether the fingers lifted, and when.
+fn sideways_scroll(input: &ManagerInput) -> Option<(f64, crate::windows::ScrollSource, bool, u32)> {
+    match *input {
+        ManagerInput::Axis {
+            horizontal,
+            vertical,
+            source,
+            stop,
+            time,
+            ..
+        } if horizontal.abs() > vertical.abs() => Some((horizontal, source, stop.horizontal, time)),
+        _ => None,
+    }
+}
+
 /// A vertical scroll over the window picker of scroll mode moves its
 /// column of workspaces one at a time, the windows staying where they
 /// are in each card. Not over the dash, a menu or other shell surface
@@ -17676,18 +17764,7 @@ fn overview_wheel_step(
     else {
         return false;
     };
-    if !gate.overview_open
-        || manager.session_mode() != crate::windows::SessionMode::Scroll
-        || gate.app_grid
-        || gate.search
-        || gate.secondary
-    {
-        return false;
-    }
-    let pos = manager.pointer_pos();
-    if crate::layer::topmost_layer_at(state, pos.x as i32, pos.y as i32).is_some()
-        || manager.popup_at(state, pos).is_some()
-    {
+    if !overview_scroll_allowed(manager, state, gate) {
         return false;
     }
     let step = wheel.feed(vertical, source, stop.vertical, time);
@@ -19237,6 +19314,53 @@ mod overview_revert_publish_tests {
         }
         stream.set_nonblocking(false).unwrap();
         out
+    }
+
+    #[test]
+    fn a_preview_cut_off_by_its_clip_is_not_published_to_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        hub.set_overview(true);
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let geometry = Rectangle::new((0, 100).into(), (560, 420).into());
+        let windows = [OverviewWindow {
+            id: 1,
+            workspace: 0,
+            geometry,
+            origin: (0, 0).into(),
+            drawn: geometry,
+            shown: true,
+            depth: 0,
+        }];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let cues = OverviewCues {
+            open: true,
+            search: false,
+            app_grid: false,
+            motion: MotionPolicy::default(),
+        };
+        let away = Point::from((0.0, 0.0));
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        motion.step_scene(0.0, &base, cues, None, away);
+        let rect = base.previews.iter().find(|p| p.id == 1).unwrap().rect;
+        let published = |hub: &mut ControlHub, clip| {
+            let mut scene = base.clone();
+            scene.previews.iter_mut().for_each(|p| p.clip = clip);
+            publish_overview_previews_when_ready(hub, &motion, false, false, || scene, None, away);
+            hub.overview_previews().0.len()
+        };
+        assert_eq!(published(&mut hub, None), 1);
+        assert_eq!(published(&mut hub, Some(rect)), 1);
+        let mut cut = rect;
+        cut.size.w /= 2;
+        assert_eq!(published(&mut hub, Some(cut)), 0);
     }
 
     #[test]
