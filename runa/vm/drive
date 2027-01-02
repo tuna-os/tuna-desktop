@@ -527,6 +527,7 @@ def orca():
         lock()
         question()
         until("Orca reads the question", lambda: "assword" in heard(), 20)
+        asked = len(heard())
         qmp.type_text(wrong)
         time.sleep(2)
         qmp.keys("ret")
@@ -810,8 +811,10 @@ def login_orca():
         qmp.keys("esc")
         time.sleep(2)
         everything = heard()
-        spoken = [json.dumps(json.loads(line)) for line in everything.splitlines()]
-        alone = [line for line in spoken if any(f'"{c}"' in line for c in set(right + wrong))]
+        spoken = [json.dumps(json.loads(line)) for line in everything.splitlines() if line.strip()]
+        # The username has letters that are hex digits too, so only what follows the password question counts.
+        after = [json.dumps(json.loads(line)) for line in everything[asked:].splitlines() if line.strip()]
+        alone = [line for line in after if any(f'"{c}"' in line for c in set(right + wrong))]
         if right in everything or wrong in everything or alone:
             raise Failed(f"Orca said what was typed at the login screen: {len(alone)} letters")
     finally:
