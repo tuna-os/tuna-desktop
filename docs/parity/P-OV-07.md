@@ -12,7 +12,7 @@
 - cargo:overlay_key_follows_mutters_parse_and_rebinds_live
 - cargo:lone_super_tap_toggles
 - cargo:lone_super_tap_follows_the_chosen_action_and_combos_stay_shortcuts
-- cargo:the_choice_is_the_overview_until_the_key_says_switchblade
+- runa:the_choice_is_the_overview_until_the_key_says_switchblade
 - cargo:auto_maximize_overlay_key_and_startup_sequence_survive_the_wire
 - cargo:auto_maximize_and_overlay_key_are_read_from_org_gnome_mutter
 - proof:S-RUNA-EFFECTS
