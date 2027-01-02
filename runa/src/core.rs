@@ -37,6 +37,9 @@ use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::battery_gauge_rules::Look;
 use crate::blur::Blur;
+use crate::super_tap::SuperTap;
+use tuna_shell_control::Feature as _;
+use tuna_shell_control::features::super_tap_launcher::SuperTapLauncher;
 use crate::capture::{self, CopyShot, Shot, Sources as ShotSources, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
@@ -327,6 +330,8 @@ struct Core {
     permits: Permits,
     /// What is blurred behind the shell.
     blur: Option<Blur>,
+    /// What a lone Super tap does.
+    super_tap: Option<SuperTap>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
     /// How often the dock has shown the windows of an app.
@@ -530,6 +535,7 @@ fn run(
         clipboard: Clipboard::default(),
         permits: Permits::default(),
         blur: None,
+        super_tap: None,
         dock: Dock::default(),
         dock_timer: None,
         previews: 0,
@@ -600,6 +606,14 @@ fn run(
         })
     };
     core.borrow_mut().blur = Some(blur);
+    let super_tap = {
+        let core = core.clone();
+        SuperTap::start(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().super_tap = Some(super_tap);
     let clipboard = {
         let core = core.clone();
         Clipboard::new(move || {
@@ -1223,6 +1237,9 @@ fn refresh(core: &Shared) {
         c.session.glass = blur.glass(c.session.overview);
         c.session.bare = blur.bare();
         c.control.iter_mut().for_each(|c| blur.send(c));
+    }
+    if let Some(tap) = &mut c.super_tap {
+        c.control.iter_mut().for_each(|c| tap.send(c));
     }
     if c.session.locked {
         c.clipboard.lock();
@@ -2655,6 +2672,9 @@ fn handle(core: &Shared, message: Handled) {
             core.borrow().strip.iter().for_each(|s| s.map(map.clone()));
         }
         Handled::Feature { name, body } => {
+            if name == SuperTapLauncher::NAME && !core.borrow().session.locked {
+                crate::super_tap::launch();
+            }
             let news = core.borrow_mut().auth.passkey(&name, &body);
             if news && core.borrow().auth.view().prompt {
                 authenticate(core, Auth::refresh);
