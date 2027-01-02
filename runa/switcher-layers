@@ -19,10 +19,11 @@ for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
 done
 
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+live=$name
 cold=$name-cold
 stop() {
     "$python" "$root/scripts/tuna-agent" stop --name "$cold" >/dev/null 2>&1 || true
-    agent stop >/dev/null 2>&1 || true
+    "$python" "$root/scripts/tuna-agent" stop --name "$live" >/dev/null 2>&1 || true
     rm -r "$dir"
 }
 trap stop EXIT
@@ -83,9 +84,9 @@ switch 1 alpha "off again, the list is by recency alone"    # [alpha] gamma [bet
 # that another command opens, and that the compositor reports focused.
 rules='[{"app-id": <"switchblade">, "open-floating": <true>}, {"app-id": <"org.gnome.Calculator">, "open-floating": <true>}]'
 loaded='org.tuna.shell.strip window-rules: loaded 2 rules of 2'
-logged() { local out; out=$(agent logs --lines 400) && grep -q -e "$1" <<<"$out"; }
+logged() { local out; out=$(agent logs --lines 400) && grep -Fq -e "$1" <<<"$out"; }
 opens_floating() {
-    local app id
+    local app id logs
     for app in switchblade org.gnome.Calculator; do
         if [ "$app" = switchblade ]; then
             agent run env TUNA_TEST_APP_ID=switchblade TUNA_TEST_SIZE=750x460 TUNA_TEST_FIXED=1 \
@@ -97,7 +98,8 @@ opens_floating() {
         id=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["focused"])' "$state")
         check "$app opens in the floating layer" has "s['focused_strip_floating'] is True"
         check "$app is in no strip" has "$id not in [w for t in s['strips'] for c in t['columns'] for w in c]"
-        ! logged "window $id Strip" || fail "$app (window $id) was logged as a Strip"
+        logs=$(agent logs --lines 400) || fail "could not read logs after $app opened"
+        ! grep -Fq -e "window $id Strip" <<<"$logs" || fail "$app (window $id) was logged as a Strip"
         echo "ok: $app was never logged as a Strip"
     done
 }
@@ -107,7 +109,6 @@ check "the live window-rules are loaded" logged "$loaded"
 opens_floating
 
 # A cold read: the session starts with the rules already set.
-live=$name
 schemas=$dir/schemas
 mkdir "$schemas"
 cp "$root"/share/glib-2.0/schemas/*.gschema.xml "$schemas"
