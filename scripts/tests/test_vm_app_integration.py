@@ -7413,6 +7413,8 @@ class SettingsAppsGuest:
             self.notified.append((ident, title, self.store['notifications']))
             if self.broken == 'notification portal unanswered':
                 return {'event': 'refused', 'stage': 'AddNotification', 'error': 'no reply'}
+            if self.broken == 'notification connection refused':
+                return {'event': 'refused', 'stage': 'connect', 'error': 'no session bus'}
             allowed = self.store['notifications'] != ['no']
             if self.broken == 'notification shown despite no':
                 allowed = True
@@ -7425,6 +7427,11 @@ class SettingsAppsGuest:
             self.removed.append(args[0])
             if self.broken == 'unnotify fails':
                 return {'app_error': 'RuntimeError: RemoveNotification refused'}
+            if self.broken == 'unnotify refused':
+                return {'event': 'refused', 'stage': 'RemoveNotification', 'error': 'D-Bus error: refused'}
+            if self.broken == 'unnotify host caller':
+                self.banners.pop(args[0], None)
+                return {'event': 'unnotify', 'sandboxed': False, 'id': args[0]}
             self.banners.pop(args[0], None)
             return {'event': 'unnotify', 'sandboxed': True, 'id': args[0]}
         if action == 'gates-a11y':
@@ -7740,6 +7747,24 @@ class SettingsApps(unittest.TestCase):
         failures, evidence, guest = self.drive(broken='unnotify fails', scrolled=False)
         self.assertIn('RemoveNotification', '; '.join(failures))
         self.assertEqual(len(evidence['notification_control']['cleanup_problems']), 2)
+        self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_notification_cleanup_refusal_is_reported(self):
+        for broken, snippet in (('unnotify refused', 'RemoveNotification'),
+                                ('unnotify host caller', 'inside a Flatpak sandbox')):
+            with self.subTest(broken=broken):
+                failures, evidence, guest = self.drive(broken=broken, scrolled=False)
+                self.assertIn(snippet, '; '.join(failures))
+                problems = evidence['notification_control']['cleanup_problems']
+                self.assertEqual(len(problems), 2)
+                self.assertTrue(all(snippet in problem for problem in problems), problems)
+                self.assertEqual(guest.removed, [entry[0] for entry in guest.notified])
+                self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_a_failed_connection_is_not_enforcement(self):
+        failures, evidence, guest = self.drive(broken='notification connection refused', scrolled=False)
+        self.assertIn('not answered by the portal', '; '.join(failures))
+        self.assertEqual(guest.removed, [entry[0] for entry in guest.notified])
         self.assertEqual(guest.store, {'background': None, 'notifications': None})
 
     def test_guest_notification_calls_run_inside_the_apps_sandbox(self):

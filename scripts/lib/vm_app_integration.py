@@ -5591,12 +5591,22 @@ class Lane:
                     record["tree"] = self.settings_apps_banner_shown(title)
                     self.frame("settings-apps-notification.png")
                 else:
-                    # A refusal by the portal is enforcement too; the shell must show nothing either way.
+                    # A refusal by the portal is enforcement too, but only one of AddNotification itself:
+                    # a failed connection or an unreadable reply says nothing about the store.
+                    if reply.get("event") == "refused" and reply.get("stage") != "AddNotification":
+                        raise AppError(f"AddNotification was not answered by the portal: {reply}")
+                    if reply.get("event") not in ("notify", "refused"):
+                        raise AppError(f"AddNotification gave an unexpected answer: {reply}")
+                    # The shell must show nothing either way.
                     record["trees_read"] = self.settings_apps_banner_absent(title)
         finally:
             for ident in sent:
                 try:
-                    control.setdefault("removed", {})[ident] = self.app("app-settings-apps-unnotify", ident)
+                    removed = control.setdefault("removed", {})[ident] = self.app("app-settings-apps-unnotify", ident)
+                    if removed.get("event") != "unnotify" or removed.get("id") != ident:
+                        problems.append(f"RemoveNotification {ident} was not done: {removed}")
+                    elif removed.get("sandboxed") is not True:
+                        problems.append(f"RemoveNotification {ident} was not called from inside a Flatpak sandbox")
                 except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
                     problems.append(f"RemoveNotification {ident}: {type(error).__name__}: {error}")
             try:
