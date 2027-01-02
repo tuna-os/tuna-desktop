@@ -37,6 +37,7 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 use tuna_shell_control::features::layout_window_moved::LayoutWindowMoved;
+use tuna_shell_control::features::super_tap_launcher::SuperTapLauncher;
 
 use crate::control::{ControlHub, PeerGate};
 use crate::lock::{content_visible, SessionLock, UnlockDecision, DEFAULT_IDLE_TIMEOUT_MS};
@@ -1216,6 +1217,11 @@ pub struct Runtime {
             Option<tuna_shell_control::features::overview_window_blur::OverviewWindowBlur>,
         >,
     >,
+    /// The `super_tap_action` feature the shell sent, until the next tick
+    /// applies it.
+    super_tap_asked: std::rc::Rc<
+        std::cell::Cell<Option<tuna_shell_control::features::super_tap_action::SuperTapAction>>,
+    >,
     /// The `lock_effects` feature the shell sent, until the next tick
     /// applies it.
     lock_effects_asked: std::rc::Rc<
@@ -2229,6 +2235,12 @@ impl Runtime {
             asked.set(Some(shape));
             tuna_shell_control::CommandStatus::Applied
         });
+        let super_tap_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = super_tap_asked.clone();
+        control.on_feature(move |tap, _locked| {
+            asked.set(Some(tap));
+            tuna_shell_control::CommandStatus::Applied
+        });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
@@ -2718,6 +2730,7 @@ impl Runtime {
             dock_rects: Default::default(),
             blur_policy: Default::default(),
             static_blur_asked,
+            super_tap_asked,
             overview_window_blur_asked,
             refraction_sampling_asked,
             refraction_lighting_asked,
@@ -4024,6 +4037,11 @@ impl Runtime {
                         );
                     }
                 }
+                TriggerAction::Launcher => {
+                    if !self.is_locked() {
+                        let _ = self.control.send_feature(&SuperTapLauncher {});
+                    }
+                }
                 TriggerAction::Open => {
                     // GNOME's corner cannot open over a fullscreen monitor.
                     // Super and Activities remain deliberate toggles; only
@@ -4850,6 +4868,7 @@ impl Runtime {
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
             "overlay_keycodes": self.triggers.overlay_keycodes(),
+            "super_tap_action": format!("{:?}", self.triggers.tap_action()).to_lowercase(),
         });
         // Bottom-to-top stacking and GNOME's live focus policy (P-WM-09).
         doc["stacking"] = serde_json::json!(self.manager.stacking_order());
@@ -9555,6 +9574,9 @@ impl Runtime {
             self.state.protocols.background_effects.set_shape(shape);
             // Repaint an idle desktop.
             self.active_at = Instant::now();
+        }
+        if let Some(tap) = self.super_tap_asked.take() {
+            self.triggers.set_tap_action(tap.action);
         }
         if let Some(still) = self.static_blur_asked.take() {
             eprintln!("tuna-compositor: static blur: {still:?}");
