@@ -100,3 +100,39 @@ With the Flatpak, `hex` is `flatpak run io.github.anomalyco.Hex`.
 - [`runa/dictation`](../runa/dictation): the same in a session of Runa.
 
 Neither uses a microphone or a real Hex.
+
+## Known issue: Hex's listener does not start on Ohio
+
+Report for the Hex project (`io.github.anomalyco.Hex`, FlatPark). Not fixed in
+Tuna: the fault is not in `crates/dictation`.
+
+Evidence: tuna-os/ohio run 53294485631, artifact `plain-e2e-dictation-stable`
+(`dictation-proof.log` lines 81-84, `hex-status.json`, `journal.log` lines
+355, 376 and 384), diagnosis in tuna-os/ohio commit 23002a54. `hex-status.json`
+has `listener.running=false` with the portal error
+`Could not register app ID: Can't manually register a org.flatpak application.`
+
+Which component makes the call: none in this repository. The engine only
+spawns `flatpak run io.github.anomalyco.Hex` with `app --hidden`,
+`model install`, `status --json`, `dictation start|stop|cancel` (`hex.rs`),
+and grep finds no portal `Registry` call in `crates/dictation`. The message is
+xdg-desktop-portal's host `org.freedesktop.host.portal.Registry.Register`
+refusing a caller that is already a Flatpak app. Only code running inside Hex's
+sandbox can trigger it, so Hex (or the toolkit it links) registers itself with
+the host registry although `/.flatpak-info` exists.
+
+Proposed patch for Hex / its FlatPark manifest (not tested here; no real Hex
+or Ohio image was available): skip the host registration when sandboxed, and
+handle its failure as non-fatal so the listener still starts, for example
+
+```
+if !Path::new("/.flatpak-info").exists() { register_host_app_id()?; }
+else { /* ignore */ }
+```
+
+or, if the toolkit does it, run Hex with its portal registration disabled in
+the manifest `finish-args`/`command` wrapper, and make the `app --hidden`
+listener start independent of the registration result.
+
+Owner step: send this report to the Hex project. tuna-os/ohio#715 then needs
+its pin bumped once a fix ships.
