@@ -213,7 +213,7 @@ It needs no monitor: the test session's X server is an Xwayland inside a headles
 and 2 it notes, for each shell, the time to start, memory, the CPU time (and the GPU time, where
 the driver tells) while idle and for ten openings of the overview, which driver drew, and
 screenshots. `DIR/report.md` has the table. With `--gnome` it measures the installed GNOME Shell as
-well, at scale 1, headless and on buses of its own. `scripts/lib/runa-gpu-tests.py` tests how it reads the logs.
+well, at scale 1, headless and on buses of its own, and then once more with `reduced-motion` on `reduce` (report only, unmeasured in software or without the key). `scripts/lib/runa-gpu-tests.py` tests how it reads the logs.
 
 The frame times are those of a session in a window, whose compositor waits for the X server. On a
 monitor of its own it waits for the page flip instead, which wasn't measured. More than one monitor,

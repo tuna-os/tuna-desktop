@@ -448,6 +448,53 @@ class Gnome:
                 child.wait()
 
 
+A11Y = "org.gnome.desktop.a11y.interface"
+# One expression each: Shell's Eval hands back the value of what it is given.
+HAS_REDUCED_MOTION = ("(s => !!s && s.has_key('reduced-motion'))"
+                      f"(imports.gi.Gio.SettingsSchemaSource.get_default().lookup('{A11Y}', true))")
+SET_REDUCED_MOTION = ("(s => { s.set_string('reduced-motion', 'reduce'); return s.get_string('reduced-motion'); })"
+                      f"(new imports.gi.Gio.Settings({{schema_id: '{A11Y}'}}))")
+RESET_REDUCED_MOTION = ("(s => { s.reset('reduced-motion'); return 1; })"
+                        f"(new imports.gi.Gio.Settings({{schema_id: '{A11Y}'}}))")
+
+
+def reduced_motion(gnome, result, software):
+    """GNOME's side of the Reduced Motion comparison: the same presses of Super as `painted`, with
+    `org.gnome.desktop.a11y.interface reduced-motion` on `reduce` and `enable-animations` still on. It only reports:
+    what it can't measure, it says in result["reduced_motion"], and it never raises. `gnome` is a `Gnome`."""
+    try:
+        if software or "/dev/dri/" not in result.get("shell_driver", ""):
+            # It turns its animations off where the CPU draws, whatever they are set to.
+            result["reduced_motion"] = "unmeasured: GNOME Shell renders in software, which turns its animations off"
+            return
+        if not gnome.run(HAS_REDUCED_MOTION):
+            result["reduced_motion"] = f"unmeasured: key absent in GNOME {gnome.version}"
+            return
+        try:
+            gnome.closed()
+            if gnome.run(SET_REDUCED_MOTION) != "reduce":
+                result["reduced_motion"] = f"unmeasured: reduced-motion did not take in GNOME {gnome.version}"
+                return
+            if not gnome.run("imports.gi.St.Settings.get().enable_animations"):
+                result["reduced_motion"] = f"unmeasured: GNOME {gnome.version} has its animations off"
+                return
+            gnome.run("globalThis.painted = []; 1")
+            pressed = []
+            for _ in range(2 * ROUNDS):
+                pressed.append(time.time() * 1000)
+                gnome.super()
+                time.sleep(1)
+            drawn = [at / 1000 for at in gnome.run("painted")]
+            result["frames_reduced_motion"] = {way: {"frames": found["frames"]}
+                                               for way, found in presses(pressed, drawn).items()}
+            result["reduced_motion"] = "measured"
+        finally:
+            gnome.run(RESET_REDUCED_MOTION)
+    except Exception as error:  # a report, not a check
+        result.pop("frames_reduced_motion", None)
+        result["reduced_motion"] = f"unmeasured: {error!r}"
+
+
 def measure_gnome(out, software):
     """As `measure` and `frames`: GNOME Shell is shell and compositor in one, so its frames are the whole picture's."""
     with tempfile.TemporaryDirectory() as folder, (out / "gnome-1.0x.log").open("w") as log:
@@ -488,6 +535,7 @@ def measure_gnome(out, software):
             # How many, and not how far apart: nothing holds a virtual monitor to 60 Hz. On a GPU its 16 frames of
             # an opening came within 60 ms.
             result["frames"] = {way: {"frames": found["frames"]} for way, found in presses(pressed, drawn).items()}
+            reduced_motion(gnome, result, software)
             return result
         finally:
             gnome.stop()
@@ -579,6 +627,16 @@ def table(devices, results):
             memory = r["shell_mib"] + r.get("compositor_mib", 0)
             lines.append(f"| {r['shell']} | {both('idle', 'cpu')} / {both('idle', 'gpu')} "
                          f"| {both('overview', 'cpu')} / {both('overview', 'gpu')} | {memory:.0f} MiB |")
+    if gnome and "reduced_motion" in gnome:
+        lines += ["", f"Reduced Motion on GNOME Shell {gnome['version']} (report only): the frames of the whole picture in the "
+                  f"{MOTION} ms after a press of Super, median of {ROUNDS}, with `enable-animations` on."]
+        if (reduced := gnome.get("frames_reduced_motion")) and (default := gnome.get("frames")):
+            lines += ["", "| GNOME Shell | Motion | Opening: frames | Closing: frames |", "|---|---|---|---|"]
+            for motion, found in (("default", default), ("reduce", reduced)):
+                lines.append(f"| {gnome['version']} | {motion} | {found['opening']['frames']:g} "
+                             f"| {found['closing']['frames']:g} |")
+        else:
+            lines += ["", f"- {gnome['reduced_motion']}"]
     lines += ["", "In detail: frames by the time since the last one, in steps of 5 ms, and the 10th, 50th and 90th "
               "percentile of how soon the compositor asks for the next one and how soon it is there.", ""]
     for r in results:
