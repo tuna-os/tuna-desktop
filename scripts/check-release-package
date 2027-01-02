@@ -69,6 +69,7 @@ for path in \
     usr/lib/systemd/user/tuna-clouddrive.service \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     usr/share/gnome-control-center/keybindings/50-tuna-shell.xml \
+    usr/share/switchblade/providers.d/tuna-desktop.toml \
     usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
     usr/share/ibus/component/tuna-dictation.xml \
     usr/libexec/tuna-dictation-engine \
