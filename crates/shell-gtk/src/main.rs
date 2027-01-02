@@ -602,12 +602,45 @@ enum Link {
     },
     /// The compositor hung up: the client redials on its next poll.
     Redial,
-    /// There is no client to read from.
+    /// There is no client to read from, and none was asked for: the shell
+    /// runs on its own, without a compositor to follow.
     Lost,
-    /// A frame cannot be decoded. It never leaves the buffer, so this
-    /// connection is dead while the process would go on drawing its last
-    /// snapshot: the shell ends and the compositor starts it again.
-    Restart,
+    /// The connection is dead for good while the process would go on
+    /// drawing its last snapshot (or none): the shell ends, for the
+    /// reason given, and the compositor starts it again.
+    Restart(&'static str),
+}
+
+/// Why the shell ends after a frame that cannot be decoded. It never
+/// leaves the read buffer.
+const UNDECODABLE_FRAME: &str =
+    "a control frame could not be decoded, so the shell is cut off from the compositor";
+
+/// Why the shell ends when `TUNA_CONTROL_SOCKET` names a compositor that
+/// it could not attach to (as Runa's `Vital` does).
+const NO_COMPOSITOR: &str =
+    "the compositor control socket could not be attached, so the shell is cut off from the compositor";
+
+/// The link when the shell holds no control client: with a socket
+/// configured the attach failed (a handshake that did not decode or
+/// time out), which the supervisor must see; without one the shell runs
+/// alone.
+fn link_without_client(socket_configured: bool) -> Link {
+    if socket_configured {
+        Link::Restart(NO_COMPOSITOR)
+    } else {
+        Link::Lost
+    }
+}
+
+/// Ends the watch of a link that cannot be read any more. A `Restart`
+/// asks for the restart through `restart` (the shell's own request,
+/// or a recorder under test).
+fn end_link(link: &Link, watched: &Cell<Option<u64>>, restart: &dyn Fn(&str)) {
+    watched.set(None);
+    if let Link::Restart(reason) = link {
+        restart(reason);
+    }
 }
 
 /// What the connection is after a drain: `closed` (the compositor hung
@@ -619,7 +652,7 @@ fn link_after_drain(closed: bool, usable: bool, generation: u64, fd: std::os::fd
     } else if usable {
         Link::Open { generation, fd }
     } else {
-        Link::Restart
+        Link::Restart(UNDECODABLE_FRAME)
     }
 }
 
@@ -629,7 +662,7 @@ fn link_after_drain(closed: bool, usable: bool, generation: u64, fd: std::os::fd
 /// the buffer, so reading on would spin). Either is logged once.
 fn drain(
     control: &mut ControlClient,
-    notify: &Rc<notify::NotifyUi>,
+    notify: &dyn Fn(&str, &str, &str, &str),
     out: &mut Drained,
 ) -> (bool, bool) {
     let mut handled = false;
@@ -677,7 +710,7 @@ fn drain(
                     tuna_shell_control::ScreenReaderState::Unavailable
                         | tuna_shell_control::ScreenReaderState::Conflict
                 ) {
-                    notify.post("Screen Reader", "preferences-desktop-accessibility-symbolic", "Screen Reader unavailable", "Orca could not start for this session. Check its installation and other active sessions.");
+                    notify("Screen Reader", "preferences-desktop-accessibility-symbolic", "Screen Reader unavailable", "Orca could not start for this session. Check its installation and other active sessions.");
                 }
             }
             Handled::KeyboardAidToggled { aid, enabled } => out.aid_switches.push((aid, enabled)),
@@ -7311,10 +7344,14 @@ fn build(app: &adw::Application) {
                 let mut drained = Drained::default();
                 let mut shell = shell.borrow_mut();
                 let Some(control) = shell.control.as_mut() else {
-                    return Link::Lost;
+                    return link_without_client(std::env::var_os("TUNA_CONTROL_SOCKET").is_some());
                 };
                 let (before, was_closed) = (control.connection_generation(), control.is_closed());
-                let (handled, usable) = drain(control, &notify, &mut drained);
+                let (handled, usable) = drain(
+                    control,
+                    &|app, icon, summary, body| notify.post(app, icon, summary, body),
+                    &mut drained,
+                );
                 let (generation, closed) = (control.connection_generation(), control.is_closed());
                 let link = link_after_drain(closed, usable, generation, control.as_raw_fd());
                 drop(shell);
@@ -7392,12 +7429,8 @@ fn build(app: &adw::Application) {
                         },
                     );
                 }
-                Link::Lost => watched.set(None),
-                Link::Restart => {
-                    watched.set(None);
-                    run_dialog::request_restart(
-                        "a control frame could not be decoded, so the shell is cut off from the compositor",
-                    );
+                ended @ (Link::Lost | Link::Restart(_)) => {
+                    end_link(&ended, &watched, &run_dialog::request_restart);
                 }
             })
         });
@@ -7545,13 +7578,41 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod link_tests {
     use super::*;
+    use std::io::Write;
+
+    /// A client whose peer sent one frame with a valid length prefix and a
+    /// body that no message decodes from.
+    fn client_with_undecodable_frame() -> (ControlClient, std::os::unix::net::UnixStream) {
+        let (ours, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut frame = 4u32.to_le_bytes().to_vec();
+        frame.extend_from_slice(&[0xff; 4]);
+        peer.write_all(&frame).unwrap();
+        (ControlClient::new(ours).unwrap(), peer)
+    }
 
     #[test]
     fn an_undecodable_frame_restarts_the_shell_instead_of_leaving_it_stale() {
         assert!(matches!(
             link_after_drain(false, false, 3, -1),
-            Link::Restart
+            Link::Restart(UNDECODABLE_FRAME)
         ));
+    }
+
+    #[test]
+    fn draining_an_undecodable_frame_leaves_an_open_but_unusable_connection() {
+        let (mut control, _peer) = client_with_undecodable_frame();
+        let mut drained = Drained::default();
+        let (handled, usable) = drain(&mut control, &|_, _, _, _| {}, &mut drained);
+        assert!(!handled);
+        assert!(!usable, "the frame stays in the buffer");
+        assert!(!control.is_closed(), "the peer did not hang up");
+        let link = link_after_drain(
+            control.is_closed(),
+            usable,
+            control.connection_generation(),
+            control.as_raw_fd(),
+        );
+        assert!(matches!(link, Link::Restart(UNDECODABLE_FRAME)));
     }
 
     #[test]
@@ -7562,6 +7623,36 @@ mod link_tests {
             link_after_drain(false, true, 3, -1),
             Link::Open { generation: 3, .. }
         ));
+    }
+
+    #[test]
+    fn a_configured_socket_without_a_client_restarts_the_shell() {
+        assert!(matches!(
+            link_without_client(true),
+            Link::Restart(NO_COMPOSITOR)
+        ));
+        // A shell run alone, with no socket named, has nothing to lose.
+        assert!(matches!(link_without_client(false), Link::Lost));
+    }
+
+    #[test]
+    fn a_restart_link_drops_the_watch_and_asks_for_the_restart() {
+        let asked = RefCell::new(Vec::new());
+        let watched = Cell::new(Some(3));
+        end_link(&Link::Restart("why"), &watched, &|reason| {
+            asked.borrow_mut().push(reason.to_owned());
+        });
+        assert_eq!(watched.get(), None);
+        assert_eq!(*asked.borrow(), ["why"]);
+    }
+
+    #[test]
+    fn a_lost_link_drops_the_watch_without_a_restart() {
+        let asked = Cell::new(false);
+        let watched = Cell::new(Some(3));
+        end_link(&Link::Lost, &watched, &|_| asked.set(true));
+        assert_eq!(watched.get(), None);
+        assert!(!asked.get());
     }
 }
 
