@@ -694,10 +694,19 @@ mod tests {
         let mut s = crate::tests::session();
         s.dash_icon = None;
         s.screen = (1280.0, 800.0);
-        // 26 pinned and Show Apps (#4131): 32 pixel icons would be 1316 long.
-        let l = layout_on(&s, &Spot::primary(s.screen), 25, false);
+        // As runa/docks has it: 26 pinned apps and nothing running, and Show Apps.
+        let ids: Vec<String> = (0..26).map(|n| format!("app{n}")).collect();
+        s.apps =
+            crate::session::Same::new(ids.iter().map(|id| crate::tests::app(id, id)).collect());
+        s.favorites = ids;
+        s.windows.clear();
+        assert_eq!(s.dash().len(), 26);
+        // 27 items at 32 pixels would be 27 * (32 + 16) + 20 = 1316 long, more than the 1280.
+        let l = layout(&s, false);
         assert_eq!(l.look.icon, 24.0);
-        assert!(l.at[0] >= 60.0 && l.at[0] + l.at[2] <= 1220.0, "{:?}", l.at);
+        assert_eq!((l.length, l.at[0], l.at[2]), (1100.0, 90.0, 1100.0));
+        // The 60 pixels at each end stay bare, and it reaches past x=200 (runa/docks).
+        assert!(l.at[0] >= 60.0 && l.at[0] + l.at[2] <= 1220.0 && l.at[0] < 200.0);
         assert_eq!(l.length, l.at[2], "it does not scroll");
     }
 
