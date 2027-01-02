@@ -783,6 +783,20 @@ const OVERVIEW_KEYNAV_NAMESPACES: [&str; 3] = [
     tuna_shell_control::DASH_NAMESPACE,
 ];
 
+/// Modal prompts that can map on their own over the open overview: the
+/// welcome dialog a login opens (#2530) and the authentication prompts
+/// (Wi-Fi secrets, PolicyKit, keyring, volume passphrases) that can
+/// arrive then too. Each takes the keyboard and Escape until it closes,
+/// and a password must never reach the search entry (#4179). Consent and
+/// confirmation prompts opened by a user action are not here.
+const MODAL_PROMPT_NAMESPACES: [&str; 5] = [
+    tuna_shell_control::WELCOME_NAMESPACE,
+    tuna_shell_control::NETWORK_AGENT_NAMESPACE,
+    tuna_shell_control::POLKIT_NAMESPACE,
+    tuna_shell_control::KEYRING_PROMPT_NAMESPACE,
+    tuna_shell_control::MOUNT_OPERATION_NAMESPACE,
+];
+
 /// Every shell overview surface that holds the keyboard while it asks for
 /// it exclusively, first match wins: the app folder dialog (a grid tile
 /// opened by keyboard keeps the keyboard in the folder, as GNOME's
@@ -793,10 +807,13 @@ const OVERVIEW_KEYNAV_NAMESPACES: [&str; 3] = [
 /// (SwitcherPopup's modal grab), and its Top Bar group moves the
 /// keyboard into the panel while the overview stays open
 /// (ctrlAltTab.js).
-/// The welcome dialog is before them all: a login opens it, modal, over
-/// the overview (#2530).
-const OVERVIEW_KEYBOARD_PRIORITY: [&str; 7] = [
+/// The modal prompts are before them all ([`MODAL_PROMPT_NAMESPACES`]).
+const OVERVIEW_KEYBOARD_PRIORITY: [&str; 11] = [
     tuna_shell_control::WELCOME_NAMESPACE,
+    tuna_shell_control::NETWORK_AGENT_NAMESPACE,
+    tuna_shell_control::POLKIT_NAMESPACE,
+    tuna_shell_control::KEYRING_PROMPT_NAMESPACE,
+    tuna_shell_control::MOUNT_OPERATION_NAMESPACE,
     tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
     tuna_shell_control::GTK_PANEL_NAMESPACE,
     tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
@@ -1095,14 +1112,14 @@ impl State {
         })
     }
 
-    /// Whether GNOME's welcome dialog is on screen. It is modal over the
-    /// overview a login opens, so Escape is its Skip button and not the
-    /// overview's close (#2530).
-    pub fn welcome_dialog_open(&self) -> bool {
+    /// Whether a modal prompt ([`MODAL_PROMPT_NAMESPACES`]) is on screen.
+    /// It is modal over the overview a login opens, so Escape is its Skip
+    /// or Cancel button and not the overview's close (#2530, #4179).
+    pub fn modal_prompt_open(&self) -> bool {
         layer_layout(self).iter().any(|(surface, _, _)| {
             self.panel_surfaces.iter().any(|record| {
                 &record.surface == surface
-                    && record.namespace == tuna_shell_control::WELCOME_NAMESPACE
+                    && MODAL_PROMPT_NAMESPACES.contains(&record.namespace.as_str())
             })
         })
     }
@@ -1120,7 +1137,7 @@ impl State {
         })
     }
 
-    /// Where the open overview parks the keyboard: the welcome dialog over
+    /// Where the open overview parks the keyboard: a modal prompt over
     /// it, the Ctrl+Alt+Tab popup or the top bar it focused, the app folder
     /// dialog, or the app grid, window picker or dash while the shell
     /// navigates them by keyboard (each asks for exclusive keyboard
@@ -1266,7 +1283,7 @@ mod tests {
     use super::{
         front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
         stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, MenuKind,
-        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
+        MODAL_PROMPT_NAMESPACES, OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
     };
 
     #[test]
@@ -1456,11 +1473,12 @@ mod tests {
 
     #[test]
     fn ctrl_alt_tab_and_the_bar_it_focuses_hold_the_overview_keyboard_first() {
-        // Only the modal welcome dialog is ahead of them.
+        // Only the modal prompts are ahead of them.
+        let modal = MODAL_PROMPT_NAMESPACES.len();
+        assert_eq!(OVERVIEW_KEYBOARD_PRIORITY[..modal], MODAL_PROMPT_NAMESPACES);
         assert_eq!(
-            OVERVIEW_KEYBOARD_PRIORITY[..3],
+            OVERVIEW_KEYBOARD_PRIORITY[modal..modal + 2],
             [
-                tuna_shell_control::WELCOME_NAMESPACE,
                 tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
                 tuna_shell_control::GTK_PANEL_NAMESPACE
             ]
