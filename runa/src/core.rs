@@ -21,7 +21,7 @@ use tuna_shell_control::{
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     BackgroundMenuRequest, CloseDialogRequest, ControlClient, ControlError, Handled,
-    WindowMenuRequest,
+    REDIAL_INTERVAL, WindowMenuRequest,
 };
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
@@ -157,7 +157,8 @@ pub fn spawn(
 }
 
 pub fn would_block(e: &ControlError) -> bool {
-    matches!(e, ControlError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    matches!(e, ControlError::WouldBlock)
+        || matches!(e, ControlError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
 /// Connects, greets and waits (at most [`ATTACH`]) for the first snapshot.
@@ -802,8 +803,7 @@ fn take(core: &Shared, answer: Answer) {
 /// Shows what came of a command or an answer. They can leave frames in the client's buffer, which
 /// the socket's watch would not see.
 fn follow(core: &Shared) {
-    drain(core);
-    refresh(core);
+    pump(core);
 }
 
 /// Puts back the surfaces that went with a monitor. That they went can be heard of a little after
@@ -2148,8 +2148,7 @@ fn start_pads(core: &Shared) {
         // The answer may be in the client's buffer, which the socket's watch would not see.
         let core = asked.clone();
         glib::idle_add_local_once(move || {
-            drain(&core);
-            refresh(&core);
+            pump(&core);
         });
         Some(id)
     };
@@ -2426,6 +2425,38 @@ fn watch_input_settings(core: &Shared) {
     send();
 }
 
+/// The watch on the control socket: which watch is current, the generation
+/// it follows, and whether a redial timer runs.
+#[derive(Clone, Copy, Default)]
+struct LinkWatch {
+    epoch: u64,
+    generation: Option<u64>,
+    retrying: bool,
+}
+
+thread_local! {
+    static LINK: Cell<LinkWatch> = const { Cell::new(LinkWatch { epoch: 0, generation: None, retrying: false }) };
+}
+
+#[derive(Debug, PartialEq)]
+enum LinkStep {
+    Steady,
+    /// The link is closed: no fd to watch, redial on a timer.
+    Retry,
+    /// The link is a new connection: watch it.
+    Rewatch,
+}
+
+fn link_step(watched: Option<u64>, now: Option<u64>, closed: bool) -> LinkStep {
+    if closed {
+        LinkStep::Retry
+    } else if now.is_some() && now != watched {
+        LinkStep::Rewatch
+    } else {
+        LinkStep::Steady
+    }
+}
+
 fn watch_control(core: &Shared) {
     let watched = core
         .borrow()
@@ -2435,42 +2466,106 @@ fn watch_control(core: &Shared) {
     let Some((fd, generation)) = watched else {
         return;
     };
+    let epoch = {
+        let mut link = LINK.get();
+        link.epoch += 1;
+        link.generation = Some(generation);
+        LINK.set(link);
+        link.epoch
+    };
     let source = core.clone();
     glib_unix::unix_fd_add_local(
         fd,
         glib::IOCondition::IN | glib::IOCondition::HUP,
         move |_, _| {
-            let alive = drain(&source);
-            refresh(&source);
-            if !alive {
-                // The compositor restarts its shell with a new socket.
-                eprintln!("runa-tuna: the compositor closed the control socket");
-                let ends = source.borrow().screen_time.clone();
-                ends.iter().for_each(|end| end());
-                std::process::exit(1);
-            }
-            let now = source
-                .borrow()
-                .control
-                .as_ref()
-                .map(|c| c.connection_generation());
-            let programs = source.borrow().programs.clone();
-            for p in programs.iter() {
-                p.control_changed(now);
-                p.sync_compass_windows();
-            }
-            if now != Some(generation) {
-                source.borrow_mut().session.resizing = None;
-                share(&source, |s, at| s.connected(now.unwrap_or(0), at));
-                authenticate(&source, Auth::reconnected);
-                watch_control(&source);
+            // A newer watch, or a redial timer, owns the link now.
+            if LINK.get().epoch != epoch {
                 return glib::ControlFlow::Break;
             }
-            glib::ControlFlow::Continue
+            pump(&source);
+            if LINK.get().epoch == epoch {
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
         },
     );
     // What came with the first snapshot is in the buffer already.
-    drain(core);
+    pump(core);
+}
+
+/// Handles what has arrived and then follows the link where it went: a
+/// redial gets a new watch, a closed link a timer.
+fn pump(core: &Shared) {
+    let alive = drain(core);
+    refresh(core);
+    if !alive {
+        // The compositor restarts its shell with a new socket.
+        eprintln!("runa-tuna: the compositor closed the control socket");
+        let ends = core.borrow().screen_time.clone();
+        ends.iter().for_each(|end| end());
+        std::process::exit(1);
+    }
+    let (now, closed) = {
+        let c = core.borrow();
+        let control = c.control.as_ref();
+        (
+            control.map(|c| c.connection_generation()),
+            control.is_some_and(|c| c.is_closed()),
+        )
+    };
+    let programs = core.borrow().programs.clone();
+    for p in programs.iter() {
+        // A closed link has no generation: its pending calls are void.
+        p.control_changed(if closed { None } else { now });
+        p.sync_compass_windows();
+    }
+    match link_step(LINK.get().generation, now, closed) {
+        LinkStep::Steady => {}
+        LinkStep::Retry => retry_link(core),
+        LinkStep::Rewatch => {
+            core.borrow_mut().session.resizing = None;
+            share(core, |s, at| s.connected(now.unwrap_or(0), at));
+            authenticate(core, Auth::reconnected);
+            watch_control(core);
+        }
+    }
+}
+
+/// Redials a closed link on `REDIAL_INTERVAL` until it is open again. The
+/// dead fd is not watched: the watch on it ends.
+fn retry_link(core: &Shared) {
+    let mut link = LINK.get();
+    link.epoch += 1;
+    let running = std::mem::replace(&mut link.retrying, true);
+    LINK.set(link);
+    if running {
+        return;
+    }
+    let core = core.clone();
+    glib::timeout_add_local(REDIAL_INTERVAL, move || {
+        pump(&core);
+        let closed = core
+            .borrow()
+            .control
+            .as_ref()
+            .is_some_and(|c| c.is_closed());
+        if closed {
+            return glib::ControlFlow::Continue;
+        }
+        let mut link = LINK.get();
+        link.retrying = false;
+        LINK.set(link);
+        glib::ControlFlow::Break
+    });
+}
+
+/// Whether an error that is not a wait ends the session. A link that is
+/// closed because a frame did not decode stays: the compositor is there
+/// and the redial is retried. Without a socket to redial, or after a
+/// hang-up, the compositor restarts the shell.
+fn link_lost(e: &ControlError, closed: bool, desynchronised: bool) -> bool {
+    !desynchronised && (closed || matches!(e, ControlError::Decode(_)))
 }
 
 /// Handles every message that has arrived. False: the connection is gone.
@@ -2488,8 +2583,12 @@ fn drain(core: &Shared) -> bool {
                 }
                 Err(e) => {
                     eprintln!("runa-tuna: control: {e}");
-                    if control.is_closed() || matches!(e, ControlError::Decode(_)) {
+                    if link_lost(&e, control.is_closed(), control.is_desynchronised()) {
                         return false;
+                    }
+                    if control.is_desynchronised() {
+                        // The redial is retried on the timer.
+                        return true;
                     }
                     continue;
                 }
@@ -3919,8 +4018,7 @@ fn start_programs(core: &Shared) {
             let core = core.clone();
             glib::idle_add_local_once(move || {
                 answer(&core, asked);
-                drain(&core);
-                refresh(&core);
+                pump(&core);
             });
         }
     };
@@ -3946,8 +4044,7 @@ fn start_programs(core: &Shared) {
             // The answer may be in the client's buffer, which the socket's watch would not see.
             let core = core.clone();
             glib::idle_add_local_once(move || {
-                drain(&core);
-                refresh(&core);
+                pump(&core);
             });
             Some(request)
         }
@@ -5017,6 +5114,45 @@ mod tests {
             both[1].target
         );
         assert_eq!(place(&first, &both), both[0].target);
+    }
+
+    #[test]
+    fn a_failed_frame_decode_and_an_immediate_redial_are_waits() {
+        assert!(would_block(&ControlError::WouldBlock));
+        let io = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        assert!(would_block(&ControlError::Io(io)));
+        let gone = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        assert!(!would_block(&ControlError::Io(gone)));
+    }
+
+    #[test]
+    fn only_a_hang_up_or_an_unredialable_frame_ends_the_session() {
+        let decode = || {
+            ControlError::Decode(tuna_shell_control::DecodeError::Truncated {
+                expected: 4,
+                actual: 0,
+            })
+        };
+        // Closed by a bad frame, redial pending: stay and retry.
+        assert!(!link_lost(&decode(), true, true));
+        // A bad frame with no socket to redial.
+        assert!(link_lost(&decode(), false, false));
+        // A hang-up whose redial failed.
+        let gone = ControlError::Io(std::io::ErrorKind::UnexpectedEof.into());
+        assert!(link_lost(&gone, true, false));
+        assert!(!link_lost(&gone, false, false));
+    }
+
+    #[test]
+    fn a_closed_link_retries_and_a_new_one_is_watched() {
+        // Closed wins, also over a changed generation: no watch on a dead fd.
+        assert_eq!(link_step(Some(1), Some(1), true), LinkStep::Retry);
+        assert_eq!(link_step(Some(1), Some(2), true), LinkStep::Retry);
+        // The redial took: the next step watches the new connection.
+        assert_eq!(link_step(Some(1), Some(2), false), LinkStep::Rewatch);
+        assert_eq!(link_step(None, Some(1), false), LinkStep::Rewatch);
+        assert_eq!(link_step(Some(2), Some(2), false), LinkStep::Steady);
+        assert_eq!(link_step(Some(2), None, false), LinkStep::Steady);
     }
 
     #[test]
