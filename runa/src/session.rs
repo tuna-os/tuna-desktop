@@ -604,6 +604,15 @@ impl Session {
         )
     }
 
+    /// Keeps `primary` on the primary monitor as the monitors come and go.
+    pub fn follow_primary(
+        &mut self,
+        outputs: &[tuna_shell_control::OutputInfo],
+        screens: &[Screen],
+    ) {
+        self.primary = crate::spot::primary_target(outputs, screens);
+    }
+
     /// Pinned apps, then running ones, as GNOME's dash orders them.
     pub fn dash(&self) -> Vec<DashItem> {
         let windows = |app: &str| -> Vec<u64> {
@@ -1324,6 +1333,37 @@ mod tests {
             Session::default().dash_spot().target,
             DisplayTarget::Primary
         );
+    }
+
+    #[test]
+    fn the_primary_monitor_is_followed_across_a_replug() {
+        let output = |name: &str, primary| tuna_shell_control::OutputInfo {
+            name: name.into(),
+            width: 1280,
+            height: 800,
+            primary,
+        };
+        let screen = |name: &str, id| Screen {
+            name: name.into(),
+            target: DisplayTarget::Id(rune::DisplayId::from_raw(id)),
+            at: [0.0, 0.0],
+        };
+        let both = [screen("HEADLESS-1", 1), screen("HEADLESS-2", 2)];
+        let mut s = Session::default();
+        s.follow_primary(
+            &[output("HEADLESS-1", true), output("HEADLESS-2", false)],
+            &both,
+        );
+        assert_eq!(s.dash_spot().target, both[0].target);
+        s.follow_primary(&[output("HEADLESS-2", true)], &both[1..]);
+        assert_eq!(s.dash_spot().target, both[1].target);
+        s.follow_primary(
+            &[output("HEADLESS-1", true), output("HEADLESS-2", false)],
+            &both,
+        );
+        assert_eq!(s.dash_spot().target, both[0].target);
+        s.follow_primary(&[output("HEADLESS-1", true)], &[]);
+        assert_eq!(s.dash_spot().target, DisplayTarget::Primary);
     }
 
     #[test]
