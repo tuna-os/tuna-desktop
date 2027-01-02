@@ -32,7 +32,10 @@ FAILED = ("failure", "timed_out", "startup_failure")
 RUNNERS = ("hosted", "self-hosted", "unknown")
 DEFAULT_UPLOAD_NAME = re.compile(r"Run actions/upload-artifact@")
 SLOWEST = 10
-JOB_SCOPES = ("push", "pull_request")  # The scopes report.md lists job by job.
+JOB_SCOPES = ("push", "pull_request", "merge_group")  # The scopes report.md lists job by job.
+QUEUE_SCOPES = ("pull_request", "merge_group")  # The scopes whose per-job queue wait report.md tabulates.
+STEP_SCOPES = ("overall", "pull_request", "merge_group")  # The scopes whose check steps report.md times.
+STEP_JOB = "check"  # The job whose steps are timed: the one ci-gate waits for.
 JOB_ROWS = 40
 
 
@@ -305,6 +308,45 @@ def job_durations(groups):
             for name in sorted(decided)}
 
 
+def job_queue_wait(groups):
+    """Per job name: the spread of its queue wait in seconds, over every
+    execution of it in the runs read. `groups` holds one list of jobs per run."""
+    waits = {}
+    for jobs in groups:
+        for job in jobs:
+            waits.setdefault(job["name"], [])
+            wait = queue_wait(job)
+            if wait is not None:
+                waits[job["name"]].append(wait)
+    return {name: spread(waits[name]) for name in sorted(waits)}
+
+
+def step_durations(groups, job_name=STEP_JOB):
+    """Per step name of `job_name`: the spread of its duration in seconds, one
+    sample a run, read from the run's latest successful attempt of that job. A
+    step name used twice in a job is summed; a skipped or untimed step gives
+    no sample. `groups` holds one list of jobs per run."""
+    samples = {}
+    for jobs in groups:
+        latest = None
+        for job in jobs:
+            if job["name"] != job_name or job.get("conclusion") != "success" or seconds(job) is None:
+                continue
+            attempt = (job.get("run_attempt") or 1, parse_time(job["started_at"]), job["id"])
+            if latest is None or attempt > latest[0]:
+                latest = attempt, job
+        if latest is None:
+            continue
+        per_step = {}
+        for item in latest[1].get("steps") or []:
+            duration = seconds(item)
+            if executed(item) and duration is not None and item.get("name"):
+                per_step[item["name"]] = per_step.get(item["name"], 0) + duration
+        for name, duration in per_step.items():
+            samples.setdefault(name, []).append(duration)
+    return {name: spread(samples[name]) for name in sorted(samples)}
+
+
 def measure(runs, jobs_by_run, hours, patterns):
     """The figures of one scope. `runs` are all its listed runs; `jobs_by_run`
     holds the jobs of those that were sampled and could be read."""
@@ -339,6 +381,8 @@ def measure(runs, jobs_by_run, hours, patterns):
         "peak_is_lower_bound": len(read) < len(runs) or untimed > 0,
         "wall_seconds": spread(walls), "untimed_jobs": untimed,
         "job_durations": job_durations(ran.values()),
+        "job_queue_wait": job_queue_wait(ran.values()),
+        "check_step_seconds": step_durations(ran.values()),
         "failure": {"rate": failed / decided if decided else None, "failed": failed, "decided": decided,
                     "cancelled": conclusions.count("cancelled"),
                     "other": len(completed) - decided - conclusions.count("cancelled")},
@@ -495,6 +539,56 @@ def job_section(before, after):
     return lines
 
 
+def queue_rows(before, after):
+    """The 'Job queue wait' rows of one scope, longest median first."""
+    rows = []
+    for name in before.keys() | after.keys():
+        both = [waits.get(name) for waits in (before, after)]
+        medians = [wait["median"] if wait else None for wait in both]
+        longest = max((median for median in medians if median is not None), default=-1)
+        times = [f"{pair(wait, 60)} ({wait['n']})" if wait and wait["n"] else "n/a" for wait in both]
+        rows.append((-longest, name, [code(name), *times, change(*medians)]))
+    return [cells for _, _, cells in sorted(rows)]
+
+
+def queue_section(before, after):
+    lines = ["", "## Job queue wait"]
+    for scope in QUEUE_SCOPES:
+        sides = [window["scopes"][scope] for window in (before, after)]
+        rows = queue_rows(*(side["job_queue_wait"] for side in sides))
+        read = ", ".join("{} {}/{}".format(label, side["runs"]["sampled"], side["runs"]["total"])
+                         for label, side in zip(("before", "after"), sides))
+        lines += ["", f"### Event: {scope}", "", f"Runs read: {read}.", ""]
+        lines += table(["Job", "Before p50 / p90 min (n)", "After p50 / p90 min (n)", "Change of the p50"],
+                       rows[:JOB_ROWS]) if rows else ["No job started in the runs read."]
+        if len(rows) > JOB_ROWS:
+            lines += ["", f"{len(rows) - JOB_ROWS} more jobs are left out; report.json has them all."]
+    return lines
+
+
+def step_section(before, after):
+    lines = ["", f"## Step durations for {STEP_JOB}"]
+    for scope in STEP_SCOPES:
+        sides = [window["scopes"][scope] for window in (before, after)]
+        steps = [side["check_step_seconds"] for side in sides]
+        rows = []
+        for name in steps[0].keys() | steps[1].keys():
+            both = [found.get(name) for found in steps]
+            medians = [value["median"] if value else None for value in both]
+            slowest = max((median for median in medians if median is not None), default=-1)
+            times = [f"{pair(value)} ({value['n']})" if value else "n/a" for value in both]
+            rows.append((-slowest, name, [code(name), *times, change(*medians)]))
+        read = ", ".join("{} {}/{}".format(label, side["runs"]["sampled"], side["runs"]["total"])
+                         for label, side in zip(("before", "after"), sides))
+        lines += ["", f"### {'Overall' if scope == 'overall' else f'Event: {scope}'}", "", f"Runs read: {read}.", ""]
+        body = [cells for _, _, cells in sorted(rows)]
+        lines += table(["Step", "Before median / p90 s (n)", "After median / p90 s (n)", "Change of the median"],
+                       body[:JOB_ROWS]) if body else [f"No successful `{STEP_JOB}` job in the runs read."]
+        if len(body) > JOB_ROWS:
+            lines += ["", f"{len(body) - JOB_ROWS} more steps are left out; report.json has them all."]
+    return lines
+
+
 DEFINITIONS = """\
 - **(a/b runs)**: a runs supplied the figure's data, of b completed runs created in the window. Unfinished runs are not measured.
 - **Job-minutes per day**: job durations summed over every attempt, divided by the days the window covers. `est.` means scaled up from the sample.
@@ -502,6 +596,8 @@ DEFINITIONS = """\
 - **Jobs per run**: skipped jobs, and jobs cancelled before they got a runner, are not counted here or in any other figure.
 - **Peak concurrent job slots**: the most jobs of this workflow running at once. `≥` marks a lower bound: some runs or job times were not available.
 - **Job queue wait**: from a job's creation to its start, over the jobs of all runs read; p50 is the median. It is not the whole delay of a run: jobs wait in parallel, and time before a job is created is not in it. A job that a partial rerun lists again counts once, from its earliest creation. A job with a missing time or a negative wait is left out, not counted as zero.
+- **Job queue wait** (per job table): the same wait, by job name, over every execution of the job in the runs read; n is the number of executions with a known wait.
+- **Step durations for check**: the executed steps of the `check` job, from start to end, one sample a run from its latest successful attempt; a step name used twice in one job is summed. Skipped steps are left out.
 - **Wall critical path**: first job start to last job end of a run, over every attempt. It is elapsed run time, not a dependency-graph calculation, and includes the wait before a rerun.
 - **Failure rate**: failed, timed-out and startup-failed runs over those plus successful runs, by latest attempt. Cancelled runs are counted separately and never as failures.
 - **Job durations**: only successful jobs are timed, from start to end, and n is the number of runs that gave a time: a run counts once per job name, with its latest successful attempt. A matrix lane's wall is bounded by its slowest leg, so compare the slowest leg, not one leg. Failed/decided counts the job's executions over every attempt: failed, timed-out and startup-failed ones over those plus successful ones.
@@ -543,6 +639,7 @@ def markdown(report):
         lines += table(["Measure", "Before", "After", "Change"],
                        metric_rows(before["scopes"][scope], after["scopes"][scope]))
     lines += job_section(before, after)
+    lines += queue_section(before, after)
     for window in (before, after):
         runs = window["scopes"]["overall"]["runs"]
         lines += ["", f"## {SLOWEST} slowest upload steps, {window['label']} ({runs['sampled']}/{runs['total']} runs)",
@@ -553,6 +650,7 @@ def markdown(report):
                 for row in window["slowest_uploads"]]
         lines += table(["Job", "Step", "Slowest s", "Median s", "Uploads", "Slowest run"], rows) if rows else [
             "No timed upload step in the runs read."]
+    lines += step_section(before, after)
     lines += ["", "## Definitions", "", DEFINITIONS, "", "## Known limitations", "", LIMITATIONS]
     lines += [f"- {note}" for note in report["notes"]]
     return "\n".join(lines) + "\n"

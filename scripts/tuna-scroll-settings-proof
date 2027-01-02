@@ -86,6 +86,8 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
     client_resize::strip_window_rule_output_keeps_a_maximized_floating_window_on_the_output \
     client_resize::strip_window_rule_output_leaves_dialogs_launchers_and_gnome_mode_alone > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
   && grep -q '^test result: ok. 40 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+  && cargo test --locked -p tuna-compositor --lib -- --exact wm_preferences::tests::a_strip_schema_that_cannot_give_window_rules_says_why wm_preferences::tests::the_window_rules_loaded_line_counts_the_rules > "$RUNNER_TEMP/scroll-layout-settings/window-rules-log.log" 2>&1 \
+  && grep -q '^test result: ok\. 2 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules-log.log" \
   && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
   && grep -Eq '^test result: ok\. (2[0-9]|[3-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
   && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
