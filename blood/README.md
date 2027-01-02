@@ -8,9 +8,9 @@ compositor in Rust. The Cargo build, CI and images do not use anything here.
 - `policy/` window policy in Blood, tested without a display and used by both compositors.
 - `compositor/` that policy over wlroots 0.17 through `c/glue.c`.
 - `wayland/` the start of a Smithay replacement: a Wayland server in Blood (wire format, registry,
-  shared memory, surfaces, subsurfaces, xdg-shell, software compositing) with no wlroots or
+  shared memory, surfaces, subsurfaces, xdg-shell, layer-shell, software compositing) with no wlroots or
   libwayland. `c/sys.c` holds the system calls. Its output exists only in memory: there is no input,
-  real display, GPU rendering or layer-shell yet, so the Blood bar doesn't run on it.
+  real display or GPU rendering yet. The Blood bar runs on it.
 - `bar/` a layer-shell top bar with Blood's `ui` library. `c/battery.c` reads UPower over D-Bus.
 - The bar's Activities button talks to the compositor over a Unix socket.
 - `adwaita/` an Adwaita-looking toolkit on Blood's `ui` library, after

@@ -104,7 +104,7 @@ test "the registry lists the globals" {
         s.clients.push(Client.new(-1))
         let registry: [u32; 1] = [2]
         request(mut s, 1, 1, registry)
-        assert sent(s).len() == 7
+        assert sent(s).len() == 8
     }
 }
 
@@ -162,5 +162,45 @@ test "a frame callback fires once after the next frame" {
         s.frame_done(5)
         assert has(sent(s), 12, 0)
         assert s.clients[0].find(12) is Option.None
+    }
+}
+
+test "a top panel is sized to the output and keeps windows below it" {
+    provide { Sys } {
+        let s = connected()
+        bind(mut s, 8, "zwlr_layer_shell_v1", 20)
+        let surface: [u32; 1] = [21]
+        request(mut s, 3, 0, surface)
+        let role = Event.new(20, 0)
+        role.uint(22)
+        role.uint(21)
+        role.uint(0)
+        role.uint(2)
+        role.text("panel")
+        send(mut s, move role)
+        let size: [u32; 2] = [0, 32]
+        request(mut s, 22, 0, size)
+        let anchor: [u32; 1] = [13]
+        request(mut s, 22, 1, anchor)
+        let zone: [u32; 1] = [32]
+        request(mut s, 22, 2, zone)
+        let none: [u32; 0] = []
+        request(mut s, 21, 6, none)
+        assert has(sent(s), 22, 0)
+        s.clients[0].fds.push(Sys.test_memfd(RED, 40960))
+        let pool: [u32; 2] = [23, 40960]
+        request(mut s, 4, 0, pool)
+        let buffer: [u32; 6] = [24, 0, 320, 32, 1280, 0]
+        request(mut s, 23, 0, buffer)
+        let attached: [u32; 3] = [24, 0, 0]
+        request(mut s, 21, 1, attached)
+        request(mut s, 21, 6, none)
+        window(mut s)
+        commit(mut s)
+        attach(mut s, 10)
+        commit(mut s)
+        assert s.desk.wins[0].at.y >= 32
+        s.compose()
+        assert Sys.pixel(s.screen, 319, 31) == RED && Sys.pixel(s.screen, 0, 32) == BACKGROUND
     }
 }

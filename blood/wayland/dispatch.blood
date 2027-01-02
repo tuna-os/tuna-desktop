@@ -16,6 +16,7 @@ priv fn global(name: u32) -> Option<Global> {
         5 => .Some(Global { name: 5, interface: "wl_output", version: 2, kind: .Output }),
         6 => .Some(Global { name: 6, interface: "wl_seat", version: 5, kind: .Seat }),
         7 => .Some(Global { name: 7, interface: "wl_data_device_manager", version: 3, kind: .DataManager }),
+        8 => .Some(Global { name: 8, interface: "zwlr_layer_shell_v1", version: 1, kind: .LayerShell }),
         _ => .None,
     }
 }
@@ -156,6 +157,8 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: A
         }
         .DataSource => { if opcode == 1 { s.clients[ci].remove(object) } }
         .DataDevice => { if opcode == 2 { s.clients[ci].remove(object) } }
+        .LayerShell => { if opcode == 0 { s.get_layer_surface(ci, mut a) } }
+        .LayerSurface => s.layer_surface(ci, o, opcode, mut a),
         .Callback => (),
     }
 }
@@ -169,7 +172,7 @@ priv fn Server.display(mut s: Server, ci: u64, opcode: u32, mut a: Args) {
     }
     if opcode == 1 {
         s.clients[ci].add(id, .Registry, 0)
-        for name in 1..=7u32 {
+        for name in 1..=8u32 {
             let .Some(g) = global(name) else { continue }
             let e = Event.new(id, 0)
             e.uint(g.name)
@@ -269,12 +272,17 @@ priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { Sys } {
         if buffer == 0 {
             s.unmap(ci, key)
             s.set_image(ci, i, 0, 0, 0)
+            s.clients[ci].surfaces[i].configured = false
         } else {
             s.take_buffer(ci, i, buffer)
         }
     }
     for f in s.clients[ci].surfaces[i].next_frames { s.clients[ci].surfaces[i].frames.push(f) }
     s.clients[ci].surfaces[i].next_frames = Vec.new()
+    if s.clients[ci].surfaces[i].panel is Option.Some(panel) {
+        s.commit_panel(ci, i, panel)
+        return
+    }
     let toplevel = s.clients[ci].surfaces[i].toplevel
     if toplevel == 0 { return }
     if !s.clients[ci].surfaces[i].configured {
@@ -340,6 +348,10 @@ pub fn Server.unmap(mut s: Server, ci: u64, key: u64) {
     let .Some(i) = s.clients[ci].surface_at(key) else { return }
     if !s.clients[ci].surfaces[i].mapped { return }
     s.clients[ci].surfaces[i].mapped = false
+    if s.clients[ci].surfaces[i].panel is Option.Some(_) {
+        s.fit_area()
+        return
+    }
     let out: Vec<policy.Effect> = Vec.new()
     s.desk.unmap(key, mut out)
     s.apply(out)
@@ -523,9 +535,113 @@ priv fn Server.xdg_surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: A
     }
 }
 
+priv fn Server.get_layer_surface(mut s: Server, ci: u64, mut a: Args) {
+    let id = a.uint()
+    let surface = a.uint()
+    let _output = a.uint()
+    let layer = a.uint()
+    let .Some(o) = s.clients[ci].find(surface) else { return }
+    if o.kind != .Surface || layer > 3 {
+        s.clients[ci].fail(id, 0, "bad layer surface")
+        return
+    }
+    s.clients[ci].add(id, .LayerSurface, o.link)
+    if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+        s.clients[ci].surfaces[i].panel = .Some(Panel { object: id, layer })
+    }
+}
+
+priv fn Server.layer_surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args) {
+    if opcode == 7 {
+        s.unmap(ci, o.link)
+        if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+            s.clients[ci].surfaces[i].panel = .None
+            s.clients[ci].surfaces[i].configured = false
+        }
+        s.clients[ci].remove(o.id)
+        return
+    }
+    let .Some(i) = s.clients[ci].surface_at(o.link) else { return }
+    let .Some(panel) = s.clients[ci].surfaces[i].panel else { return }
+    let next = panel
+    if opcode == 0 {
+        next.w = a.uint().cast_signed()
+        next.h = a.uint().cast_signed()
+    }
+    if opcode == 1 { next.anchor = a.uint() }
+    if opcode == 2 { next.zone = a.int() }
+    s.clients[ci].surfaces[i].panel = .Some(next)
+}
+
+/// One side of the output for a panel of this length: stretched or centred unless anchored.
+priv fn along(anchored_low: bool, anchored_high: bool, length: i32, whole: i32) -> i32 {
+    if anchored_low && !anchored_high { return 0 }
+    if anchored_high && !anchored_low { return whole - length }
+    (whole - length) / 2
+}
+
+priv fn Server.commit_panel(mut s: Server, ci: u64, i: u64, panel: Panel) {
+    let top = (panel.anchor & 1) != 0
+    let bottom = (panel.anchor & 2) != 0
+    let left = (panel.anchor & 4) != 0
+    let right = (panel.anchor & 8) != 0
+    if !s.clients[ci].surfaces[i].configured {
+        // A size of 0 asks to span the output between two anchors.
+        let w = if panel.w > 0 { panel.w } else { s.width }
+        let h = if panel.h > 0 { panel.h } else { s.height }
+        let words: [u32; 3] = [s.tick_serial(), w.cast_unsigned(), h.cast_unsigned()]
+        s.clients[ci].event(panel.object, 0, words)
+        s.clients[ci].surfaces[i].configured = true
+        return
+    }
+    if s.clients[ci].surfaces[i].image == 0 { return }
+    s.clients[ci].surfaces[i].x = along(left, right, s.clients[ci].surfaces[i].w, s.width)
+    s.clients[ci].surfaces[i].y = along(top, bottom, s.clients[ci].surfaces[i].h, s.height)
+    if !s.clients[ci].surfaces[i].mapped {
+        s.clients[ci].surfaces[i].mapped = true
+        s.fit_area()
+    }
+}
+
+/// Gives the window policy what the panels leave free.
+priv fn Server.fit_area(mut s: Server) {
+    let x = 0i32
+    let y = 0i32
+    let w = s.width
+    let h = s.height
+    for c in s.clients {
+        for surface in c.surfaces {
+            if !surface.mapped { continue }
+            let .Some(panel) = surface.panel else { continue }
+            if panel.zone <= 0 { continue }
+            let zone = if panel.zone > s.height { s.height } else { panel.zone }
+            let edges = panel.anchor
+            // A zone counts on an edge the panel is against and does not also oppose.
+            if (edges & 3) == 1 { y += zone; h -= zone }
+            else if (edges & 3) == 2 { h -= zone }
+            else if (edges & 12) == 4 { x += zone; w -= zone }
+            else if (edges & 12) == 8 { w -= zone }
+        }
+    }
+    s.desk.set_area(policy.Rect { x, y, w, h })
+}
+
+priv fn Server.draw_panels(s: Server, above: bool) needs { Sys } {
+    for layer in 0..4u32 {
+        if (layer >= 2) != above { continue }
+        for c in s.clients {
+            for surface in c.surfaces {
+                let .Some(panel) = surface.panel else { continue }
+                if surface.mapped && panel.layer == layer { s.draw(c, surface.key, surface.x, surface.y, 0) }
+            }
+        }
+    }
+}
+
 /// Draws every window, bottom to top, each with its subsurfaces.
 pub fn Server.compose(mut s: Server) needs { Sys } {
     Sys.fill(s.screen, 0, 0, s.width, s.height, BACKGROUND)
+    s.draw_panels(false)
     for w in s.desk.wins {
         for c in s.clients {
             let .Some(i) = c.surface_at(w.id) else { continue }
@@ -533,6 +649,7 @@ pub fn Server.compose(mut s: Server) needs { Sys } {
             s.draw(c, w.id, at.x - at.geometry.x, at.y - at.geometry.y, 0)
         }
     }
+    s.draw_panels(true)
 }
 
 priv fn Server.draw(s: Server, c: Client, key: u64, x: i32, y: i32, depth: u32) needs { Sys } {
