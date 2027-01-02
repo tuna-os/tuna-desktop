@@ -19165,6 +19165,40 @@ mod client_resize {
         sync_client(&mut f.comp, conn, queue, client);
     }
 
+    /// A fixed-size client (Switchblade pins 750x460) that names itself by app
+    /// id at its first commit opens floating under `open-floating`, and stays
+    /// there once it draws.
+    #[test]
+    fn strip_window_rule_opens_a_fixed_size_app_id_client_floating() {
+        for pinned in [true, false] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            set_rules(
+                &mut f,
+                "[{'app-id': <'switchblade'>, 'open-floating': <true>}]",
+            );
+            let (conn, mut queue, mut client) = open_late(&mut f, |toplevel| {
+                toplevel.set_title("Switchblade".to_owned());
+                toplevel.set_app_id("switchblade".to_owned());
+                if pinned {
+                    toplevel.set_min_size(750, 460);
+                    toplevel.set_max_size(750, 460);
+                }
+            });
+            let id = id_of(&f, "Switchblade");
+            assert!(floats(&f, id), "pinned {pinned}");
+            draw(&mut f.comp, &conn, &mut queue, &mut client, (750, 460));
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            assert!(floats(&f, id), "pinned {pinned}: drawn");
+            assert_eq!(
+                f.manager.window_layout(id),
+                Some(WindowLayout::Floating),
+                "pinned {pinned}"
+            );
+        }
+    }
+
     #[test]
     fn strip_window_rule_opens_by_an_app_id_sent_before_the_first_commit() {
         let mut f = layout_windows();
