@@ -562,7 +562,16 @@ strip() {
 strip FocusColumnRight      # also FocusColumnLeft, MoveColumnLeft, MoveColumnRight
 strip SetColumnWidth 800    # logical pixels
 strip GetLayout
+strip RunAction org.tuna.shell.strip.keybindings toggle-full-width
 ```
+
+`RunAction(schema, key)` runs any of the 86 bindings of
+`org.tuna.shell.strip.keybindings` by its key name, as its chord would in
+scroll mode, wherever you have bound it or with no chord at all. It answers
+`()` once the binding ran; it does not say whether anything changed. A drift
+key slides the view one step, as there is no key held to keep it going. Only
+that schema is known so far: the Tuna Shell keys and the Mosaic chords are
+not yet reachable this way ([#4137](https://github.com/tuna-os/tuna-desktop/issues/4137)).
 
 An action answers `(true,)` when it changed the focus, the order of the
 columns or a width. It answers `(false,)` when it changed none of them: at the
@@ -585,6 +594,9 @@ A refused call fails with one of these errors, named
 
 - `Disabled`: the key is off.
 - `Locked`: the session is locked.
+- `UnknownAction`: `RunAction` names a schema or key that has no action.
+- `WrongLayout`: `RunAction` names a scrolling binding while the session is
+  in another layout.
 - `NotAllowed`: the caller is a Flatpak or Snap app or another user's program,
   or the compositor could not identify it in time.
 - `TooBusy`: more than 20 calls in a second from one connection.

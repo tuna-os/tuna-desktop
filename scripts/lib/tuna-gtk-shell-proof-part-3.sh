@@ -3942,12 +3942,27 @@ strip_layout_is() {
         jq -e --argjson probe "$strip_probe" --argjson parent "$strip_parent" "$1" >/dev/null ||
         fail G-SCROLL-SCRIPTING "$2: GetLayout answered $strip_answer"
 }
+# RunAction runs a binding by its key name, as its chord does.
+strip_run() {
+    strip_answer="$(strip_call RunAction org.tuna.shell.strip.keybindings "$1")" || true
+    [ "$strip_answer" = "()" ] ||
+        fail G-SCROLL-SCRIPTING "RunAction $1 answered $strip_answer, not ()"
+}
+strip_run_refused() {
+    strip_answer="$(strip_call RunAction "$1" "$2")" || true
+    case $strip_answer in *"org.tuna.Shell.Strip.Error.$3"*) true ;; *)
+        fail G-SCROLL-SCRIPTING "RunAction $2 answered $strip_answer, not $3" ;;
+    esac
+}
 strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
     fail G-SCROLL-SCRIPTING "GetLayout with the key off answered $strip_answer, not Disabled"
 tuna_gsettings_set org.tuna.shell.strip scripting true
 strip_answers "('null',)" ||
     fail G-SCROLL-SCRIPTING "GetLayout with the key on, outside scroll mode, answered $strip_answer, not null"
 strip_do false FocusColumnLeft
+strip_run_refused org.tuna.shell.strip.keybindings focus-column-left WrongLayout
+strip_run_refused org.tuna.shell.strip.keybindings no-such-key UnknownAction
+strip_run_refused org.tuna.shell.keybindings open-agent UnknownAction
 tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll mode for scripts" ||
     fail G-SCROLL-SCRIPTING "layout-mode scrolling did not enter scroll mode"
@@ -3967,6 +3982,10 @@ cstate ".focused == $strip_parent" "script focused the parent" ||
     fail G-SCROLL-SCRIPTING "the session's focus did not follow FocusColumnLeft"
 strip_do true FocusColumnRight
 strip_layout_is '.columns[.focused_column].windows == [$probe]' "FocusColumnRight did not focus the probe"
+strip_run focus-column-left
+strip_layout_is '.columns[.focused_column].windows | index($parent) != null' "RunAction focus-column-left did not focus the parent"
+strip_run focus-column-right
+strip_layout_is '.columns[.focused_column].windows == [$probe]' "RunAction focus-column-right did not focus the probe"
 strip_do true MoveColumnLeft
 strip_layout_is '.columns[.focused_column].windows == [$probe] and
     (.columns[.focused_column + 1].windows | index($parent)) != null' "MoveColumnLeft did not move the probe"

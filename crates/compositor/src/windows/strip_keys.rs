@@ -452,6 +452,14 @@ pub(crate) fn strip_keybinding_defaults(
     KEYS.into_iter().map(|(name, _, defaults)| (name, defaults))
 }
 
+/// The action the key `name` of `org.tuna.shell.strip.keybindings` makes,
+/// whatever it is bound to.
+pub(super) fn action_named(name: &str) -> Option<StripAction> {
+    KEYS.iter()
+        .find(|(key, ..)| *key == name)
+        .map(|(_, action, _)| *action)
+}
+
 /// The keysyms one key press gives.
 pub(super) struct PressedKey {
     /// The unmodified ones.
@@ -682,6 +690,38 @@ mod tests {
                 "{b:?} is bound twice"
             );
         }
+    }
+
+    /// The key names of the shipped `org.tuna.shell.strip.keybindings`.
+    fn shipped_strip_keys() -> Vec<String> {
+        let xml = include_str!("../../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let start = xml
+            .find("<schema id=\"org.tuna.shell.strip.keybindings\"")
+            .expect("the schema ships");
+        let section = &xml[start..];
+        let section = &section[..section.find("</schema>").unwrap()];
+        section
+            .split("<key name=\"")
+            .skip(1)
+            .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn every_shipped_key_names_an_action() {
+        let keys = shipped_strip_keys();
+        assert_eq!(keys.len(), KEYS.len());
+        for key in &keys {
+            assert!(action_named(key).is_some(), "{key} names no action");
+        }
+        assert_eq!(
+            action_named("focus-column-left"),
+            Some(StripAction::FocusColumn(-1))
+        );
+        assert_eq!(action_named("close-window"), Some(StripAction::CloseWindow));
+        assert_eq!(action_named("no-such-key"), None);
+        // A binding's chord does not name it.
+        assert_eq!(action_named("<Super>Left"), None);
     }
 
     #[test]
