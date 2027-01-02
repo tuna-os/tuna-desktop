@@ -1,0 +1,47 @@
+namespace settings.settings_tests
+
+/// Draws `s` headless, presses the middle of the control `id`, and applies what it sends.
+priv fn press(s: settings.State, id: ui.Id) -> (settings.State, bool) {
+    let w = ui.Scene.open<settings.Msg>(256, 860.0, 560.0)
+    let sh = ui.Window.headless(.Dark)
+    let state = s
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, settings.draw)
+    let .Some(at) = w.rect_of(id) else { return (state, false) }
+    let x = at.x + at.w * 0.5
+    let y = at.y + at.h * 0.5
+    w.input_with(mut state, .Down { x, y }, settings.draw, settings.on)
+    let _ = w.step_with(state, mut sh, ui.OutlineText {}, settings.draw)
+    w.input_with(mut state, .Up { x, y }, settings.draw, settings.on)
+    (state, true)
+}
+
+priv fn content(page: str) -> ui.Id {
+    ui.key("window").child("split").child("content").child(page).child("center").child("clamp")
+}
+
+test "pressing the dark style row turns the light style on" {
+    let id = content("appearance").child("style").child("card").child("dark")
+    let (after, found) = press(settings.State {}, id)
+    assert found && !after.dark
+}
+
+test "pressing an accent dot picks that accent" {
+    let id = content("appearance").child("accent").child("card").child("dots").child("Purple")
+    let (after, found) = press(settings.State {}, id)
+    assert found && after.accent == .Purple
+}
+
+test "the sidebar changes the page" {
+    let id = ui.key("window").child("split").child("sidebar").child("widgets")
+    let (after, found) = press(settings.State {}, id)
+    assert found && after.page == .Widgets
+}
+
+test "a button row and a push button both send their message" {
+    let row = content("widgets").child("rows").child("card").child("button")
+    let (once, found) = press(settings.State { page: .Widgets }, row)
+    assert found && once.presses == 1
+    let push = content("widgets").child("buttons").child("card").child("styles").child("suggested")
+    let (twice, also) = press(once, push)
+    assert also && twice.presses == 2
+}

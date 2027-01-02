@@ -1,0 +1,121 @@
+/// Colours and metrics from libadwaita's stylesheet, by way of hanthor/rune-adwaita `style.rs`.
+namespace adwaita
+
+/// The system accent colours (`AdwAccentColor`), in the order GNOME Settings shows them.
+@derive(Copy, Eq) pub enum Accent { Blue, Teal, Green, Yellow, Orange, Red, Pink, Purple, Slate }
+
+pub const ACCENTS: [Accent; 9] = [.Blue, .Teal, .Green, .Yellow, .Orange, .Red, .Pink, .Purple, .Slate]
+
+/// The background colour of an accent, the same in light and dark.
+pub fn Accent.rgb(a: Accent) -> u32 {
+    match a {
+        .Blue => 0x3584e4,
+        .Teal => 0x2190a4,
+        .Green => 0x3a944a,
+        .Yellow => 0xc88800,
+        .Orange => 0xed5b00,
+        .Red => 0xe62d42,
+        .Pink => 0xd56199,
+        .Purple => 0x9141ac,
+        .Slate => 0x6f8396,
+    }
+}
+
+/// The accent as text on the window: libadwaita clamps its Oklab lightness; these are the results.
+pub fn Accent.text_rgb(a: Accent, dark: bool) -> u32 {
+    match a {
+        .Blue => if dark { 0x81d0ff } else { 0x0461be },
+        .Teal => if dark { 0x7bdff4 } else { 0x007184 },
+        .Green => if dark { 0x8de698 } else { 0x15772e },
+        .Yellow => if dark { 0xffc057 } else { 0x905300 },
+        .Orange => if dark { 0xff9c5b } else { 0xb62200 },
+        .Red => if dark { 0xff888c } else { 0xc00023 },
+        .Pink => if dark { 0xffa0d8 } else { 0xa2326c },
+        .Purple => if dark { 0xfba7ff } else { 0x8939a4 },
+        .Slate => if dark { 0xbbd1e5 } else { 0x526678 },
+    }
+}
+
+pub fn Accent.name(a: Accent) -> str {
+    match a {
+        .Blue => "Blue",
+        .Teal => "Teal",
+        .Green => "Green",
+        .Yellow => "Yellow",
+        .Orange => "Orange",
+        .Red => "Red",
+        .Pink => "Pink",
+        .Purple => "Purple",
+        .Slate => "Slate",
+    }
+}
+
+pub const BUTTON_RADIUS: f32 = 9.0
+pub const CARD_RADIUS: f32 = 12.0
+pub const HEADER_HEIGHT: f32 = 46.0
+/// The width preference groups are clamped to (`AdwPreferencesPage`).
+pub const PAGE_CLAMP: f32 = 600.0
+/// GNOME's interface font is 11 pt, which is 14.67 px at 96 dpi.
+pub const BODY: f32 = 14.67
+pub const SMALLER: f32 = 12.22
+pub const TITLE_2: f32 = 19.95
+
+/// The resolved look for one frame.
+@derive(Copy)
+pub struct Look {
+    pub dark: bool
+    pub accent: Accent
+    pub window_bg: ui.Color
+    pub sidebar_bg: ui.Color
+    /// The text colour before its opacity: white in dark, near black in light.
+    pub ink: ui.Color
+    pub ink_alpha: f32
+    pub fg: ui.Color
+    pub dimmed: ui.Color
+    pub card_bg: ui.Color
+    /// Lines between the rows of a card.
+    pub separator: ui.Color
+    pub accent_bg: ui.Color
+    pub accent_fg: ui.Color
+    pub accent_text: ui.Color
+    pub destructive: ui.Color
+}
+
+priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// The look for a light or dark style with this accent.
+///
+/// libadwaita mixes translucent colours in sRGB, and `ui` blends in linear light, so every
+/// translucent colour is mixed here, over the surface it sits on, and drawn solid.
+pub fn Look.new(dark: bool, accent: Accent) -> Look {
+    let ink = hex(if dark { 0xffffff } else { 0x000006 })
+    let ink_alpha: f32 = if dark { 1.0 } else { 0.8 }
+    let window_bg = hex(if dark { 0x222226 } else { 0xfafafb })
+    // libadwaita's card is white at 8% over the window in dark.
+    let card_bg = hex(if dark { 0x343437 } else { 0xffffff })
+    Look {
+        dark
+        accent
+        window_bg
+        sidebar_bg: hex(if dark { 0x2e2e32 } else { 0xebebed })
+        ink
+        ink_alpha
+        fg: ui.Color.over_srgb(window_bg, ink, ink_alpha)
+        dimmed: ui.Color.over_srgb(card_bg, ink, ink_alpha * 0.55)
+        card_bg
+        separator: hex(if dark { 0x222225 } else { 0xe9e9ea })
+        accent_bg: hex(accent.rgb())
+        accent_fg: hex(0xffffff)
+        accent_text: hex(accent.text_rgb(dark))
+        destructive: hex(if dark { 0xff938c } else { 0xc30000 })
+    }
+}
+
+/// `color-mix(in srgb, currentColor N%, transparent)` over `bg`, as libadwaita tints buttons
+/// and troughs.
+pub fn Look.tint(l: Look, bg: ui.Color, amount: f32) -> ui.Color {
+    ui.Color.over_srgb(bg, l.ink, l.ink_alpha * amount)
+}
+
+/// The matching theme for the widgets Blood's own kit draws.
+pub fn Look.theme(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
