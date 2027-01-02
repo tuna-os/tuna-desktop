@@ -200,6 +200,7 @@ class Run(unittest.TestCase):
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_remote_keysym=lambda lane: ['types: failed'],
                     run_remote_touch=lambda lane: ['touches: failed'],
+                    run_remote_clipboard=lambda lane: ['remote-to-local: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
                     run_scale_mixed=lambda lane: [],
@@ -218,19 +219,20 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-31], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-30], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-29], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-28], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
-        self.assertEqual(recorded[-27], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
-        self.assertEqual(recorded[-26], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
-        self.assertEqual(recorded[-25], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
-        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
-        self.assertEqual(recorded[-23], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
-        self.assertEqual(recorded[-22], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
-        self.assertEqual(recorded[-21], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-20], ('V-REMOTE-KEYSYM', False, 'types: failed'))
-        self.assertEqual(recorded[-19], ('V-REMOTE-TOUCH', False, 'touches: failed'))
+        self.assertEqual(recorded[-32], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-31], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-30], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-29], ('V-CAPTURE-CAST-PIXELS', False, 'frame: failed'))
+        self.assertEqual(recorded[-28], ('V-CAPTURE-CAST-MONITOR', False, 'frame: monitor failed'))
+        self.assertEqual(recorded[-27], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-26], ('V-CAPTURE-SCREENSHOT-MULTI', False, 'right: failed'))
+        self.assertEqual(recorded[-25], ('V-CAPTURE-SCREENSHOT-POINTER', False, 'pointer: failed'))
+        self.assertEqual(recorded[-24], ('V-CAPTURE-SCREENCAST', False, 'screencast: failed'))
+        self.assertEqual(recorded[-23], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
+        self.assertEqual(recorded[-22], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-21], ('V-REMOTE-KEYSYM', False, 'types: failed'))
+        self.assertEqual(recorded[-20], ('V-REMOTE-TOUCH', False, 'touches: failed'))
+        self.assertEqual(recorded[-19], ('V-REMOTE-CLIPBOARD', False, 'remote-to-local: failed'))
         self.assertEqual(recorded[-18][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-17], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
         self.assertEqual(recorded[-16][0:2], ('V-SCALE-MIXED', True))
@@ -6342,6 +6344,269 @@ class RemoteTouch(unittest.TestCase):
             state = json.loads(probe['scale_client_path']('wayland', '0' * 16).read_text())
         self.assertEqual(state['touches'], [['begin', 90.0, 60.0], ['cancel', None, None]])
         self.assertTrue(state['touch_seat'])
+
+
+class ClipboardGuest(RemoteGuest):
+    """RemoteGuest for one clipboard caller and a GTK 4 window that copies and
+    pastes on real `c` and `v`: the session's selection is what the window
+    pastes until the window copies, and nothing once the session is closed."""
+    def __init__(self, clock, fault=None):
+        super().__init__(clock, fault)
+        self.copied, self.pasted, self.presses, self.closed = None, [], 0, False
+        self.remote_owns, self.key, self.window_up = False, None, False
+
+    @property
+    def remote_text(self):
+        return app.CLIPBOARD_TEXT.format(self.consumer)
+
+    def reply(self, response):
+        value = self.clients[self.asking]
+        value.update(response=response, stage='injecting', clipboard_enabled=self.fault != 'no clipboard',
+                     devices=3 if self.fault == 'pointer too' else 1)
+        self.asking = None
+
+    def keys(self, *codes):
+        if self.asking:
+            return super().keys(*codes)
+        code, = codes
+        assert self.focused_window and not self.locked, code
+        value = self.clients[self.consumer]
+        self.presses += 1
+        if code == 'c':
+            self.copied = f'tuna-vm wayland {self.key} {self.presses}'
+            self.remote_owns = False
+            if self.fault != 'no owner change' and not self.closed:
+                value['owners'].append({'mime_types': [app.CLIPBOARD_MIME, 'text/plain'],
+                                        'session_is_owner': self.fault == 'session owns'})
+        elif self.remote_owns and (not self.closed or self.fault == 'replaced after close'):
+            if self.fault == 'no transfer':
+                return
+            value['transfers'].append({'mime': app.CLIPBOARD_MIME, 'serial': 7})
+            value['served'].append({'serial': 7, 'mime': app.CLIPBOARD_MIME, 'ok': self.fault != 'write failed',
+                                    'error': 'broken pipe' if self.fault == 'write failed' else None})
+            self.pasted.append('other' if self.fault == 'wrong text' else self.remote_text)
+        else:
+            if self.fault == 'transfer after close' and self.closed:
+                value['transfers'].append({'mime': app.CLIPBOARD_MIME, 'serial': 8})
+            self.pasted.append(self.copied)
+
+    def probe(self):
+        error = app.DBUS_ERROR + ('ServiceUnknown' if self.fault == 'portal gone' else 'AccessDenied')
+        answers = dict.fromkeys(app.CLIPBOARD_CALLS, error)
+        if self.fault == 'accepted after close':
+            answers['SelectionWrite'] = None
+        if self.fault == 'replaced after close':
+            answers['SetSelection'] = None
+            self.remote_owns = True
+        return {'probe': answers}
+
+    def run(self, action, *args, timeout=60):
+        value = self.clients.get(args[0]) if args else None
+        if action == 'app-x11-app-start':
+            self.key, self.window_up = args[1], True
+            return {'window': {'id': 7, 'rect': [100, 100, 360, 240]}}
+        if action == 'app-x11-app-state':
+            return {'client': {'copied': self.copied, 'pasted': list(self.pasted)},
+                    'window': {'id': 7, 'rect': [100, 100, 360, 240]},
+                    'scene': {'focused': 7 if self.focused_window and not self.asking else 1}}
+        if action == 'app-x11-app-stop':
+            self.window_up = False
+            return {}
+        if action == 'app-screencast-clipboard':
+            super().run('app-screencast-remote', *args)
+            value = self.clients[args[0]]
+            value.update(route='clipboard', owners=[], transfers=[], served=[], session_closed=False)
+            return {}
+        if action == 'app-screencast-state':
+            return copy.deepcopy(value)
+        if action == 'app-screencast-inject':  # SetSelection
+            refused = None if self.fault != 'offer refused' else app.DBUS_ERROR + 'AccessDenied'
+            self.remote_owns = refused is None
+            if self.remote_owns:
+                value['owners'].append({'mime_types': [app.CLIPBOARD_MIME], 'session_is_owner': True})
+            return {'offer': {'SetSelection': refused}}
+        if action == 'app-screencast-read':
+            text = self.copied[:-1] if self.fault == 'truncated read' else self.copied
+            if self.fault == 'read refused':
+                return {'read': {'SelectionRead': app.DBUS_ERROR + 'AccessDenied', 'text': None}}
+            return {'read': {'SelectionRead': None, 'text': text}}
+        if action == 'app-screencast-probe':
+            return self.probe()
+        if action == 'app-screencast-close-session':
+            self.closed = True
+            return {}
+        return super().run(action, *args, timeout=timeout)
+
+
+class RemoteClipboard(unittest.TestCase):
+    """V-REMOTE-CLIPBOARD: a consented session's clipboard moves text both ways."""
+    SOURCE = CaptureLock.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ClipboardGuest(clock, fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_remote_clipboard()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/remote-clipboard.json').read_text())
+        return failures, evidence, guest
+
+    def test_text_moves_both_ways_and_a_closed_session_changes_nothing(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.CLIPBOARD_CASES])
+        self.assertEqual(evidence['remote-to-local']['pasted'], [guest.remote_text])
+        self.assertEqual(evidence['local-to-remote']['attempt']['text'], evidence['local-to-remote']['copied'])
+        self.assertEqual(evidence['local-to-remote']['owner']['session_is_owner'], False)
+        self.assertEqual(evidence['closed-refuses']['pasted'], [guest.copied])
+        self.assertEqual(evidence['cleanup'], [])
+        self.assertEqual((guest.clients, guest.asking, guest.window_up), ({}, None, False))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('unpackaged', 'granted', 'the provider is not the installed'),
+                ('switch stuck', 'granted', 'never switched on'),
+                ('no clipboard', 'granted', 'clipboard_enabled False'),
+                ('pointer too', 'granted', 'devices 3'),
+                ('offer refused', 'remote-to-local', 'the portal refused SetSelection'),
+                ('no transfer', 'remote-to-local', 'never finished'),
+                ('wrong text', 'remote-to-local', 'the window pasted'),
+                ('write failed', 'remote-to-local', 'SelectionWriteDone ended as'),
+                ('no owner change', 'local-to-remote', 'SelectionOwnerChanged'),
+                ('session owns', 'local-to-remote', 'another owner'),
+                ('read refused', 'local-to-remote', 'SelectionRead returned'),
+                ('truncated read', 'local-to-remote', 'SelectionRead returned'),
+                ('accepted after close', 'closed-refuses', 'did not refuse SelectionWrite'),
+                ('portal gone', 'closed-refuses', 'did not refuse'),
+                ('replaced after close', 'closed-refuses', 'did not refuse SetSelection'),
+                ('transfer after close', 'closed-refuses', 'asked a closed session')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                at = app.CLIPBOARD_CASES.index(case)
+                self.assertEqual([rows[name]['result'] for name in app.CLIPBOARD_CASES],
+                                 ['passed'] * at + ['failed'] + ['unmeasured'] * (3 - at))
+                self.assertTrue(failures)
+                self.assertIn(f'remote-clipboard-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.asking, guest.window_up), ({}, None, False))
+
+    def test_the_caller_asks_for_the_clipboard_before_start_and_answers_each_transfer(self):
+        calls, handlers, pipes = [], {}, {}
+        failure = type('Error', (Exception,), {})
+        session = '/session'
+        answers = {'CreateSession': (0, {'session_handle': session}), 'SelectDevices': (0, {}),
+                   'Start': (0, {'devices': 1, 'clipboard_enabled': True})}
+
+        class Fds:
+            def get(self, index):
+                return index
+
+        class Bus:
+            def signal_subscribe(self, _sender, _interface, signal_name, *args):
+                handlers[signal_name] = args[-2]
+                calls.append(('subscribe', signal_name, args[-4]))  # the session it is limited to
+
+            def closed(self):
+                return any(call[:2] == ('Close', 'Session') for call in calls)
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                return mock.Mock(unpack=lambda: ('/request/' + method,))
+
+            def call_with_unix_fd_list_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, interface.rsplit('.', 1)[1], arguments))
+                if self.closed():
+                    raise failure('Invalid session')
+                if method == 'SelectionWrite':
+                    pipes['written'], write = os.pipe()
+                    return mock.Mock(unpack=lambda: (write,)), Fds()
+                if method == 'SelectionRead':
+                    read, write = os.pipe()
+                    os.write(write, b'from the window')
+                    os.close(write)
+                    return mock.Mock(unpack=lambda: (read,)), Fds()
+                return mock.Mock(unpack=lambda: ()), Fds()
+
+        phase = [0]
+
+        def event(name, *values):
+            handlers[name](None, None, None, None, None, mock.Mock(unpack=lambda: (session, *values)), None)
+
+        def iteration(_block):
+            state = json.loads(path.read_text())
+            if state['error']:
+                handlers['term']()
+            elif state['stage'] != 'injecting':
+                if calls[-1][0] in answers:
+                    handlers['Response'](None, None, '/request/' + calls[-1][0], None, None,
+                                         mock.Mock(unpack=lambda: answers[calls[-1][0]]), None)
+            elif phase[0] == 0:
+                handlers['usr1']()
+                phase[0] = 1
+            elif phase[0] == 1 and len(state['attempts']) == 1:
+                event('SelectionOwnerChanged', {'mime_types': [app.CLIPBOARD_MIME], 'session_is_owner': False})
+                event('SelectionTransfer', app.CLIPBOARD_MIME, 5)
+                phase[0] = 2
+            elif phase[0] == 2 and state['served']:
+                handlers['read']()
+                phase[0] = 3
+            elif phase[0] == 3 and len(state['attempts']) == 2:
+                handlers['usr2']()
+                phase[0] = 4
+            elif phase[0] == 4 and state['session_closed']:
+                handlers['probe']()
+                phase[0] = 5
+            elif phase[0] == 5 and len(state['attempts']) == 3:
+                handlers['term']()
+
+        glib = mock.Mock(Error=failure, Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        gio.DBusError.get_remote_error.return_value = app.DBUS_ERROR + 'AccessDenied'
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        names = {signal.SIGUSR1: 'usr1', signal.SIGUSR2: 'usr2', signal.SIGTERM: 'term',
+                 signal.SIGRTMIN: 'read', signal.SIGRTMIN + 1: 'probe'}
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal',
+                           side_effect=lambda number, handler: handlers.update({names[number]: handler})):
+            probe.update(RUNTIME=Path(runtime))
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16, remote='clipboard')
+            state = json.loads(path.read_text())
+        self.assertIsNone(state['error'])
+        order = [call[0] for call in calls if call[0] in ('CreateSession', 'SelectDevices', 'RequestClipboard', 'Start')]
+        self.assertEqual(order, ['CreateSession', 'SelectDevices', 'RequestClipboard', 'Start'])
+        self.assertEqual(next(call for call in calls if call[0] == 'SelectDevices')[2][1]['types'], 1)
+        self.assertEqual([call for call in calls if call[0] == 'subscribe' and call[1].startswith('Selection')],
+                         [('subscribe', 'SelectionOwnerChanged', session), ('subscribe', 'SelectionTransfer', session)])
+        self.assertEqual(next(call for call in calls if call[0] == 'RequestClipboard')[2], (session, {}))
+        self.assertNotIn('ConnectToEIS', [call[0] for call in calls])
+        self.assertEqual((state['response'], state['devices'], state['clipboard_enabled']), (0, 1, True))
+        self.assertEqual(os.read(pipes['written'], 100).decode(), app.CLIPBOARD_TEXT.format('0' * 16))
+        done = next(call for call in calls if call[0] == 'SelectionWriteDone')
+        self.assertEqual(done[2], (session, 5, True))
+        self.assertEqual(state['served'], [{'serial': 5, 'mime': app.CLIPBOARD_MIME, 'ok': True, 'error': None}])
+        self.assertEqual(state['owners'], [{'mime_types': [app.CLIPBOARD_MIME], 'session_is_owner': False}])
+        self.assertEqual(state['attempts'], [
+            {'offer': {'SetSelection': None}},
+            {'read': {'SelectionRead': None, 'text': 'from the window'}},
+            {'probe': dict.fromkeys(app.CLIPBOARD_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
+        offered = next(call for call in calls if call[0] == 'SetSelection')
+        self.assertEqual(offered[2][1]['mime_types'], [app.CLIPBOARD_MIME])
+        os.close(pipes['written'])
+
+    def test_a_replaced_clipboard_after_close_is_caught_by_the_window_too(self):
+        _, evidence, _ = self.play('replaced after close')
+        reason = {row['case']: row['reason'] for row in evidence['cases']}['closed-refuses']
+        self.assertIn('the window pasted', reason)
 
 
 class CloudDriveGuest:
