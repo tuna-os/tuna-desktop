@@ -1,0 +1,160 @@
+/// Window policy: where windows go, which one has focus, and what keys do. It only returns
+/// effects, so it is tested without a display.
+namespace compositor
+
+@derive(Copy, Eq, Show)
+pub struct Rect { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
+
+@derive(Copy, Eq, Show)
+pub struct Win { id: u64, at: Rect }
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Place { id: u64, at: Rect }
+    Focus { id: u64 }
+    Close { id: u64 }
+    Terminal
+    Quit
+}
+
+pub const CMD_OVERVIEW: i32 = 1
+
+pub const SHIFT: u32 = 1
+pub const ALT: u32 = 8
+pub const SUPER: u32 = 64
+
+pub const KEY_RETURN: u32 = 0xff0d
+pub const KEY_TAB: u32 = 0xff09
+pub const KEY_ESCAPE: u32 = 0xff1b
+pub const KEY_Q: u32 = 0x71
+pub const KEY_E: u32 = 0x65
+pub const KEY_O: u32 = 0x6f
+
+/// Windows in stacking order: the last one is on top and has focus.
+pub struct Desk {
+    wins: Vec<Win>
+    area: Rect
+    overview: bool
+    placed: u64
+}
+
+pub fn Desk.new() -> Desk {
+    Desk { wins: Vec.new(), area: Rect { w: 1280, h: 800 }, overview: false, placed: 0 }
+}
+
+pub fn Desk.focused(d: Desk) -> u64 {
+    if d.wins.len() == 0 { 0u64 } else { d.wins[d.wins.len() - 1].id }
+}
+
+pub fn Desk.map(mut d: Desk, id: u64, w: i32, h: i32, mut out: Vec<Effect>) {
+    let width = if w <= 0 || w > d.area.w { d.area.w * 2 / 3 } else { w }
+    let height = if h <= 0 || h > d.area.h { d.area.h * 2 / 3 } else { h }
+    // Cascade: each new window starts 32 points down and right of the one before.
+    let step = (d.placed % 6).to_i32() * 32
+    d.placed += 1
+    let at = Rect {
+        x: d.area.x + (d.area.w - width) / 2 - 80 + step
+        y: d.area.y + (d.area.h - height) / 2 - 80 + step
+        w: width
+        h: height
+    }
+    let kept = Rect { x: if at.x < d.area.x { d.area.x } else { at.x }, y: if at.y < d.area.y { d.area.y } else { at.y }, w: at.w, h: at.h }
+    d.wins.push(Win { id, at: kept })
+    out.push(Effect.Place { id, at: kept })
+    out.push(Effect.Focus { id })
+    if d.overview { d.tile(mut out) }
+}
+
+pub fn Desk.unmap(mut d: Desk, id: u64, mut out: Vec<Effect>) {
+    let kept: Vec<Win> = Vec.new()
+    for w in d.wins { if w.id != id { kept.push(w) } }
+    d.wins = kept
+    out.push(Effect.Focus { id: d.focused() })
+    if d.overview { d.tile(mut out) }
+}
+
+/// Moves a window to the top of the stack and focuses it.
+pub fn Desk.activate(mut d: Desk, id: u64, mut out: Vec<Effect>) {
+    let kept: Vec<Win> = Vec.new()
+    let found: Option<Win> = .None
+    for w in d.wins {
+        if w.id == id { found = .Some(w) } else { kept.push(w) }
+    }
+    if found is .Some(w) {
+        kept.push(w)
+        d.wins = kept
+        out.push(Effect.Focus { id })
+    }
+}
+
+pub fn Desk.click(mut d: Desk, id: u64, mut out: Vec<Effect>) {
+    d.activate(id, mut out)
+    if d.overview { d.leave_overview(mut out) }
+}
+
+/// The part of the output that panels leave free.
+pub fn Desk.set_area(mut d: Desk, area: Rect) {
+    d.area = area
+}
+
+/// Every window side by side in a grid, without forgetting where each one was.
+priv fn Desk.tile(d: Desk, mut out: Vec<Effect>) {
+    let n: i32 = d.wins.len().to_i32()
+    if n == 0 { return }
+    let cols = 1i32
+    while cols * cols < n { cols += 1 }
+    let rows = (n + cols - 1) / cols
+    let gap = 24i32
+    let cw = (d.area.w - gap * (cols + 1)) / cols
+    let ch = (d.area.h - gap * (rows + 1)) / rows
+    let i = 0i32
+    for w in d.wins {
+        let at = Rect {
+            x: d.area.x + gap + (i % cols) * (cw + gap)
+            y: d.area.y + gap + (i / cols) * (ch + gap)
+            w: cw
+            h: ch
+        }
+        out.push(Effect.Place { id: w.id, at })
+        i += 1
+    }
+}
+
+pub fn Desk.enter_overview(mut d: Desk, mut out: Vec<Effect>) {
+    d.overview = true
+    d.tile(mut out)
+}
+
+pub fn Desk.leave_overview(mut d: Desk, mut out: Vec<Effect>) {
+    d.overview = false
+    for w in d.wins { out.push(Effect.Place { id: w.id, at: w.at }) }
+}
+
+pub fn Desk.command(mut d: Desk, cmd: i32, mut out: Vec<Effect>) {
+    if cmd == CMD_OVERVIEW {
+        if d.overview { d.leave_overview(mut out) } else { d.enter_overview(mut out) }
+    }
+}
+
+/// Returns true when the compositor keeps the key from the focused app.
+pub fn Desk.key(mut d: Desk, sym: u32, mods: u32, mut out: Vec<Effect>) -> bool {
+    if sym == KEY_TAB && (mods & ALT) != 0 {
+        if d.wins.len() > 1 { d.activate(d.wins[0].id, mut out) }
+        return true
+    }
+    if sym == KEY_ESCAPE && d.overview {
+        d.leave_overview(mut out)
+        return true
+    }
+    if (mods & SUPER) == 0 { return false }
+    match sym {
+        k if k == KEY_RETURN => { out.push(Effect.Terminal); true }
+        k if k == KEY_Q => {
+            if d.focused() != 0 { out.push(Effect.Close { id: d.focused() }) }
+            true
+        }
+        k if k == KEY_O => { d.command(CMD_OVERVIEW, mut out); true }
+        k if k == KEY_E => { out.push(Effect.Quit); true }
+        _ => false,
+    }
+}

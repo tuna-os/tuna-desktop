@@ -1,0 +1,50 @@
+namespace compositor
+
+priv fn two_windows(mut out: Vec<Effect>) -> Desk {
+    let d = Desk.new()
+    d.set_area(Rect { y: 32, w: 1280, h: 768 })
+    d.map(1, 600, 400, mut out)
+    d.map(2, 600, 400, mut out)
+    d
+}
+
+test "a new window gets focus and stays below the panel" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    assert d.focused() == 2
+    for w in d.wins { assert w.at.y >= 32 }
+}
+
+test "closing the top window focuses the one below" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    d.unmap(2, mut out)
+    assert d.focused() == 1
+}
+
+test "overview tiles without overlap and restores positions" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    let before = d.wins[0].at
+    let tiled: Vec<Effect> = Vec.new()
+    d.command(CMD_OVERVIEW, mut tiled)
+    assert tiled.len() == 2
+    let .Place { at: a, .. } = tiled[0] else { assert false; return }
+    let .Place { at: b, .. } = tiled[1] else { assert false; return }
+    assert a.x + a.w <= b.x
+    d.command(CMD_OVERVIEW, mut tiled)
+    assert d.wins[0].at == before
+}
+
+test "alt tab brings the bottom window up" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    assert d.key(KEY_TAB, ALT, mut out)
+    assert d.focused() == 1
+}
+
+test "plain typing goes to the app" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    assert !d.key(KEY_Q, 0, mut out)
+}

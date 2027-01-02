@@ -1,0 +1,6 @@
+namespace bar
+
+test "the clock pads hours and minutes" {
+    assert clock_text(9, 5) == "09:05"
+    assert clock_text(23, 59) == "23:59"
+}

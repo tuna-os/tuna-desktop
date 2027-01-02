@@ -1,0 +1,86 @@
+/// A 32-point top bar: Activities on the left, the clock in the middle, the battery on the right.
+namespace bar
+
+extern service Battery {
+    fn percent() -> i32 = "tbb_battery"
+}
+
+@derive(Copy, Eq) pub enum Msg { Activities, Tick }
+
+pub struct Bar {
+    clock: str
+    battery: i32
+    overview: bool
+}
+
+/// `HH:MM` from a civil time.
+pub fn clock_text(hour: u64, minute: u64) -> str {
+    let h = if hour < 10 { "0$hour" } else { "$hour" }
+    let m = if minute < 10 { "0$minute" } else { "$minute" }
+    "$h:$m"
+}
+
+priv fn now_text() -> str needs { std.sys.Clock } {
+    let local = std.time.local(std.sys.Clock.wall()) catch { _ => { return "--:--" } }
+    clock_text(local.time.hour.to_u64(), local.time.minute.to_u64())
+}
+
+/// Tells the compositor to show or hide the overview, over its control socket.
+priv fn toggle_overview() needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let path = std.sys.Env.var("TUNA_BLOOD_SOCK") ?? ""
+    if path == "" { return }
+    let fd = std.sys.Unix.connect(path) catch { _ => { return } }
+    std.sys.Net.send(fd, std.bytes.of_str("1").view_of()) catch { _ => () }
+    std.sys.Net.close(move fd) catch { _ => () }
+}
+
+priv fn draw(s: Bar, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let back = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(8.0, 2.0) })
+    v.row("bar", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .SpaceBetween, style: back }) { mut v =>
+        ui.kit.button(mut v, "activities", "Activities", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Activities)
+        v.text("clock", s.clock, ui.StyleId.none())
+        let level = if s.battery < 0 { "no battery" } else { "battery ${s.battery}%" }
+        v.text("battery", level, ui.StyleId.none())
+    }
+}
+
+/// Reads the clock and battery once a second, and asks for the overview on Activities.
+priv fn update(mut s: Bar, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, Battery } {
+    match msg {
+        .Activities => {
+            s.overview = !s.overview
+            toggle_overview()
+        }
+        .Tick => {
+            s.clock = now_text()
+            s.battery = Battery.percent()
+            cmds.after(std.time.seconds(1), Msg.Tick)
+        }
+    }
+}
+
+/// Only used to start the once-a-second timer before the loop begins.
+impl ui.App<Msg> for Bar {
+    fn draw(s: Bar, mut v: ui.View<Msg>) { draw(s, mut v) }
+    fn on(mut _s: Bar, _msg: Msg, mut cmds: ui.Cmds<Msg>) { cmds.after(std.time.millis(1), Msg.Tick) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Battery, ui.WindowHost, ui.WaylandHost } {
+        let sh = ui.Window.open_layer(1280.0, 32.0, "Top Bar", .Dark, .FloatingPanel {}, ui.WaylandOptions {
+            top: .Some(0), left: .Some(0), right: .Some(0)
+            exclusive_zone: 32, keyboard: .None
+        })
+        if !sh.is_open() { return 2 }
+        defer sh.close()
+        let scene = ui.Scene.new<Msg>(1280.0, 32.0)
+        let state = Bar { clock: "--:--", battery: -1, overview: false }
+        ui.dispatch(mut scene, mut state, Msg.Tick)
+        sh.run_with(mut scene, mut state, 16, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
+            update(mut s, msg, mut cmds)
+            move cmds
+        })
+        0
+    }
+}
