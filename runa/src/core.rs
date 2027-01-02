@@ -1441,6 +1441,7 @@ fn follow_dock(core: &Shared, c: &mut Core) {
     }
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
     c.dock.place(outputs, &c.screens, c.session.screen);
+    c.session.primary = crate::spot::primary_target(outputs, &c.screens);
     follow_previews(c);
     let focused = focused_window(&c.session.windows);
     c.dock

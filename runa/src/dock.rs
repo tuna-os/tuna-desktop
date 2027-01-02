@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use adw::shell::{DashLook, Mark};
 use gio::prelude::*;
-use rune::{DisplayTarget, ScreenEdge};
+use rune::ScreenEdge;
 use tuna_shell_control::OutputInfo;
 use tuna_shell_control::gsettings::settings;
 
@@ -575,11 +575,7 @@ impl Dock {
             let on = known(&name)?;
             let [x, y] = from.unwrap_or(on.at);
             let bare = primary.is_some_and(|p| p.name != name);
-            // One that needn't be told from others stays where the compositor puts the shell.
-            let target = match everywhere || bare {
-                true => on.target.clone(),
-                false => DisplayTarget::Primary,
-            };
+            let target = on.target.clone();
             Some(Spot {
                 target,
                 at: [on.at[0] - x, on.at[1] - y],
@@ -914,7 +910,7 @@ pub fn watch_places(changed: impl Fn() + Clone + 'static) -> Option<gio::FileMon
 
 #[cfg(test)]
 mod tests {
-    use rune::DisplayId;
+    use rune::{DisplayId, DisplayTarget};
 
     use super::*;
 
@@ -1089,6 +1085,34 @@ mod tests {
         d.place(&[], &[], (800.0, 600.0));
         assert_eq!(d.docks.len(), 1);
         assert_eq!(d.docks[0].on, Spot::primary((800.0, 600.0)));
+    }
+
+    #[test]
+    fn the_only_dock_follows_the_primary_monitor_back() {
+        let output = |name: &str, primary| OutputInfo {
+            name: name.into(),
+            width: 1280,
+            height: 800,
+            primary,
+        };
+        let screen = |name: &str, id| Screen {
+            name: name.into(),
+            target: DisplayTarget::Id(DisplayId::from_raw(id)),
+            at: [0.0, 0.0],
+        };
+        let mut d = dock(|_| {});
+        let both = [screen("DP-1", 1), screen("DP-2", 2)];
+        d.place(&[output("DP-1", true)], &both, (1280.0, 800.0));
+        assert_eq!(d.docks[0].on.target, both[0].target);
+        // The primary one is gone, and the dock is on the other.
+        d.place(&[output("DP-2", true)], &both[1..], (1280.0, 800.0));
+        assert_eq!(d.docks[0].on.target, both[1].target);
+        d.place(
+            &[output("DP-1", true), output("DP-2", false)],
+            &both,
+            (1280.0, 800.0),
+        );
+        assert_eq!(d.docks[0].on.target, both[0].target);
     }
 
     #[test]

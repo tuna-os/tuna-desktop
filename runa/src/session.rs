@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::civil::Date;
-use rune::Pixels;
+use rune::{DisplayTarget, Pixels};
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
@@ -372,6 +372,8 @@ pub struct Session {
     pub dragging: bool,
     /// The primary monitor.
     pub screen: (f32, f32),
+    /// Where surfaces are put to be on the primary monitor, which stays that one across a replug.
+    pub primary: DisplayTarget,
     /// `RUNA_DASH_ICON`: the size the built-in dash's icons start at, whatever the monitor.
     pub dash_icon: Option<f32>,
     /// Alt+Tab, while it is up.
@@ -593,7 +595,13 @@ impl Session {
     /// The monitor of the overview's dash, which is a dock's where there is one.
     pub fn dash_spot(&self) -> Spot {
         let first = self.dock.as_ref().and_then(|d| d.docks.first());
-        first.map_or_else(|| Spot::primary(self.screen), |d| d.on.clone())
+        first.map_or_else(
+            || Spot {
+                target: self.primary.clone(),
+                ..Spot::primary(self.screen)
+            },
+            |d| d.on.clone(),
+        )
     }
 
     /// Pinned apps, then running ones, as GNOME's dash orders them.
@@ -1300,6 +1308,21 @@ mod tests {
                 ("files", true, vec![]),
                 ("text", false, vec![1, 3])
             ]
+        );
+    }
+
+    #[test]
+    fn the_dash_is_on_the_primary_monitor_it_was_told() {
+        let target = DisplayTarget::Id(rune::DisplayId::from_raw(7));
+        let s = Session {
+            screen: (1280.0, 800.0),
+            primary: target.clone(),
+            ..Session::default()
+        };
+        assert_eq!(s.dash_spot().target, target);
+        assert_eq!(
+            Session::default().dash_spot().target,
+            DisplayTarget::Primary
         );
     }
 
