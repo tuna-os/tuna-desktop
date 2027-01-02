@@ -395,7 +395,10 @@ pub fn tile(s: &Session, item: &Item, icon: f32) -> El {
             greyed(tile, s, id)
         }
         Item::Folder(folder) => {
+            // As high as an app's tile, whose name has the room that big text needs.
+            let size = shell::app_tile_size(icon);
             shell::folder_tile(&item.key(), &folder.name, picture(s, item, icon), icon)
+                .size(size, size)
                 .has_popup(HasPopup::Dialog)
                 .help(&*folder.name)
         }

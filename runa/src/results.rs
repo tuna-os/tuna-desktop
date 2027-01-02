@@ -276,8 +276,6 @@ impl Finder {
 /// The size of a result's icon, and of its program's.
 const ICON: f32 = 32.0;
 const APP_ICON: f32 = 48.0;
-/// An app's tile with an icon of that size.
-const APP_TILE: f32 = APP_ICON + 25.0 + 24.0;
 /// A result with and without a line about it, and the space between two.
 const TALL: f32 = 46.0;
 const SHORT: f32 = 44.0;
@@ -301,7 +299,8 @@ fn hit_height(hit: &Hit) -> f32 {
 fn section_height(section: &Section) -> f32 {
     let rows: f32 = section.hits.iter().map(hit_height).sum();
     let gaps = section.hits.len().saturating_sub(1) as f32 * ROW_GAP;
-    (rows + gaps).max(APP_TILE)
+    // The app's tile beside them is as high as its name needs.
+    (rows + gaps).max(shell::app_tile_size(APP_ICON))
 }
 
 /// The room all of it takes, with the space over it.
@@ -453,5 +452,21 @@ mod tests {
         let found = vec![section(0, &["a"])];
         assert!(with_section(&found, 0, Some(section(0, &["a"]))).is_none());
         assert!(with_section(&found, 1, None).is_none());
+    }
+
+    #[test]
+    fn a_section_is_as_high_as_its_apps_tile_at_any_text_size() {
+        // A result without a line about it is lower than the tile beside it.
+        let found = [section(0, &["a"])];
+        for text_scale in [1.0, 1.5] {
+            shell::set_look(shell::Look {
+                text_scale,
+                ..shell::Look::default()
+            });
+            let tile = shell::app_tile_size(APP_ICON);
+            let high = height(&found);
+            shell::set_look(shell::Look::default());
+            assert_eq!(high, tile + 2.0 * PADDING + ABOVE, "at {text_scale}");
+        }
     }
 }
