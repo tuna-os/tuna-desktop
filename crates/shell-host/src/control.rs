@@ -2227,7 +2227,15 @@ impl ControlClient {
                     if matches!(e, ControlError::Decode(_)) {
                         // A bad frame never leaves the buffer: the stream
                         // is desynchronised, so only a redial recovers.
-                        self.closed = true;
+                        // Mark it closed only when a redial exists: with
+                        // no socket path the peer has not hung up, and
+                        // the shell's drain must still see an open but
+                        // unusable connection so it restarts on the
+                        // undecodable frame instead of redialing a socket
+                        // that is not there.
+                        if self.socket_path.is_some() {
+                            self.closed = true;
+                        }
                     }
                     return Err(e);
                 }
@@ -4644,6 +4652,19 @@ mod tests {
         );
         server_write(&mut server2, &snapshot_rev7());
         poll_until_snapshot(&mut client, 7);
+    }
+
+    #[test]
+    fn a_decode_failure_without_a_socket_leaves_the_client_open() {
+        // No socket path, so no redial exists: the peer has not hung up,
+        // and the shell's drain must still see an open but unusable
+        // connection so it restarts on the undecodable frame instead of
+        // redialing a socket that is not there.
+        let (mut client, mut peer) = pair();
+        peer.write_all(&OVERSIZE_FRAME).expect("server write");
+        assert!(matches!(client.poll(), Err(ControlError::Decode(_))));
+        assert!(!client.is_closed());
+        assert!(client.has_buffered_frame());
     }
 
     #[test]
