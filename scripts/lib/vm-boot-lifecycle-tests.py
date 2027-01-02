@@ -1153,8 +1153,12 @@ class FixtureLoginSession(unittest.TestCase):
                 return subprocess.run(["bash", "-c", script], env={**os.environ,
                     "PATH": str(stubs) + os.pathsep + os.environ["PATH"]},
                     capture_output=True, text=True, timeout=10, check=True).stdout
-            self.assertEqual(run("gdm-greeter"), "")
-            self.assertFalse((runtime / "tuna-vm-orca-token").exists())
+            for other in ("nobody", "tuna-tester"):
+                self.assertEqual(run(other), "")
+                self.assertFalse((runtime / "tuna-vm-orca-token").exists())
+            for greeter in ("gdm", "gdm-greeter"):
+                self.assertRegex(run(greeter), r"^ORCA_TEST_RPC_SECRET=[0-9a-f]{64}\n$")
+                (runtime / "tuna-vm-orca-token").unlink()
             first = run("tuna-test")
             self.assertRegex(first, r"^ORCA_TEST_RPC_SECRET=[0-9a-f]{64}\n$")
             self.assertEqual(run("tuna-test"), first)

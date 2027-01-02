@@ -38,7 +38,7 @@ from vm_multitasking import (ALL_APPS, ALL_DISPLAYS, APPS_EDGES_GATE, COUNT, CUR
                              switcher_items, switcher_problems,
                              in_silent_control, page_focus, value_problems)
 from tuna_portal_area import check_area, check_color
-from vm_shell_gates import SETTINGS_APP_ID, labels_under
+from vm_shell_gates import SETTINGS_APP_ID, has, labels_under
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
@@ -70,6 +70,12 @@ SETTINGS_APPS_CAMERA = ("camera", "Camera", "Take pictures with the camera")
 # The same rule; Settings also hides it under disable-microphone (GNOME Settings 51.0).
 SETTINGS_APPS_MICROPHONE = ("microphone", "Microphone", "Record audio with the microphone")
 SETTINGS_APPS_STORE_KEYS = ("background", "notifications", "camera", "microphone")
+# The shell's notification frame (gates-a11y), as vm_removable_media.py reads it.
+SETTINGS_APPS_BANNERS = "Notifications"
+# How long a notification must stay away, in at least READS readable trees (a
+# slow guest may take up to three times as long to give them), and how long
+# one may take to show.
+SETTINGS_APPS_HOLD, SETTINGS_APPS_READS, SETTINGS_APPS_BANNER_TIMEOUT = 8, 3, 15
 SETTINGS_APPS_REGISTER_TIMEOUT = 30
 SETTINGS_APPS_TIMEOUT = 30
 SETTINGS_APPS_TAB_LIMIT = 120
@@ -5527,6 +5533,85 @@ class Lane:
                 raise AppError(f"with the background store at {value!r}, RequestBackground answered "
                                f"Response {response}, background={background}")
 
+    def settings_apps_banners(self):
+        """The nodes of the shell's notification frame, or None while it
+        cannot be read."""
+        try:
+            return self.app("gates-a11y", SETTINGS_APPS_BANNERS).get("nodes")
+        except AppError:
+            return None
+
+    def settings_apps_banner_absent(self, title):
+        """No notification named `title` for SETTINGS_APPS_HOLD seconds, seen
+        in at least SETTINGS_APPS_READS readable trees; returns how many. A
+        tree that cannot be read proves no absence."""
+        begun, read = time.monotonic(), 0
+        while time.monotonic() - begun < (SETTINGS_APPS_HOLD if read >= SETTINGS_APPS_READS
+                                          else 3 * SETTINGS_APPS_HOLD):
+            nodes = self.settings_apps_banners()
+            if nodes is not None:
+                read += 1
+                if has(nodes, title, SETTINGS_APPS_BANNERS):
+                    raise AppError(f"the notification {title!r} showed with the notifications store at 'no'")
+            time.sleep(0.4)
+        if read < SETTINGS_APPS_READS:
+            raise AppError(f"the shell's notifications could not be read: {read} of its trees "
+                           f"in {3 * SETTINGS_APPS_HOLD} s")
+        return read
+
+    def settings_apps_banner_shown(self, title):
+        """The shell's notification tree once it names `title`."""
+        def shown():
+            nodes = self.settings_apps_banners()
+            return nodes if nodes is not None and has(nodes, title, SETTINGS_APPS_BANNERS) else None
+        return wait_for(shown, SETTINGS_APPS_BANNER_TIMEOUT, f"the notification {title!r} never showed "
+                        "with the notifications store at 'yes'", interval=0.4)
+
+    def settings_apps_notification_control(self, evidence):
+        """The notifications entry is enforced on a call from the app's own
+        sandbox: a Notification.AddNotification is not shown by the shell at
+        "no" and is shown at "yes". The original entries are restored, and
+        the notification removed, whatever happens."""
+        before = self.app("app-settings-apps-store", "get")
+        control = evidence["notification_control"] = {}
+        sent, problems = [], []
+        try:
+            for value, granted in (("no", False), ("yes", True)):
+                token = secrets.token_hex(6)
+                ident, title = f"tuna-{value}-{token}", f"Tuna VM notification {value} {token}"
+                record = control[value] = {"id": ident, "title": title,
+                                           "store": self.settings_apps_set_entry("notifications", value)}
+                sent.append(ident)  # a call that fails may still have posted it
+                reply = record["reply"] = self.app("app-settings-apps-notify", ident, title)
+                if reply.get("event") == "notify" and reply.get("sandboxed") is not True:
+                    raise AppError("AddNotification was not called from inside a Flatpak sandbox")
+                if granted:
+                    if reply.get("event") != "notify":
+                        raise AppError(f"AddNotification got no answer: {reply.get('error')}")
+                    record["tree"] = self.settings_apps_banner_shown(title)
+                    self.frame("settings-apps-notification.png")
+                else:
+                    # A refusal by the portal is enforcement too; the shell must show nothing either way.
+                    record["trees_read"] = self.settings_apps_banner_absent(title)
+        finally:
+            for ident in sent:
+                try:
+                    control.setdefault("removed", {})[ident] = self.app("app-settings-apps-unnotify", ident)
+                except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+                    problems.append(f"RemoveNotification {ident}: {type(error).__name__}: {error}")
+            try:
+                self.restore_settings_apps_store(before)
+            except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+                problems.append(f"restoring the store: {type(error).__name__}: {error}")
+            control["cleanup_problems"] = problems
+        if problems:
+            raise AppError("; ".join(problems))
+
+    def restore_settings_apps_store(self, store):
+        """Write back every entry of a store as `app-settings-apps-store get` gave it."""
+        return self.app("app-settings-apps-store", "restore",
+                        *[serialize_settings_apps_store_value(store[key], key) for key in SETTINGS_APPS_STORE_KEYS])
+
     def settings_apps_set_entry(self, key, value):
         """Write one PermissionStore entry, leaving the others as they are."""
         store = self.app("app-settings-apps-store", "get")
@@ -5679,6 +5764,7 @@ class Lane:
             if missing:
                 raise AppError(f"Settings > Apps did not toggle {', '.join(missing)}")
             self.settings_apps_background_control(evidence)
+            self.settings_apps_notification_control(evidence)
             self.settings_apps_persistence(evidence)
             self.settings_apps_camera(evidence)
             self.settings_apps_microphone(evidence)
@@ -5693,14 +5779,7 @@ class Lane:
         finally:
             steps = [lambda: self.app("wm-settings", "close", self.settings_key)]
             if original_store is not None:
-                def restore_store():
-                    bg_arg = serialize_settings_apps_store_value(original_store["background"], "background")
-                    notif_arg = serialize_settings_apps_store_value(original_store["notifications"], "notifications")
-                    camera_arg = serialize_settings_apps_store_value(original_store["camera"], "camera")
-                    microphone_arg = serialize_settings_apps_store_value(original_store["microphone"], "microphone")
-                    return self.app("app-settings-apps-store", "restore", bg_arg, notif_arg, camera_arg,
-                                    microphone_arg)
-                steps.append(restore_store)
+                steps.append(lambda: self.restore_settings_apps_store(original_store))
             for step in steps:
                 try:
                     step()

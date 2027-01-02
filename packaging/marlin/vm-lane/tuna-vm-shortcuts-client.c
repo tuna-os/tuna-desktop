@@ -17,6 +17,15 @@
  *   tuna-vm-shortcuts-client --camera
  *
  * The same for org.freedesktop.portal.Camera.AccessCamera.
+ *
+ *   tuna-vm-shortcuts-client --notify ID TITLE
+ *   tuna-vm-shortcuts-client --unnotify ID
+ *
+ * V-SETTINGS-APPS's notification caller (#361): AddNotification with ID and
+ * TITLE, or RemoveNotification of ID, on org.freedesktop.portal.Notification.
+ * Neither has a Request, so each prints one JSON line on the call's return
+ * (a refusal, or {"event": "notify"|"unnotify", "sandboxed": ..., "id": ...})
+ * and exits.
  * Original code. */
 #include <gio/gio.h>
 #include <glib-unix.h>
@@ -204,10 +213,43 @@ static int request_once(gboolean camera) {
     return 0;
 }
 
+/* AddNotification (TITLE given) or RemoveNotification of ID. */
+static int notify_once(const char *id, const char *title) {
+    const char *event = title ? "notify" : "unnotify";
+    const char *method = title ? "AddNotification" : "RemoveNotification";
+    GVariant *arguments;
+    if (title) {
+        GVariantBuilder notification;
+        g_variant_builder_init(&notification, G_VARIANT_TYPE_VARDICT);
+        g_variant_builder_add(&notification, "{sv}", "title", g_variant_new_string(title));
+        g_variant_builder_add(&notification, "{sv}", "body", g_variant_new_string("Tuna VM notification proof"));
+        g_variant_builder_add(&notification, "{sv}", "priority", g_variant_new_string("high"));
+        arguments = g_variant_new("(sa{sv})", id, &notification);
+    } else {
+        arguments = g_variant_new("(s)", id);
+    }
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply =
+        g_dbus_connection_call_sync(bus, BUS_NAME, OBJECT, "org.freedesktop.portal.Notification", method, arguments,
+                                    NULL, G_DBUS_CALL_FLAGS_NONE, 25000, NULL, &error);
+    if (!reply) {
+        refused(method, error);
+        return 1;
+    }
+    printf("{\"event\": \"%s\", \"sandboxed\": %s", event,
+           g_file_test("/.flatpak-info", G_FILE_TEST_EXISTS) ? "true" : "false");
+    field("id", id);
+    printf("}\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     gboolean background = argc == 2 && g_str_equal(argv[1], "--background");
     gboolean camera = argc == 2 && g_str_equal(argv[1], "--camera");
-    if (argc != 3 && !background && !camera) {
+    gboolean notify = argc == 4 && g_str_equal(argv[1], "--notify");
+    gboolean unnotify = argc == 3 && g_str_equal(argv[1], "--unnotify");
+    gboolean incomplete = argc == 3 && g_str_equal(argv[1], "--notify");
+    if (incomplete || (argc != 3 && !background && !camera && !notify)) {
         fprintf(stderr, "usage: tuna-vm-shortcuts-client NONCE TRIGGER\n");
         return 2;
     }
@@ -220,6 +262,8 @@ int main(int argc, char **argv) {
     }
     if (background || camera)
         return request_once(camera);
+    if (notify || unnotify)
+        return notify_once(argv[2], notify ? argv[3] : NULL);
     trigger = argv[2];
     g_autofree char *create = request_path("create"), *bind = request_path("bind");
     subscribe(create, "org.freedesktop.portal.Request", on_response, GINT_TO_POINTER(FALSE));
