@@ -1488,15 +1488,18 @@ fn a_lone_short_search_result_leaves_room_for_its_apps_tile() {
     let check = |what: &str, all: &[ElementInfo]| {
         on_the_screen(what, overview::search_size(&s()));
         let list = all.iter().find(|e| e.label.as_deref() == Some("Results"));
-        let list = list.unwrap_or_else(|| panic!("{what}: no list")).rect;
+        let list = list.unwrap_or_else(|| panic!("{what}: no list"));
+        let [left, top, right, bottom] = list.inset;
+        let [x, y, w, h] = list.rect;
+        let padded = [x + left, y + top, w - left - right, h - top - bottom];
+        let list = list.rect;
         let tile = all.iter().find(|e| key_of(e) == Some("more-0"));
         let tile = tile.unwrap_or_else(|| panic!("{what}: no tile")).rect;
         // The surface has the room for the tile and its padding, so that nothing scrolls.
         assert!(
-            inside(tile, list),
-            "{what}: the tile {tile:?} leaves the list {list:?}"
+            inside(tile, padded),
+            "{what}: the tile {tile:?} leaves the list {list:?} inside its padding {padded:?}"
         );
-        let [_, y, _, h] = list;
         assert!(
             y + h <= overview::search_size(&s()).1 + HAIR,
             "{what}: the list {list:?} is too low"
