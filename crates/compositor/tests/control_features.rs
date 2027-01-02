@@ -189,6 +189,20 @@ fn the_compositor_accepts_a_peer_of_the_previous_minor_and_sends_it_no_features(
 }
 
 #[test]
+fn a_feature_sent_if_supported_says_whether_a_shell_got_it() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.hub.send_feature_if_supported(&Level(5)), Ok(false));
+    let (mut silent, _) = rig.connect(CURRENT_VERSION.minor);
+    let (mut capable, _) = rig.connect(CURRENT_VERSION.minor);
+    assert_eq!(rig.hub.send_feature_if_supported(&Level(5)), Ok(false));
+    assert_eq!(rig.exchange(&mut capable, &listing(&[Level::NAME])), []);
+    assert_eq!(rig.hub.send_feature_if_supported(&Level(5)), Ok(true));
+    assert_eq!(waiting(&mut capable), [level(5)]);
+    assert_eq!(waiting(&mut silent), []);
+    assert!(rig.hub.send_feature_if_supported(&Level(101)).is_err());
+}
+
+#[test]
 fn only_a_shell_that_lists_a_feature_is_sent_it() {
     let mut rig = Rig::new();
     // One that only greets, one that lists others, one that lists it.

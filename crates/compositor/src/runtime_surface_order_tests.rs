@@ -3672,3 +3672,33 @@ fn a_strip_columns_popups_draw_above_the_neighbouring_columns() {
         );
     }
 }
+
+/// #4157: with `round-all-corners` the ring's corners follow the window's.
+#[test]
+fn focus_ring_rounds_with_the_window_corners() {
+    use crate::windows::FocusIndicator;
+    let mut s = Session::new();
+    s.comp.state.set_output_size(1280, 800);
+    s.manager.set_motion_allowed(false);
+    let _window = s.window();
+    let id = s.manager.window_ids().next().unwrap();
+    s.manager.set_scroll(&mut s.comp.state, true);
+    s.manager.set_focus_indicator(FocusIndicator::Ring);
+    s.manager.step_strip_view(0.0);
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    let window = s.manager.render_geometry(id).unwrap();
+    // 2px inside the ring's outer top-left corner: the ring is 4px wide.
+    let corner = (window.loc.x - 2, window.loc.y - 2);
+    let covered = |s: &Session| {
+        focus_ring_elements(&s.manager, &s.comp.state, view, [0.0; 3], &HashSet::new())
+            .iter()
+            .any(|solid| solid.geometry(1.0.into()).contains(corner))
+    };
+    assert!(covered(&s), "square by default");
+    s.manager.set_round_all_corners(true);
+    assert_eq!(s.manager.round_corner_radius(id), 15);
+    assert!(!covered(&s), "rounded with the window");
+}

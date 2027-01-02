@@ -5300,6 +5300,76 @@ fn a_strip_binding_runs_by_its_key_name() {
     assert_eq!(f.manager.model().focused(), Some(a));
 }
 
+/// The window and layer keys of `org.tuna.shell.keybindings` run by name
+/// (`org.tuna.Shell.Strip1.RunAction`), each in the layout it is for.
+#[test]
+fn a_shell_binding_runs_by_its_key_name() {
+    let mut f = three_windows();
+    let a = f.id_a;
+    let run = |f: &mut ThreeFixture, key: &str| {
+        let ran = f.manager.run_shell_binding(&mut f.comp.state, key);
+        f.manager.reconcile(&mut f.comp.state);
+        ran
+    };
+    assert_eq!(run(&mut f, "no-such-key"), None);
+    assert_eq!(run(&mut f, "power-off-monitors"), None);
+    assert_eq!(run(&mut f, "dictate"), None);
+
+    // The layer keys are for scroll mode, the float key for Mosaic.
+    for key in ["toggle-floating-layer", "toggle-recent-floating-window"] {
+        assert_eq!(run(&mut f, key), Some(false), "{key}");
+    }
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(false));
+
+    // A quarter tile toggles on the focused window.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let before = f.manager.geometry(a);
+    for (key, side) in [
+        ("toggle-tiled-top-left", TileSide::TopLeft),
+        ("toggle-tiled-top-right", TileSide::TopRight),
+        ("toggle-tiled-bottom-left", TileSide::BottomLeft),
+        ("toggle-tiled-bottom-right", TileSide::BottomRight),
+    ] {
+        assert_eq!(run(&mut f, key), Some(true), "{key}");
+        assert_eq!(
+            f.manager.window_layout(a),
+            Some(WindowLayout::Tiled(side)),
+            "{key}"
+        );
+        assert_eq!(run(&mut f, key), Some(true), "{key} again");
+        assert_ne!(
+            f.manager.window_layout(a),
+            Some(WindowLayout::Tiled(side)),
+            "{key} again"
+        );
+        assert_eq!(f.manager.geometry(a), before, "{key} again");
+    }
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(a), Some(false));
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(true));
+    assert_eq!(f.manager.mosaic_floated(a), Some(true));
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(true));
+    assert_eq!(f.manager.mosaic_floated(a), Some(false));
+    f.manager.set_mosaic(false);
+
+    let mut f = two_floating();
+    assert_eq!(run(&mut f, "toggle-floating-layer"), Some(true));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a]));
+    assert_eq!(run(&mut f, "toggle-floating-layer"), Some(true));
+    assert_eq!(drawn_ids(&f).len(), 3, "every window is back");
+    assert_eq!(run(&mut f, "toggle-recent-floating-window"), Some(true));
+    assert_eq!(
+        drawn_ids(&f).len(),
+        3,
+        "the tiled window is focused: it recalls"
+    );
+    assert_eq!(run(&mut f, "toggle-recent-floating-window"), Some(true));
+    assert_eq!(drawn_ids(&f).len(), 2, "the most recent floating one hides");
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(false));
+}
+
 /// The Mosaic focus and swap actions move focus and windows by name as the
 /// arrow chords do.
 #[test]
@@ -19163,6 +19233,40 @@ mod client_resize {
         sync_client(&mut f.comp, conn, queue, client);
         f.manager.reconcile(&mut f.comp.state);
         sync_client(&mut f.comp, conn, queue, client);
+    }
+
+    /// A fixed-size client (Switchblade pins 750x460) that names itself by app
+    /// id at its first commit opens floating under `open-floating`, and stays
+    /// there once it draws.
+    #[test]
+    fn strip_window_rule_opens_a_fixed_size_app_id_client_floating() {
+        for pinned in [true, false] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            set_rules(
+                &mut f,
+                "[{'app-id': <'switchblade'>, 'open-floating': <true>}]",
+            );
+            let (conn, mut queue, mut client) = open_late(&mut f, |toplevel| {
+                toplevel.set_title("Switchblade".to_owned());
+                toplevel.set_app_id("switchblade".to_owned());
+                if pinned {
+                    toplevel.set_min_size(750, 460);
+                    toplevel.set_max_size(750, 460);
+                }
+            });
+            let id = id_of(&f, "Switchblade");
+            assert!(floats(&f, id), "pinned {pinned}");
+            draw(&mut f.comp, &conn, &mut queue, &mut client, (750, 460));
+            f.manager.reconcile(&mut f.comp.state);
+            sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+            assert!(floats(&f, id), "pinned {pinned}: drawn");
+            assert_eq!(
+                f.manager.window_layout(id),
+                Some(WindowLayout::Floating),
+                "pinned {pinned}"
+            );
+        }
     }
 
     #[test]
