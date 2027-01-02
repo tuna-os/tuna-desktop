@@ -161,6 +161,11 @@ pub fn spawn(command: str, display: str) needs { Libc } {
     let _ = Libc.system(nul_terminated(line).view_of())
 }
 
+/// Runs a shell line and waits for it. Returns what `system` does: 0 for success.
+pub fn run(command: str) -> i32 needs { Libc } {
+    Libc.system(nul_terminated(command).view_of())
+}
+
 pub fn millis() -> u64 { std.perf.now_ns() / 1_000_000 }
 
 /// Shared memory of `size` bytes, to hand to the other side. Returns the descriptor, or -1.

@@ -11,7 +11,7 @@ export BLOOD_CPU="${BLOOD_CPU:-generic}"
 cd "$(dirname "$0")"
 KVER=${KVER:-$(ls /lib/modules | sort -V | tail -1)}
 KERNEL=${KERNEL:-/boot/vmlinuz-$KVER}
-for p in wayland:server bar:bar launcher:launcher settings:settings notify:notify; do
+for p in wayland:server bar:bar launcher:launcher settings:settings notify:notify menu:menu; do
     blood build "${p%:*}.main" --release -o "out/tuna-blood-${p#*:}" >/dev/null
 done
 root=$PWD/out/vm/root
@@ -29,8 +29,8 @@ take() {
 }
 cp "$(command -v busybox)" "$root/bin/busybox"
 ln -s busybox "$root/bin/sh"
-cp out/tuna-blood-{server,bar,launcher,settings,notify} "$root/opt/tuna/"
-for program in out/tuna-blood-{server,bar,launcher,settings,notify}; do
+cp out/tuna-blood-{server,bar,launcher,settings,notify,menu} "$root/opt/tuna/"
+for program in out/tuna-blood-{server,bar,launcher,settings,notify,menu}; do
     for lib in $(ldd "$program" | grep -o '/[^ :]*' | grep -v stops-python); do take "$lib"; done
 done
 take "$(command -v foot)"

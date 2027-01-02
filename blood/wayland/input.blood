@@ -168,6 +168,12 @@ pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
             return
         }
     }
+    // A press outside a menu of the desktop's own, a panel that holds the keyboard over
+    // everything, closes it and goes no further.
+    if pressed {
+        let on = match found { .Some((key, _, _, _)) => key, .None => 0 }
+        if s.close_menus(on) { return }
+    }
     if s.pointed != 0 {
         let serial = s.tick_serial()
         let time = s.time
@@ -199,6 +205,23 @@ pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
             s.move_pointer(s.pointer_x, s.pointer_y)
         }
     }
+}
+
+/// Asks every overlay panel with the keyboard to close, unless the press is on it. True when
+/// one was asked.
+priv fn Server.close_menus(mut s: Server, on: u64) -> bool {
+    let closed = false
+    for ci in 0..s.clients.len() {
+        for i in 0..s.clients[ci].surfaces.len() {
+            let .Some(panel) = s.clients[ci].surfaces[i].panel else { continue }
+            if !s.clients[ci].surfaces[i].mapped || panel.layer < 3 || panel.keyboard == 0 { continue }
+            if s.clients[ci].surfaces[i].key == on { continue }
+            let none: [u32; 0] = []
+            s.clients[ci].event(panel.object, 1, none)
+            closed = true
+        }
+    }
+    closed
 }
 
 /// A press and release of the left button where the pointer is.
@@ -234,6 +257,7 @@ pub fn Server.control(mut s: Server, message: str) {
         s.apply(out)
     }
     if words[0] == "click" { s.click() }
+    if words[0] == "quit" { s.quit = true }
     if words[0] == "key" && words.len() == 3 { s.key(number(words[1]).to_u32(), words[2] == "down") }
     if words[0] == "move" && words.len() == 3 {
         s.move_pointer(number(words[1]).to_i32(), number(words[2]).to_i32())

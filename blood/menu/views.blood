@@ -1,0 +1,166 @@
+/// Drawing the two menus.
+namespace menu
+
+pub const WIDTH: i32 = 360
+const PAD: i32 = 16
+const CELL: i32 = 44
+const ENTRY: i32 = 52
+const SHOWN: u64 = 3
+
+pub struct Calendar {
+    /// Today.
+    year: i32
+    month: u8
+    day: u8
+    weekday: str
+    /// The month on show.
+    at_year: i32
+    at_month: u8
+    sunday: bool
+    entries: Vec<Entry>
+}
+
+pub fn calendar_height(c: Calendar) -> i32 {
+    let weeks = (month_grid(c.at_year, c.at_month, c.sunday).len() + 6) / 7
+    let listed = if c.entries.len() == 0 { 1u64 } else if c.entries.len() < SHOWN { c.entries.len() } else { SHOWN }
+    8 + 140 + weeks.to_i32() * 32 + 44 + listed.to_i32() * ENTRY + PAD
+}
+
+priv fn card(mut ui: adwaita.Ui, height: i32) {
+    let look = adwaita.Look.new(true, .Blue)
+    ui.begin(look, 0)
+    ui.picture.round_rect(0, 8, WIDTH, height - 8, 18, canvas.rgb(0x000000))
+    ui.picture.round_rect(1, 9, WIDTH - 2, height - 10, 17, look.card_bg)
+}
+
+/// A round button with one character or word.
+priv fn small_button(mut ui: adwaita.Ui, id: str, area: adwaita.Area, label: str) {
+    let look = ui.look
+    let rest = look.tint(look.card_bg, 8)
+    ui.picture.round_rect(area.x, area.y, area.w, area.h, area.h / 2, ui.state_colour(id, rest, look.tint(look.card_bg, 14), look.tint(look.card_bg, 22)))
+    ui.text_centred(label, area, adwaita.BODY, true, look.fg)
+    ui.hit(id, area)
+}
+
+pub fn draw_calendar(c: Calendar, mut ui: adwaita.Ui) {
+    card(mut ui, calendar_height(c))
+    let look = ui.look
+    ui.text(c.weekday, PAD, 34, adwaita.BODY, false, look.dimmed)
+    let today = "${std.time.month_long(std.time.Month(c.month))} ${c.day}, ${c.year}"
+    ui.text(today, PAD, 58, 20.0, true, look.fg)
+    let title = "${std.time.month_long(std.time.Month(c.at_month))} ${c.at_year}"
+    small_button(mut ui, "previous", adwaita.Area { x: PAD, y: 80, w: 28, h: 28 }, "<")
+    ui.text_centred(title, adwaita.Area { x: 0, y: 80, w: WIDTH, h: 28 }, adwaita.BODY, true, look.fg)
+    small_button(mut ui, "next", adwaita.Area { x: WIDTH - PAD - 28, y: 80, w: 28, h: 28 }, ">")
+    let names: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let left = (WIDTH - 7 * CELL) / 2
+    for i in 0..7u64 {
+        let which = if c.sunday { (i + 6) % 7 } else { i }
+        ui.text_centred(names[which], adwaita.Area { x: left + i.to_i32() * CELL, y: 116, w: CELL, h: 20 }, adwaita.SMALLER, true, look.dimmed)
+    }
+    let grid = month_grid(c.at_year, c.at_month, c.sunday)
+    for i in 0..grid.len() {
+        if grid[i] == 0 { continue }
+        let area = adwaita.Area { x: left + (i % 7).to_i32() * CELL, y: 140 + (i / 7).to_i32() * 32, w: CELL, h: 32 }
+        let is_today = grid[i] == c.day && c.at_month == c.month && c.at_year == c.year
+        if is_today { ui.picture.round_rect(area.x + 6, area.y, 32, 32, 16, look.accent_bg) }
+        ui.text_centred("${grid[i]}", area, adwaita.BODY, is_today, look.fg)
+    }
+    let y = 148 + ((grid.len() + 6) / 7).to_i32() * 32
+    ui.picture.rect(PAD, y, WIDTH - 2 * PAD, 1, look.separator)
+    ui.text("Notifications", PAD, y + 22, adwaita.BODY, true, look.fg)
+    if c.entries.len() > 0 { small_button(mut ui, "clear", adwaita.Area { x: WIDTH - PAD - 64, y: y + 8, w: 64, h: 28 }, "Clear") }
+    let top = y + 44
+    if c.entries.len() == 0 { ui.text("No notifications", PAD, top + 20, adwaita.BODY, false, look.dimmed) }
+    for n in 0..SHOWN {
+        if n >= c.entries.len() { break }
+        let row = top + n.to_i32() * ENTRY
+        ui.picture.round_rect(PAD, row, WIDTH - 2 * PAD, ENTRY - 6, adwaita.BUTTON_RADIUS, look.tint(look.card_bg, 6))
+        ui.text(ui.fitted(c.entries[n].summary, adwaita.BODY, true, WIDTH - 2 * PAD - 24), PAD + 12, row + 14, adwaita.BODY, true, look.fg)
+        let under = if c.entries[n].body == "" { c.entries[n].app.clone() } else { "${c.entries[n].app}: ${c.entries[n].body}" }
+        ui.text(ui.fitted(under, adwaita.SMALLER, false, WIDTH - 2 * PAD - 24), PAD + 12, row + 33, adwaita.SMALLER, false, look.dimmed)
+    }
+}
+
+/// Quick settings, as last read.
+pub struct Quick {
+    volume: Option<(i32, bool)>
+    light: Option<Backlight>
+    dark: Option<bool>
+    quiet: Option<bool>
+    profile: str
+    /// The power menu is open.
+    power: bool = false
+    /// The action that a second press will do.
+    asked: str = ""
+}
+
+const POWER: [str; 4] = ["Suspend", "Restart", "Power Off", "Log Out"]
+
+/// The toggles the machine has, as (id, name, what it is set to, lit).
+priv fn tiles(q: Quick) -> Vec<(str, str, str, bool)> {
+    let out: Vec<(str, str, str, bool)> = Vec.new()
+    if q.dark is .Some(on) { out.push(("dark", "Dark Style", if on { "On" } else { "Off" }, on)) }
+    if q.quiet is .Some(on) { out.push(("quiet", "Do Not Disturb", if on { "On" } else { "Off" }, on)) }
+    if q.profile != "" {
+        let shown = match q.profile { "power-saver" => "Power Saver", "performance" => "Performance", _ => "Balanced" }
+        out.push(("profile", "Power Mode", shown, q.profile != "balanced"))
+    }
+    if q.volume is .Some((_, muted)) { out.push(("mute", "Sound", if muted { "Muted" } else { "On" }, !muted)) }
+    out
+}
+
+pub fn quick_height(q: Quick) -> i32 {
+    let sliders = (if q.volume is .Some(_) { 1 } else { 0 }) + (if q.light is .Some(_) { 1 } else { 0 })
+    let rows = (tiles(q).len() + 1) / 2
+    let power = if q.power { 4 * 40 } else { 0 }
+    8 + PAD + sliders * 44 + rows.to_i32() * 60 + 48 + power + PAD / 2
+}
+
+/// A labelled bar of ten steps; pressing a step sets that much.
+priv fn slider(mut ui: adwaita.Ui, id: str, y: i32, label: str, percent: i32) {
+    let look = ui.look
+    ui.text(label, PAD, y + 16, adwaita.BODY, false, look.fg)
+    let left = PAD + 96
+    let width = WIDTH - PAD - left
+    ui.progress(adwaita.Area { x: left, y, w: width, h: 32 }, percent)
+    for step in 1..=10i32 {
+        let from = left + (step - 1) * width / 10
+        ui.hit("$id/${step * 10}", adwaita.Area { x: from, y, w: width / 10 + 1, h: 32 })
+    }
+}
+
+pub fn draw_quick(q: Quick, mut ui: adwaita.Ui) {
+    card(mut ui, quick_height(q))
+    let look = ui.look
+    let y = 8 + PAD
+    if q.volume is .Some((level, _)) {
+        slider(mut ui, "volume", y, "Volume", level)
+        y += 44
+    }
+    if q.light is .Some(light) {
+        slider(mut ui, "light", y, "Brightness", light.percent)
+        y += 44
+    }
+    let list = tiles(q)
+    let w = (WIDTH - 2 * PAD - 8) / 2
+    for i in 0..list.len() {
+        let (id, name, state, lit): (str, str, str, bool) = list[i].clone()
+        let area = adwaita.Area { x: PAD + (i % 2).to_i32() * (w + 8), y: y + (i / 2).to_i32() * 60, w, h: 52 }
+        let rest = if lit { look.accent_bg } else { look.tint(look.card_bg, 10) }
+        let hover = if lit { look.accent_bg } else { look.tint(look.card_bg, 16) }
+        ui.picture.round_rect(area.x, area.y, area.w, area.h, 26, ui.state_colour(id, rest, hover, hover))
+        ui.text(name, area.x + 16, area.y + 18, adwaita.BODY, true, look.fg)
+        ui.text(state, area.x + 16, area.y + 36, adwaita.SMALLER, false, look.fg)
+        ui.hit(id, area)
+    }
+    y += ((list.len() + 1) / 2).to_i32() * 60
+    small_button(mut ui, "settings", adwaita.Area { x: PAD, y: y + 4, w: 96, h: 36 }, "Settings")
+    small_button(mut ui, "power", adwaita.Area { x: WIDTH - PAD - 96, y: y + 4, w: 96, h: 36 }, "Power")
+    if !q.power { return }
+    for i in 0..4u64 {
+        let area = adwaita.Area { x: PAD, y: y + 48 + i.to_i32() * 40, w: WIDTH - 2 * PAD, h: 34 }
+        let label = if q.asked == POWER[i] { "Press again to ${POWER[i]}" } else { POWER[i].clone() }
+        small_button(mut ui, "do/${POWER[i]}", area, label)
+    }
+}

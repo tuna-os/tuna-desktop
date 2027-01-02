@@ -14,15 +14,40 @@ pub struct Note {
     until: u64 = 0
 }
 
+/// A notification that left the screen unanswered, kept for the calendar's list.
+pub struct Past { app: str, summary: str, body: str }
+
 pub struct Queue {
     notes: Vec<Note>
+    /// The newest is last.
+    history: Vec<Past>
+    /// Do Not Disturb: only urgent ones are shown, the rest go straight to the history.
+    quiet: bool = false
     last: u32 = 0
 }
 
 pub const SHOW_MS: u64 = 5000
 const MOST: u64 = 20
 
-pub fn Queue.new() -> Queue { Queue { notes: Vec.new() } }
+pub fn Queue.new() -> Queue { Queue { notes: Vec.new(), history: Vec.new() } }
+
+priv fn Queue.remember(mut q: Queue, n: Note) {
+    q.history.push(Past { app: n.app.clone(), summary: n.summary.clone(), body: n.body.clone() })
+    q.trim()
+}
+
+/// Keeps the history to its newest.
+priv fn Queue.trim(mut q: Queue) {
+    if q.history.len() <= MOST { return }
+    let kept: Vec<Past> = Vec.new()
+    let skip = q.history.len() - MOST
+    let i = 0u64
+    for p in move std.mem.take(mut q.history) {
+        if i >= skip { kept.push(p) }
+        i += 1
+    }
+    q.history = kept
+}
 
 priv fn Queue.without(mut q: Queue, id: u32) -> bool {
     let kept: Vec<Note> = Vec.new()
@@ -44,6 +69,10 @@ pub fn Queue.add(mut q: Queue, replaces: u32, move note: Note, timeout: i32, urg
         q.last
     }
     note.id = id
+    if q.quiet && !urgent {
+        q.remember(note)
+        return id
+    }
     note.until = if urgent || timeout == 0 { 0 } else if timeout < 0 { now + SHOW_MS } else { now + timeout.cast_unsigned().to_u64() }
     q.notes.push(note)
     while q.notes.len() > MOST { q.without(q.notes[0].id) }
@@ -56,7 +85,13 @@ pub fn Queue.close(mut q: Queue, id: u32) -> bool { q.without(id) }
 /// Removes those whose time has passed, and answers their ids.
 pub fn Queue.expire(mut q: Queue, now: u64) -> Vec<u32> {
     let gone: Vec<u32> = Vec.new()
-    for n in q.notes { if n.until != 0 && now >= n.until { gone.push(n.id) } }
+    for i in 0..q.notes.len() {
+        if q.notes[i].until == 0 || now < q.notes[i].until { continue }
+        gone.push(q.notes[i].id)
+        let past = Past { app: q.notes[i].app.clone(), summary: q.notes[i].summary.clone(), body: q.notes[i].body.clone() }
+        q.history.push(past)
+    }
+    q.trim()
     for id in gone { q.without(id) }
     gone
 }

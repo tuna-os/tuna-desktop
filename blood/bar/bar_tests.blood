@@ -11,6 +11,6 @@ test "the bar has an Activities button on the left" {
         draw(Bar { clock: "09:05", battery: 76 }, mut ui)
         let .Some((x, y)) = ui.centre_of("activities") else { assert false; return }
         assert x < 100 && y == 16
-        assert ui.at(640, 16) == ""
+        assert ui.at(640, 16) == "clock" && ui.at(1250, 16) == "system" && ui.at(400, 16) == ""
     }
 }

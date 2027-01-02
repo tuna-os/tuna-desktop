@@ -1,0 +1,12 @@
+/// The two menus of the top bar: the calendar with the notification list, and quick settings.
+Package {
+    name: "menu"
+    entry: "menu.main"
+    deps: [
+        Dep { name: "adwaita" }
+        Dep { name: "canvas" }
+        Dep { name: "client", allow_ffi: true }
+        Dep { name: "dbus" }
+        Dep { name: "linux", allow_ffi: true }
+    ]
+}

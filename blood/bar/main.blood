@@ -87,9 +87,21 @@ pub fn draw(s: Bar, mut ui: adwaita.Ui) {
     ui.picture.round_rect(apps.x, apps.y, apps.w, apps.h, 14, lit)
     ui.text_centred("Apps", apps, adwaita.BODY, true, look.fg)
     ui.hit("apps", apps)
+    // The clock opens the calendar.
+    let cw = ui.text_width(s.clock, adwaita.BODY, true) + 24
+    let middle = adwaita.Area { x: (w - cw) / 2, y: 2, w: cw, h: HEIGHT - 4 }
+    let shade = ui.state_colour("clock", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(middle.x, middle.y, middle.w, middle.h, 14, shade)
     ui.text_centred(s.clock, adwaita.Area { x: 0, y: 0, w, h: HEIGHT }, adwaita.BODY, true, look.fg)
-    let level = if s.battery < 0 { "no battery" } else { "battery ${s.battery}%" }
-    ui.text(level, w - 12 - ui.text_width(level, adwaita.BODY, false), HEIGHT / 2, adwaita.BODY, false, look.fg)
+    ui.hit("clock", middle)
+    // The right end opens quick settings.
+    let level = if s.battery < 0 { "Menu" } else { "battery ${s.battery}%" }
+    let sw = ui.text_width(level, adwaita.BODY, false) + 24
+    let system = adwaita.Area { x: w - sw - 4, y: 2, w: sw, h: HEIGHT - 4 }
+    let dim = ui.state_colour("system", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(system.x, system.y, system.w, system.h, 14, dim)
+    ui.text_centred(level, system, adwaita.BODY, false, look.fg)
+    ui.hit("system", system)
 }
 
 /// Keeps the panel up until the compositor closes it.
@@ -134,7 +146,10 @@ priv fn serve(mut s: Bar, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.
                         s.overview = !s.overview
                         toggle_overview()
                     }
-                    if clicked == "apps" { linux.spawn("tuna-blood-launcher", std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0") }
+                    let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+                    if clicked == "apps" { linux.spawn("tuna-blood-launcher", display) }
+                    if clicked == "clock" { linux.spawn("tuna-blood-menu calendar", display) }
+                    if clicked == "system" { linux.spawn("tuna-blood-menu quick", display) }
                     dirty = true
                 }
                 .Close => closed = true,

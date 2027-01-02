@@ -4,6 +4,8 @@ namespace notify
 const WIDTH: i32 = 420
 const NAME: str = "org.freedesktop.Notifications"
 const PATH: str = "/org/freedesktop/Notifications"
+/// What the calendar and quick settings ask for, beside the standard interface.
+const OURS: str = "org.tuna.blood.Notifications"
 /// Why a notification closed, as the specification numbers it.
 const EXPIRED: u32 = 1
 const DISMISSED: u32 = 2
@@ -21,6 +23,12 @@ priv fn tree() -> dbus.Tree {
     methods.push(method("GetServerInformation", "", "ssss"))
     let interfaces: Vec<dbus.Interface> = Vec.new()
     interfaces.push(dbus.Interface { name: NAME, methods, properties: Vec.new() })
+    let ours: Vec<dbus.Method> = Vec.new()
+    ours.push(method("History", "", "a(sss)"))
+    ours.push(method("Clear", "", ""))
+    ours.push(method("Quiet", "", "b"))
+    ours.push(method("SetQuiet", "b", ""))
+    interfaces.push(dbus.Interface { name: OURS, methods: ours, properties: Vec.new() })
     let objects: Vec<dbus.Object> = Vec.new()
     objects.push(dbus.Object { path: PATH, interfaces })
     dbus.Tree { objects }
@@ -71,13 +79,40 @@ priv fn take_notification(mut q: Queue, m: dbus.Message, now: u64) -> u32 {
     q.add(number(m.body[1]), move note, timeout, urgent(m.body[6]), now)
 }
 
+/// The history as `a(sss)`: application, summary and body, the newest first.
+priv fn history(q: Queue) -> dbus.Value {
+    let items: Vec<dbus.Value> = Vec.new()
+    let i = q.history.len()
+    while i > 0 {
+        i -= 1
+        let fields: Vec<dbus.Value> = Vec.new()
+        fields.push(.Str(q.history[i].app.clone()))
+        fields.push(.Str(q.history[i].summary.clone()))
+        fields.push(.Str(q.history[i].body.clone()))
+        items.push(.Struct(fields))
+    }
+    .Array { elem: "(sss)", items }
+}
+
+/// The calls of our own interface.
+priv fn own(mut q: Queue, m: dbus.Message, mut values: Vec<dbus.Value>) {
+    if m.member == "History" { values.push(history(q)) }
+    if m.member == "Clear" { q.history = Vec.new() }
+    if m.member == "Quiet" { values.push(.Bool(q.quiet)) }
+    if m.member == "SetQuiet" && m.signature() == "b" {
+        q.quiet = match m.body[0] { .Bool(on) => on, _ => q.quiet }
+    }
+}
+
 /// Answers one call, putting what is to be sent into `out`. True when what is shown may differ.
 pub fn handle(mut q: Queue, m: dbus.Message, now: u64, mut out: Vec<dbus.Message>) -> bool {
     if m.kind != dbus.CALL { return false }
     let values: Vec<dbus.Value> = Vec.new()
     let changed = false
     let ours = m.path == PATH && (m.interface == "" || m.interface == NAME)
-    if ours && m.member == "Notify" && m.signature() == "susssasa{sv}i" {
+    if m.path == PATH && m.interface == OURS {
+        own(mut q, m, mut values)
+    } else if ours && m.member == "Notify" && m.signature() == "susssasa{sv}i" {
         values.push(.Uint32(take_notification(mut q, m, now)))
         changed = true
     } else if ours && m.member == "CloseNotification" && m.signature() == "u" {
@@ -101,19 +136,6 @@ pub fn handle(mut q: Queue, m: dbus.Message, now: u64, mut out: Vec<dbus.Message
     let reply = tree().handle(m, { _call => dbus.Answer.Values(values.clone()) })
     if (m.flags & dbus.NO_REPLY) == 0 { out.push(reply) }
     changed
-}
-
-/// `text` cut short with dots if it is wider than `room`.
-priv fn fitted(ui: adwaita.Ui, text: str, bold: bool, room: i32) -> str {
-    if ui.text_width(text, adwaita.BODY, bold) <= room { return text.clone() }
-    let kept = ""
-    for c: u32 in text.chars() {
-        let next = kept.clone()
-        next.push_char(std.text.Char(c))
-        if ui.text_width("$next...", adwaita.BODY, bold) > room { break }
-        kept = next
-    }
-    "$kept..."
 }
 
 /// The first line of `text` that fits `room`, broken at a space, and what is left.
@@ -145,11 +167,11 @@ pub fn draw(n: Note, mut ui: adwaita.Ui) {
     ui.picture.round_rect(0, 8, WIDTH, h - 8, 16, canvas.rgb(0x000000))
     ui.picture.round_rect(1, 9, WIDTH - 2, h - 10, 15, look.card_bg)
     ui.hit("card", adwaita.Area { x: 0, y: 8, w: WIDTH, h: h - 8 })
-    ui.text(fitted(ui, n.app, false, WIDTH - 80), 16, 26, adwaita.BODY, false, look.dimmed)
-    ui.text(fitted(ui, n.summary, true, WIDTH - 32), 16, 50, adwaita.BODY, true, look.fg)
+    ui.text(ui.fitted(n.app, adwaita.BODY, false, WIDTH - 80), 16, 26, adwaita.BODY, false, look.dimmed)
+    ui.text(ui.fitted(n.summary, adwaita.BODY, true, WIDTH - 32), 16, 50, adwaita.BODY, true, look.fg)
     let (first, rest): (str, str) = broken(ui, n.body, WIDTH - 32)
-    ui.text(fitted(ui, first, false, WIDTH - 32), 16, 72, adwaita.BODY, false, look.fg)
-    ui.text(fitted(ui, rest, false, WIDTH - 32), 16, 92, adwaita.BODY, false, look.fg)
+    ui.text(ui.fitted(first, adwaita.BODY, false, WIDTH - 32), 16, 72, adwaita.BODY, false, look.fg)
+    ui.text(ui.fitted(rest, adwaita.BODY, false, WIDTH - 32), 16, 92, adwaita.BODY, false, look.fg)
     let close = adwaita.Area { x: WIDTH - 40, y: 14, w: 28, h: 28 }
     ui.picture.round_rect(close.x, close.y, close.w, close.h, 14, ui.state_colour("close", look.card_bg, look.tint(look.card_bg, 12), look.tint(look.card_bg, 20)))
     ui.text_centred("x", close, adwaita.BODY, true, look.fg)
@@ -165,7 +187,7 @@ pub fn draw(n: Note, mut ui: adwaita.Ui) {
         let id = "action/${shown[k]}"
         let rest_colour = look.tint(look.card_bg, 8)
         ui.picture.round_rect(area.x, area.y, area.w, area.h, adwaita.BUTTON_RADIUS, ui.state_colour(id, rest_colour, look.tint(look.card_bg, 14), look.tint(look.card_bg, 22)))
-        ui.text_centred(fitted(ui, n.actions[shown[k]].label, true, bw - 12), area, adwaita.BODY, true, look.fg)
+        ui.text_centred(ui.fitted(n.actions[shown[k]].label, adwaita.BODY, true, bw - 12), area, adwaita.BODY, true, look.fg)
         ui.hit(id, area)
     }
 }

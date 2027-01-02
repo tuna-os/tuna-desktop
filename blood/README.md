@@ -35,6 +35,10 @@ maximize it there, and copy and paste between applications.
 
 Your own desktop usually keeps Super for itself. **Ctrl+Alt** does the same inside the window.
 
+Click the clock for the calendar and the notifications you missed, and the right end of the bar for
+quick settings. A control the machine can't do is left out: volume needs `wpctl`, Dark Style needs
+`gsettings`.
+
 Notifications that applications send over D-Bus show as banners under the top bar, with their
 buttons. This needs a session bus at a `unix:path=` address, as a desktop session has.
 

@@ -5,18 +5,18 @@ Blood desktop is. "Part" means the row below says what is there.
 
 | Surface | Blood | What is there, or what is missing |
 |---|---|---|
-| Top bar | part | Activities, Apps, clock, battery. No workspace dots, input source, system menu or tray |
+| Top bar | part | Activities, Apps, clock, battery, and the two menus. No workspace dots, input source or tray |
 | Overview | part | Window previews with titles and close buttons, and the workspaces. No dash or app grid, no dragging |
 | Search | part | Installed applications. No system actions or search providers |
 | Alt+Tab | part | All windows by last use, also Super+Tab. Not grouped by application, no arrow keys |
 | Banners | part | Summary, body, up to three buttons, urgency. No pictures, links, replies or sound |
-| Calendar and notification list | no | |
-| Quick settings | no | |
+| Calendar and notification list | part | Month, today, and the last notifications with Clear. No events, world clocks, weather or media players |
+| Quick settings | part | Volume, mute, brightness, Dark Style, Do Not Disturb, power mode, Settings, suspend, restart, power off, log out. No networks or Bluetooth (no network-facing code), and no lock |
 | Workspaces | part | Added as they fill, by keys or from the overview. No names, animation or dragging between them |
 | Window menu | no | |
 | Wallpaper and its menu | no | |
 | On-screen display | no | |
-| Dialogs (log out, power off, run a command) | no | |
+| Dialogs (log out, power off, run a command) | part | A second press confirms in the menu. No run a command |
 | Shortcuts | part | Terminal, applications, close, overview, switching, quit |
 | Screenshots and recording | no | |
 | Clipboard history | no | Copy and paste between applications works |

@@ -71,3 +71,18 @@ test "a call with the wrong types is refused and shows nothing" {
     assert !notify.handle(mut q, call("Notify", Vec.new()), 0, mut out)
     assert out.len() == 1 && out[0].kind == dbus.ERROR && q.top() is Option.None
 }
+
+test "what is not answered is kept for the calendar, and quiet keeps it off the screen" {
+    let q = notify.Queue.new()
+    let _ = q.add(0, note("seen"), 10, false, 0)
+    let _ = q.expire(10)
+    q.quiet = true
+    let _ = q.add(0, note("later"), -1, false, 20)
+    assert q.top() is Option.None && q.history.len() == 2 && q.history[1].summary == "later"
+    let _ = q.add(0, note("fire"), -1, true, 30)
+    assert q.top() is Option.Some(_)
+    let m = dbus.Message.call("", "/org/freedesktop/Notifications", "org.tuna.blood.Notifications", "History", Vec.new())
+    let out: Vec<dbus.Message> = Vec.new()
+    let _ = notify.handle(mut q, m, 40, mut out)
+    assert out.len() == 1 && out[0].signature() == "a(sss)"
+}

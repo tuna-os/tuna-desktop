@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # Blood builds for AVX2 processors unless told otherwise. Set BLOOD_CPU=native for this machine only.
 export BLOOD_CPU="${BLOOD_CPU:-generic}"
 blood pkg lock >/dev/null
-for p in wayland:server bar:bar launcher:launcher settings:settings notify:notify; do
+for p in wayland:server bar:bar launcher:launcher settings:settings notify:notify menu:menu; do
     blood build "${p%:*}.main" --release -o "out/tuna-blood-${p#*:}"
 done
 if [ $# -gt 0 ]; then
