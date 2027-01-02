@@ -928,6 +928,23 @@ pub enum SessionMode {
     Scroll,
 }
 
+/// Mosaic's fixed Super+Ctrl(+Shift)+arrow chords by the key name
+/// `RunAction` takes: the direction, and whether it swaps rather than
+/// focuses.
+pub(crate) const MOSAIC_ACTIONS: [(&str, tuna_shell_control::Direction, bool); 8] = {
+    use tuna_shell_control::Direction::{Down, Left, Right, Up};
+    [
+        ("focus-left", Left, false),
+        ("focus-right", Right, false),
+        ("focus-up", Up, false),
+        ("focus-down", Down, false),
+        ("swap-left", Left, true),
+        ("swap-right", Right, true),
+        ("swap-up", Up, true),
+        ("swap-down", Down, true),
+    ]
+};
+
 /// The window layout the user chose (`org.tuna.shell.wm layout-mode`,
 /// #2039).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20508,6 +20525,33 @@ impl WindowManager {
         self.run_strip_action(state, action, None);
         self.commit_strip_preview(state);
         Some(true)
+    }
+
+    /// Carry out Mosaic's fixed chord named `key` of
+    /// `org.tuna.shell.mosaic.actions`, as pressing it would
+    /// (`org.tuna.Shell.Strip1.RunAction`). `None` when no chord has that
+    /// name; `Some(false)` outside mosaic layout.
+    pub fn run_mosaic_action(&mut self, state: &mut State, key: &str) -> Option<bool> {
+        let &(_, direction, swap) = MOSAIC_ACTIONS.iter().find(|(name, ..)| *name == key)?;
+        Some(self.mosaic_chord(state, direction, swap))
+    }
+
+    /// Switch layout as the action `key` of `org.tuna.shell.wm.actions`
+    /// says, persisting the choice as Super+Shift+T does. `None` when no
+    /// action has that name.
+    pub fn run_layout_action(&mut self, state: &mut State, key: &str) -> Option<()> {
+        let mode = match key {
+            "set-layout-windowed" => LayoutMode::Windowed,
+            "set-layout-scrolling" => LayoutMode::Scrolling,
+            "set-layout-mosaic" => LayoutMode::Mosaic,
+            "toggle-scrolling" => self.toggle_scrolling(state),
+            _ => return None,
+        };
+        if key != "toggle-scrolling" {
+            self.set_layout_mode(state, mode);
+        }
+        self.mode_writes.push(mode);
+        Some(())
     }
 
     /// What a strip binding does. `keycode` is the key pressed for it, if
