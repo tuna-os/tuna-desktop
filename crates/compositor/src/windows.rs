@@ -13388,7 +13388,9 @@ impl WindowManager {
     /// Give `id`'s column the width its window rule sets now. A column it
     /// shares keeps its width, except for a full width that only a rule
     /// `id` no longer matches gave it, and so does one already resized,
-    /// under the full width.
+    /// under the full width. A window its session put back keeps the width
+    /// it was saved with, whatever a rule or the width remembered for its
+    /// app would give a new column.
     fn settle_column_width(&mut self, state: &mut State, id: u64) {
         let (Some(opening), Some(column)) = (
             self.opening.get(&id).cloned(),
@@ -13396,6 +13398,9 @@ impl WindowManager {
         ) else {
             return;
         };
+        if opening.restored || self.strip_restored.contains_key(&id) {
+            return;
+        }
         let shared = self
             .windows
             .iter()

@@ -12,6 +12,7 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_fraction_applies_to_columns_opened_afterwards -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
   && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
   && cargo test --locked -p tuna-compositor --lib width_memory:: >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+  && cargo test --locked -p tuna-compositor --lib session_strip::a_restored_column_keeps_its_width_over_the_one_remembered_for_its_app -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
   && cargo test --locked -p tuna-compositor --test windows -- --exact \
     client_resize::strip_remembers_the_last_column_width_per_app \
     client_resize::strip_remembers_a_preset_width_cycled_with_super_r \
@@ -129,7 +130,7 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-DRIFT pass A held Super+[ or Super+] keeps sliding the strip view at drift-speed until released, and Reduced Motion gives one step' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-WINDOW-ANIMATIONS pass Scroll-mode settings time window open and close, with GNOME effects as the default and Reduced Motion fades only' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
-  printf '%s\n' 'G-SCROLL-COLUMN-WIDTH-MEMORY pass A new scroll-mode window opens at the last column width its app was given, by size or Super+R, never a full-width, floated or left-behind one, and a window rule, even 0, wins' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-COLUMN-WIDTH-MEMORY pass A new scroll-mode window opens at the last column width its app was given, by size or Super+R, never a full-width, floated or left-behind one, a window rule, even 0, wins, and a window its session restores keeps its saved width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-STRIP-DBUS pass On a private bus, org.tuna.Shell.Strip routes its five actions and GetLayout to the event loop, and refuses callers while off or locked and sandboxed or foreign ones' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"

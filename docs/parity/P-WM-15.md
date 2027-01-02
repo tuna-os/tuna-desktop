@@ -63,6 +63,7 @@
 - cargo:strip_full_width_never_replaces_the_remembered_width
 - cargo:strip_floated_or_left_behind_windows_keep_the_remembered_width
 - cargo:strip_window_rule_of_zero_wins_over_the_remembered_width
+- cargo:a_restored_column_keeps_its_width_over_the_one_remembered_for_its_app
 - proof:G-SCROLL-COLUMN-WIDTH-MEMORY
 - proof:G-SCROLL-FOCUS-MODE
 - cargo:super_shift_c_cycles_the_focus_mode_and_asks_for_it_to_be_saved
