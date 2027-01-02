@@ -6,7 +6,8 @@
 //!
 //! - **Session**: libseat (logind or seatd) grants device access and
 //!   reports VT pause/activate. Ctrl+Alt+F1..F12 switches VTs.
-//! - **Device**: udev's primary GPU for the seat (or
+//! - **Device**: udev's primary GPU for the seat, or the first card with
+//!   a connector when that one cannot drive a display (or
 //!   `TUNA_DRM_DEVICE`), opened through the session; GBM allocates
 //!   scanout buffers and EGL/GLES renders into them.
 //! - **Outputs**: every connected connector with its preferred mode and
@@ -993,6 +994,41 @@ impl std::fmt::Display for DrmInitError {
     }
 }
 
+/// The card to scan out on: the first of `cards` (udev's primary GPU
+/// first) that has a connector, else the first card.
+///
+/// Apple Silicon and many other SoCs split rendering and display into two
+/// DRM devices, and the render-only one can sort first. It has no
+/// connectors, so nothing can be shown on it; Mesa still renders on it
+/// through the display card (Mutter ignores it as an output the same way).
+fn display_card(
+    cards: &[std::path::PathBuf],
+    sys_drm: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    // A connector of cardN is listed as /sys/class/drm/cardN-<name>.
+    let connectors: Vec<String> = std::fs::read_dir(sys_drm)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_connector = |card: &&std::path::PathBuf| {
+        card.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                let prefix = format!("{name}-");
+                connectors.iter().any(|entry| entry.starts_with(&prefix))
+            })
+    };
+    cards
+        .iter()
+        .find(has_connector)
+        .or_else(|| cards.first())
+        .cloned()
+}
+
 fn err(context: &str) -> impl Fn(String) -> DrmInitError + '_ {
     move |e| DrmInitError(format!("{context}: {e}"))
 }
@@ -1372,15 +1408,16 @@ impl DrmBackend {
         let seat = session.seat();
         let path = match std::env::var_os("TUNA_DRM_DEVICE") {
             Some(path) => std::path::PathBuf::from(path),
-            None => smithay::backend::udev::primary_gpu(&seat)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    smithay::backend::udev::all_gpus(&seat)
-                        .ok()
-                        .and_then(|gpus| gpus.into_iter().next())
-                })
-                .ok_or_else(|| DrmInitError(format!("no GPU on seat {seat}")))?,
+            None => {
+                let mut cards: Vec<_> = smithay::backend::udev::primary_gpu(&seat)
+                    .ok()
+                    .flatten()
+                    .into_iter()
+                    .collect();
+                cards.extend(smithay::backend::udev::all_gpus(&seat).unwrap_or_default());
+                display_card(&cards, std::path::Path::new("/sys/class/drm"))
+                    .ok_or_else(|| DrmInitError(format!("no GPU on seat {seat}")))?
+            }
         };
         let fd = session
             .open(
@@ -3329,6 +3366,61 @@ mod wake_event_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `/sys/class/drm` with these entries, as the kernel lays it out.
+    fn sys_drm(entries: &[&str]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for entry in entries {
+            std::fs::create_dir(dir.path().join(entry)).unwrap();
+        }
+        dir
+    }
+
+    fn cards(names: &[&str]) -> Vec<std::path::PathBuf> {
+        names
+            .iter()
+            .map(|name| std::path::Path::new("/dev/dri").join(name))
+            .collect()
+    }
+
+    #[test]
+    fn a_render_only_card_is_passed_over() {
+        // Apple Silicon: the GPU sorts first and has no connector.
+        let sys = sys_drm(&["card0", "card1", "card1-eDP-1", "renderD128"]);
+        assert_eq!(
+            display_card(&cards(&["card0", "card1"]), sys.path()),
+            Some("/dev/dri/card1".into())
+        );
+    }
+
+    #[test]
+    fn the_first_card_with_a_connector_wins() {
+        let sys = sys_drm(&["card0", "card0-eDP-1", "card1", "card1-DP-1"]);
+        assert_eq!(
+            display_card(&cards(&["card0", "card1"]), sys.path()),
+            Some("/dev/dri/card0".into())
+        );
+    }
+
+    #[test]
+    fn one_cards_connectors_are_not_anothers() {
+        // card1 must not claim card10's connector.
+        let sys = sys_drm(&["card1", "card10", "card10-HDMI-A-1"]);
+        assert_eq!(
+            display_card(&cards(&["card1", "card10"]), sys.path()),
+            Some("/dev/dri/card10".into())
+        );
+    }
+
+    #[test]
+    fn without_any_connector_the_first_card_is_kept() {
+        let sys = sys_drm(&["card0"]);
+        assert_eq!(
+            display_card(&cards(&["card0"]), sys.path()),
+            Some("/dev/dri/card0".into())
+        );
+        assert_eq!(display_card(&[], sys.path()), None);
+    }
 
     #[test]
     fn a_robust_context_skips_the_plain_attempt() {
