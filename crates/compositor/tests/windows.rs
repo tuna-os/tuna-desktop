@@ -19100,6 +19100,172 @@ mod client_resize {
         assert_eq!(client_d.configure_sizes.last(), Some(&(616, 736)));
     }
 
+    /// #4178: an app reopens at the width its last column was given; a
+    /// window rule, even 0, wins over it.
+    #[test]
+    fn strip_remembers_the_last_column_width_per_app() {
+        use tuna_shell_control::StripAction::SetColumnWidth;
+        let store = std::env::temp_dir().join(format!("tuna-widths-test-{}", std::process::id()));
+        let mut f = layout_windows();
+        f.manager.start_width_memory_at(store.join("widths.json"));
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+
+        let (conn, mut queue, mut client, id) = open_app(&mut f, "gamma", "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        assert!(f
+            .manager
+            .strip_action(&mut f.comp.state, SetColumnWidth { width: 700 }));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, id).0, 700);
+        client.toplevel.as_ref().unwrap().destroy();
+        client.xdg_surface.as_ref().unwrap().destroy();
+        client.surface.as_ref().unwrap().destroy();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.geometry(id).is_none());
+
+        let (_c, _q, _cl, again) = open_app(&mut f, "delta", "org.tuna.Code");
+        let opened = size(&f, again).0;
+        assert!(
+            (680..=720).contains(&opened),
+            "remembered, not 616: {opened}"
+        );
+        let (_c2, _q2, _cl2, other) = open_app(&mut f, "omega", "org.tuna.Other");
+        assert_eq!(size(&f, other).0, 616, "other apps keep the default");
+
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Code'>, 'default-column-width': <0.25>}]",
+        );
+        let (_c3, _q3, _cl3, ruled) = open_app(&mut f, "zeta", "org.tuna.Code");
+        assert_eq!(size(&f, ruled).0, 300, "the window rule wins");
+        std::fs::remove_dir_all(store).ok();
+    }
+
+    /// Close `client`'s window and let the layout settle.
+    fn close_app(
+        f: &mut Fixture,
+        conn: &Connection,
+        queue: &mut EventQueue<Client>,
+        client: &mut Client,
+    ) {
+        client.toplevel.as_ref().unwrap().destroy();
+        client.xdg_surface.as_ref().unwrap().destroy();
+        client.surface.as_ref().unwrap().destroy();
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+    }
+
+    /// A fixture in scroll mode with an empty width store.
+    fn width_memory_fixture(name: &str) -> (Fixture, std::path::PathBuf) {
+        let store = std::env::temp_dir().join(format!("tuna-widths-{name}-{}", std::process::id()));
+        let mut f = layout_windows();
+        f.manager.start_width_memory_at(store.join("widths.json"));
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        (f, store)
+    }
+
+    /// Open `org.tuna.Code`, give its column `width` and close it.
+    fn open_size_and_close(f: &mut Fixture, title: &str, width: u32) {
+        use tuna_shell_control::StripAction::SetColumnWidth;
+        let (conn, mut queue, mut client, id) = open_app(f, title, "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        assert!(f
+            .manager
+            .strip_action(&mut f.comp.state, SetColumnWidth { width }));
+        f.manager.reconcile(&mut f.comp.state);
+        close_app(f, &conn, &mut queue, &mut client);
+    }
+
+    fn opens_at(f: &mut Fixture, title: &str) -> i32 {
+        let (_conn, _queue, _client, id) = open_app(f, title, "org.tuna.Code");
+        size(f, id).0
+    }
+
+    /// #4178: Super+R records its preset proportion, as SetColumnWidth does.
+    #[test]
+    fn strip_remembers_a_preset_width_cycled_with_super_r() {
+        let (mut f, store) = width_memory_fixture("preset");
+        let (conn, mut queue, mut client, id) = open_app(&mut f, "gamma", "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, R_KEYCODE);
+        release(&mut f.manager, &mut f.comp, R_KEYCODE);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.reconcile(&mut f.comp.state);
+        let cycled = size(&f, id).0;
+        assert_ne!(cycled, 616, "Super+R moved off the default");
+        close_app(&mut f, &conn, &mut queue, &mut client);
+        assert_eq!(opens_at(&mut f, "delta"), cycled);
+        std::fs::remove_dir_all(store).ok();
+    }
+
+    /// #4178: closing a full-width column keeps the width remembered before.
+    #[test]
+    fn strip_full_width_never_replaces_the_remembered_width() {
+        let (mut f, store) = width_memory_fixture("full");
+        open_size_and_close(&mut f, "gamma", 700);
+        let (conn, mut queue, mut client, id) = open_app(&mut f, "delta", "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, F_KEYCODE);
+        release(&mut f.manager, &mut f.comp, F_KEYCODE);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(size(&f, id).0 > 1000, "full width: {}", size(&f, id).0);
+        close_app(&mut f, &conn, &mut queue, &mut client);
+        assert!((680..=720).contains(&opens_at(&mut f, "zeta")));
+        std::fs::remove_dir_all(store).ok();
+    }
+
+    /// #4178: a window floated above the strip, or closed after leaving
+    /// scroll mode, leaves the strip width it had as it was.
+    #[test]
+    fn strip_floated_or_left_behind_windows_keep_the_remembered_width() {
+        let (mut f, store) = width_memory_fixture("floated");
+        open_size_and_close(&mut f, "gamma", 700);
+
+        let (conn, mut queue, mut client, id) = open_app(&mut f, "delta", "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        use tuna_shell_control::StripAction::SetColumnWidth;
+        assert!(f
+            .manager
+            .strip_action(&mut f.comp.state, SetColumnWidth { width: 400 }));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+        close_app(&mut f, &conn, &mut queue, &mut client);
+
+        let (conn, mut queue, mut client, id) = open_app(&mut f, "zeta", "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        assert!(f
+            .manager
+            .strip_action(&mut f.comp.state, SetColumnWidth { width: 500 }));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.set_scroll(&mut f.comp.state, false));
+        close_app(&mut f, &conn, &mut queue, &mut client);
+
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!((680..=720).contains(&opens_at(&mut f, "omega")));
+        std::fs::remove_dir_all(store).ok();
+    }
+
+    /// #4178: a window rule of 0 ("the window chooses") also wins.
+    #[test]
+    fn strip_window_rule_of_zero_wins_over_the_remembered_width() {
+        let (mut f, store) = width_memory_fixture("zero");
+        open_size_and_close(&mut f, "gamma", 700);
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Code'>, 'default-column-width': <0.0>}]",
+        );
+        let opened = opens_at(&mut f, "delta");
+        assert!(
+            !(680..=720).contains(&opened),
+            "remembered, not chosen: {opened}"
+        );
+        std::fs::remove_dir_all(store).ok();
+    }
+
     /// The compositor may see a new toplevel before the requests naming it:
     /// what the window is called at its first commit decides.
     #[test]

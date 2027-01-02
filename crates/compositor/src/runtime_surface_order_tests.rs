@@ -3765,6 +3765,74 @@ mod session_strip {
             assert_eq!(now.strip, saved[index].strip, "window {index}");
         }
     }
+
+    /// #4178: a window its session puts back keeps the width it was saved
+    /// with, not the one remembered for its app, when its first commit
+    /// settles its column.
+    #[test]
+    fn a_restored_column_keeps_its_width_over_the_one_remembered_for_its_app() {
+        use crate::xdg_session::{StripHeight, StripPlace, StripState};
+        let store =
+            std::env::temp_dir().join(format!("tuna-widths-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&store).unwrap();
+        let file = store.join("widths.json");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"widths":[{"app-id":"org.example.Restored","width":0.7}]}"#,
+        )
+        .unwrap();
+        for (proportion, full) in [(400_000, false), (500_000, false), (500_000, true)] {
+            let (before, ids) = scrolling(1);
+            let mut saved = before
+                .manager
+                .test_session_snapshot(&before.comp.state, ids[0])
+                .expect("a snapshot");
+            let place = StripPlace {
+                column: 0,
+                tile: 0,
+                tiles: 1,
+                tabbed: false,
+                fullscreen: false,
+                proportion,
+                preset: None,
+                fixed: None,
+                full,
+                height: StripHeight::Auto(1000),
+            };
+            saved.strip = Some(StripState::Column(place));
+
+            let mut after = Session::new();
+            after.manager.start_width_memory_at(file.clone());
+            after.manager.set_scroll(&mut after.comp.state, true);
+            // Restored after the toplevel exists and before its first
+            // commit, as a session asks for a window already mapped.
+            let surface = after.app.surface();
+            let base = after.app.globals.xdg_base.clone().unwrap();
+            let xdg = base.get_xdg_surface(&surface, &after.app.qh, ());
+            xdg.get_toplevel(&after.app.qh, ())
+                .set_app_id("org.example.Restored".into());
+            after.roundtrip();
+            after.pump(|s| s.manager.window_ids().count() == 1);
+            let id = after.manager.window_ids().next().expect("a window");
+            after
+                .manager
+                .test_session_restore(&mut after.comp.state, id, &saved);
+            surface.commit();
+            after.roundtrip();
+            after.app.draw(&surface, 64, 48);
+            after.roundtrip();
+            let now = after
+                .manager
+                .test_session_snapshot(&after.comp.state, id)
+                .expect("a snapshot");
+            assert_eq!(
+                now.strip,
+                Some(StripState::Column(place)),
+                "proportion {proportion}, full {full}"
+            );
+        }
+        std::fs::remove_dir_all(store).ok();
+    }
 }
 
 /// Scroll mode keeps the windows in column order, so a column's menu that

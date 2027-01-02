@@ -17443,6 +17443,7 @@ fn run_loop(
     let hardware = false;
     if (hardware && !session.greeter) || crate::window_memory::forced() {
         runtime.manager.start_window_memory();
+        runtime.manager.start_width_memory();
         if runtime.manager.window_memory_deadline().is_some() {
             crate::session_manager::reopen_windows(&runtime.socket_name);
         }
