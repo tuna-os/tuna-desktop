@@ -1113,9 +1113,10 @@ impl PreviewChrome {
                 (x - f64::from(bounds.x())) as f32,
                 (y - f64::from(bounds.y())) as f32,
             );
-            let transform = gtk::gsk::Transform::new()
-                .translate(&corner)
-                .scale(glide.scale as f32, glide.scale as f32);
+            let transform = gtk::gsk::Transform::new().translate(&corner).scale(
+                crate::transient::invertible_scale(glide.scale),
+                crate::transient::invertible_scale(glide.scale),
+            );
             self.fixed.set_child_transform(widget, Some(&transform));
         } else {
             // A plain move also drops a finished glide's scale.

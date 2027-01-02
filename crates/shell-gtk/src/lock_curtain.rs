@@ -714,7 +714,7 @@ fn place(page: &gtk::Widget, width: i32, height: i32, frame: Frame) {
     let content = (page_height - top - page.margin_bottom()).max(0);
     let cx = x + page_width as f32 / 2.0;
     let cy = top as f32 + content as f32 / 2.0;
-    let scale = frame.scale.max(0.0) as f32;
+    let scale = crate::transient::invertible_scale(frame.scale);
     let transform = gtk::gsk::Transform::new()
         .translate(&gtk::graphene::Point::new(cx, cy + frame.dy as f32))
         .scale(scale, scale)
