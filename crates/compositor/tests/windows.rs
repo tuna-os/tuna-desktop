@@ -5300,6 +5300,76 @@ fn a_strip_binding_runs_by_its_key_name() {
     assert_eq!(f.manager.model().focused(), Some(a));
 }
 
+/// The window and layer keys of `org.tuna.shell.keybindings` run by name
+/// (`org.tuna.Shell.Strip1.RunAction`), each in the layout it is for.
+#[test]
+fn a_shell_binding_runs_by_its_key_name() {
+    let mut f = three_windows();
+    let a = f.id_a;
+    let run = |f: &mut ThreeFixture, key: &str| {
+        let ran = f.manager.run_shell_binding(&mut f.comp.state, key);
+        f.manager.reconcile(&mut f.comp.state);
+        ran
+    };
+    assert_eq!(run(&mut f, "no-such-key"), None);
+    assert_eq!(run(&mut f, "power-off-monitors"), None);
+    assert_eq!(run(&mut f, "dictate"), None);
+
+    // The layer keys are for scroll mode, the float key for Mosaic.
+    for key in ["toggle-floating-layer", "toggle-recent-floating-window"] {
+        assert_eq!(run(&mut f, key), Some(false), "{key}");
+    }
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(false));
+
+    // A quarter tile toggles on the focused window.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let before = f.manager.geometry(a);
+    for (key, side) in [
+        ("toggle-tiled-top-left", TileSide::TopLeft),
+        ("toggle-tiled-top-right", TileSide::TopRight),
+        ("toggle-tiled-bottom-left", TileSide::BottomLeft),
+        ("toggle-tiled-bottom-right", TileSide::BottomRight),
+    ] {
+        assert_eq!(run(&mut f, key), Some(true), "{key}");
+        assert_eq!(
+            f.manager.window_layout(a),
+            Some(WindowLayout::Tiled(side)),
+            "{key}"
+        );
+        assert_eq!(run(&mut f, key), Some(true), "{key} again");
+        assert_ne!(
+            f.manager.window_layout(a),
+            Some(WindowLayout::Tiled(side)),
+            "{key} again"
+        );
+        assert_eq!(f.manager.geometry(a), before, "{key} again");
+    }
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(a), Some(false));
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(true));
+    assert_eq!(f.manager.mosaic_floated(a), Some(true));
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(true));
+    assert_eq!(f.manager.mosaic_floated(a), Some(false));
+    f.manager.set_mosaic(false);
+
+    let mut f = two_floating();
+    assert_eq!(run(&mut f, "toggle-floating-layer"), Some(true));
+    assert_eq!(drawn_ids(&f), HashSet::from([f.id_a]));
+    assert_eq!(run(&mut f, "toggle-floating-layer"), Some(true));
+    assert_eq!(drawn_ids(&f).len(), 3, "every window is back");
+    assert_eq!(run(&mut f, "toggle-recent-floating-window"), Some(true));
+    assert_eq!(
+        drawn_ids(&f).len(),
+        3,
+        "the tiled window is focused: it recalls"
+    );
+    assert_eq!(run(&mut f, "toggle-recent-floating-window"), Some(true));
+    assert_eq!(drawn_ids(&f).len(), 2, "the most recent floating one hides");
+    assert_eq!(run(&mut f, "toggle-mosaic-float"), Some(false));
+}
+
 /// The Mosaic focus and swap actions move focus and windows by name as the
 /// arrow chords do.
 #[test]

@@ -3,6 +3,7 @@
 
 use gio::prelude::*;
 use tuna_read_aloud::command::Command;
+use tuna_shell_control::features::shell_action::ShellAction;
 use tuna_shell_control::{MAX_SWITCHER_KEYS, WindowAction, dynamic_workspace_count};
 use tuna_shell_host::control::{ControlClient, ControlError};
 
@@ -146,6 +147,19 @@ fn does(action: Action) -> Does {
         Action::Swallow | Action::WorkspaceInColumn(_) | Action::MoveToWorkspaceInColumn(_) => {
             Does::Nothing
         }
+    }
+}
+
+/// What the shell does when the compositor runs a shell key by name
+/// (`org.tuna.Shell.Strip1.RunAction`).
+pub fn does_shell_action(action: ShellAction) -> Does {
+    match action {
+        ShellAction::ShowKeyboardShortcuts => Does::ShowAll,
+        ShellAction::SpeakSelection => Does::ReadAloud(Command::SpeakSelection),
+        ShellAction::ReadWindow => Does::ReadAloud(Command::ReadWindow),
+        ShellAction::Dictate => Does::Dictate,
+        ShellAction::OpenAgent => Does::Agent,
+        ShellAction::ToggleClipboardHistory => Does::Menu(OpenMenu::Clipboard),
     }
 }
 
@@ -313,6 +327,29 @@ mod tests {
             flags: 0,
         };
         assert_eq!(agent(&[own]).as_deref(), Some("<Super>c"));
+    }
+
+    #[test]
+    fn a_shell_action_named_over_d_bus_does_what_its_key_does() {
+        for (action, does) in [
+            (ShellAction::ShowKeyboardShortcuts, Does::ShowAll),
+            (
+                ShellAction::SpeakSelection,
+                Does::ReadAloud(Command::SpeakSelection),
+            ),
+            (
+                ShellAction::ReadWindow,
+                Does::ReadAloud(Command::ReadWindow),
+            ),
+            (ShellAction::Dictate, Does::Dictate),
+            (ShellAction::OpenAgent, Does::Agent),
+            (
+                ShellAction::ToggleClipboardHistory,
+                Does::Menu(OpenMenu::Clipboard),
+            ),
+        ] {
+            assert_eq!(does_shell_action(action), does, "{action:?}");
+        }
     }
 
     #[test]
