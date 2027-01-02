@@ -343,7 +343,7 @@ class PackagePolicy(unittest.TestCase):
                 directory.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.tools) + ':' + os.environ['PATH'], FIXTURE=str(self.stage))
         self.tool('dpkg-deb', '''case "$1" in
--c) find "$FIXTURE" -type f | while read -r path; do echo "-rwxr-xr-x $path"; done ;;
+-c) find "$FIXTURE" -mindepth 1 | while read -r path; do echo "-rwxr-xr-x $path"; done ;;
 -f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.4), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, libvulkan1, mesa-vulkan-drivers, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus, gstreamer1.0-tools, fuse3' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
 -x) cp -pR "$FIXTURE/." "$3/" ;;
 --ctrl-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./conffiles ;;
@@ -587,10 +587,17 @@ esac''')
         self.assertEqual(self.check(), 0)
         manifest.unlink()
         self.assertNotEqual(self.check(), 0)
+        (manifest.parent / 'other.toml').write_text('x')
         manifest.symlink_to('other.toml')
         self.assertNotEqual(self.check(), 0)
         manifest.unlink()
+        manifest.mkdir()
+        self.assertNotEqual(self.check(), 0)
+        manifest.rmdir()
+        (manifest.parent / 'other.toml').unlink()
         shutil.copyfile(ROOT / 'share/switchblade/providers.d/tuna-desktop.toml', manifest)
+        manifest.chmod(0o755)
+        self.assertNotEqual(self.check(), 0)
         manifest.chmod(0o644)
         self.assertEqual(self.check(), 0)
 
