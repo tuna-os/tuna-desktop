@@ -262,7 +262,8 @@ wheel or an up or down swipe; no sideways swipe slides them
 ([ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md)). A vertical swipe
 takes niri's 300 touchpad units per workspace. In the overview's window picker a sideways
 wheel or two-finger scroll pans the active card's row of previews, as niri
-scrolls the hovered workspace's columns; a sideways touchpad swipe there moves
+scrolls the hovered workspace's columns, and the preview that comes to the
+middle is the selected, hovered one; a sideways touchpad swipe there moves
 nothing yet.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)

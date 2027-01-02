@@ -3091,8 +3091,19 @@ impl OverviewMotion {
         let under = settled
             .then(|| hovered_holding(base, pointer, self.hovered))
             .flatten();
+        // A row panned by the wheel has a selected preview: while the
+        // pointer is on no other one, that is the active preview, so the
+        // shell draws and activates it as it does a hovered one (#4159).
+        let chosen = settled
+            .then(|| {
+                self.row_selected
+                    .map(|(_, id)| id)
+                    .filter(|id| base.previews.iter().any(|p| p.active && p.id == *id))
+            })
+            .flatten();
         let left = self.hovered.filter(|id| {
             under.is_none()
+                && chosen.is_none()
                 && settled
                 && cues.open
                 && base.previews.iter().any(|p| p.active && p.id == *id)
@@ -3103,7 +3114,7 @@ impl OverviewMotion {
         let expired = left.filter(|_| waited.is_some_and(|t| t >= HOVER_LEAVE_DELAY_MS));
         self.hover_left = expired.is_some();
         self.hover_leave = waited.filter(|_| expired.is_none());
-        self.hovered = under.or(left.filter(|_| expired.is_none()));
+        self.hovered = under.or(chosen).or(left.filter(|_| expired.is_none()));
         if let Some(id) = self.hovered {
             if !self.hover.iter().any(|(h, _)| *h == id) {
                 self.hover.push((id, Tween::settled(0.0)));
@@ -9243,6 +9254,52 @@ mod tests {
         let mut scene = gnome.clone();
         pan_row(&mut scene, Some(3));
         assert_eq!(scene, gnome);
+    }
+
+    /// The preview the wheel panned to is the active one the shell gets as
+    /// hovered, with the pointer on no preview, until the pointer is on
+    /// another (#4159).
+    #[test]
+    fn the_preview_a_pan_selects_is_the_hovered_one() {
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        let windows: Vec<_> = (0..9)
+            .map(|n| win(1 + n as u64, 0, 20 + 450 * n, 180, 400, 300))
+            .collect();
+        let laid = layout_directed(output(), 32, &[0], 0, &windows, true, column);
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        let scene = |motion: &OverviewMotion| {
+            let mut base = laid.clone();
+            motion.pan_row(&mut base, 0);
+            base
+        };
+        let start = scene(&motion);
+        away(&mut motion, &start, 0.0);
+        away(&mut motion, &start, HOVER_MS);
+        assert_eq!(motion.hovered(), None, "nothing is selected yet");
+        let to = scene(&motion).row.unwrap().step(3);
+        motion.select_in_row(0, to);
+        let base = scene(&motion);
+        // Long after the leave delay: a selection is not a hover that ends.
+        for _ in 0..3 {
+            away(&mut motion, &base, 1000.0);
+        }
+        assert_eq!(motion.hovered(), Some(to));
+        let mut published = base.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published.hovered, Some(to));
+        // The pointer on another preview hovers that one.
+        // The neighbour, which the card shows.
+        let other = to - 1;
+        let on_other = center_of(&base, other);
+        motion.step_scene(0.0, &base, cues(false, false), None, on_other);
+        assert_eq!(motion.hovered(), Some(other));
+        // A closed overview forgets the selection.
+        motion.reset_scene();
+        assert_eq!(motion.hovered(), None);
     }
 
     /// A window more than half off its workspace has its miniature's
