@@ -2818,11 +2818,11 @@ def settings_apps_store(action, *args):
     raise ValueError("unknown settings-apps store request")
 
 
-def settings_apps_portal_call(what):
+def settings_apps_portal_call(what, *arguments):
     """One portal call from inside SETTINGS_APPS_APP's Flatpak sandbox, and
     the portal's answer as the client printed it."""
     ran = as_user("flatpak", "run", "--command=tuna-vm-shortcuts-client", SETTINGS_APPS_APP, f"--{what}",
-                  check=False, timeout=40)
+                  *arguments, check=False, timeout=40)
     lines = ran.stdout.strip().splitlines()
     if not lines:
         raise RuntimeError(f"the sandboxed {what} caller said nothing: {ran.stderr.strip()[-500:]}")
@@ -2835,6 +2835,16 @@ def settings_apps_background():
 
 def settings_apps_camera():
     return settings_apps_portal_call("camera")
+
+
+def settings_apps_notify(ident, title):
+    """Notification.AddNotification from inside the app's sandbox."""
+    return settings_apps_portal_call("notify", ident, title)
+
+
+def settings_apps_unnotify(ident):
+    """Notification.RemoveNotification from inside the app's sandbox."""
+    return settings_apps_portal_call("unnotify", ident)
 
 
 def settings_apps_identity():
@@ -4175,6 +4185,10 @@ def main():
         result = settings_apps_background()
     elif action == "app-settings-apps-camera":
         result = settings_apps_camera()
+    elif action == "app-settings-apps-notify" and len(sys.argv) == 4:
+        result = settings_apps_notify(*sys.argv[2:])
+    elif action == "app-settings-apps-unnotify" and len(sys.argv) == 3:
+        result = settings_apps_unnotify(sys.argv[2])
     elif action == "app-default-handlers":
         result = default_handlers(*sys.argv[2:])
     elif action.startswith("app-client-"):

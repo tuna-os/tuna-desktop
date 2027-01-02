@@ -7241,6 +7241,10 @@ class SettingsAppsGuest:
         self.ui_override = {}
         self.restores = []
         self.portal_asked = []
+        self.notified = []
+        self.removed = []
+        self.banners = {}
+        self.banner_reads = 0
         self.pids = {'store': 500, 'settings': 9001}
         self.opens = 0
         self.store_restarts = 0
@@ -7404,6 +7408,32 @@ class SettingsAppsGuest:
                 granted = False
             return {'event': 'background', 'sandboxed': self.broken != 'host caller',
                     'response': 0 if granted else 1, 'background': granted}
+        if action == 'app-settings-apps-notify':
+            ident, title = args
+            self.notified.append((ident, title, self.store['notifications']))
+            if self.broken == 'notification portal unanswered':
+                return {'event': 'refused', 'stage': 'AddNotification', 'error': 'no reply'}
+            allowed = self.store['notifications'] != ['no']
+            if self.broken == 'notification shown despite no':
+                allowed = True
+            if self.broken == 'notification hidden despite yes':
+                allowed = False
+            if allowed:
+                self.banners[ident] = title
+            return {'event': 'notify', 'sandboxed': self.broken != 'notification host caller', 'id': ident}
+        if action == 'app-settings-apps-unnotify':
+            self.removed.append(args[0])
+            if self.broken == 'unnotify fails':
+                return {'app_error': 'RuntimeError: RemoveNotification refused'}
+            self.banners.pop(args[0], None)
+            return {'event': 'unnotify', 'sandboxed': True, 'id': args[0]}
+        if action == 'gates-a11y':
+            assert args == ('Notifications',), args
+            self.banner_reads += 1
+            if self.broken == 'banner tree unreadable' or self.banner_reads == 1:
+                return {'gates_error': "RuntimeError: the application's accessibility root is not unique (0 roots)"}
+            return {'nodes': [{'role': 'label', 'name': title, 'toplevel': 'Notifications', 'depth': 3}
+                              for title in self.banners.values()]}
         if action == 'app-settings-apps-identity':
             return {name: {'pid': pid, 'start_ticks': pid * 10} for name, pid in self.pids.items()}
         if action == 'app-settings-apps-restart-store':
@@ -7669,6 +7699,70 @@ class SettingsApps(unittest.TestCase):
                     self.assertEqual(guest.microphone, initial)
                     self.assertIsNone(guest.camera)
                     self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_settings_apps_notifications_are_enforced_from_the_sandbox(self):
+        for initial in (None, ['no'], ['ask']):
+            with self.subTest(initial=initial):
+                failures, evidence, guest = self.drive(scrolled=False, initial_store={
+                    'background': None, 'notifications': initial})
+                self.assertEqual(failures, [])
+                control = evidence['notification_control']
+                self.assertEqual([entry[2] for entry in guest.notified], [['no'], ['yes']])
+                self.assertEqual(control['no']['store']['notifications'], ['no'])
+                self.assertEqual(control['yes']['store']['notifications'], ['yes'])
+                self.assertGreaterEqual(control['no']['trees_read'], app.SETTINGS_APPS_READS)
+                self.assertIn(control['yes']['title'], [n['name'] for n in control['yes']['tree']])
+                self.assertNotIn(control['no']['title'], [n['name'] for n in control['yes']['tree']])
+                self.assertEqual(control['cleanup_problems'], [])
+                self.assertEqual(guest.removed, [entry[0] for entry in guest.notified])
+                self.assertEqual(guest.banners, {})
+                self.assertIn('settings-apps-notification.png', guest.frames)
+                self.assertEqual(guest.store, {'background': None, 'notifications': initial})
+
+    def test_settings_apps_notifications_fail_clean_up_and_restore(self):
+        for broken, snippet in (
+                ('notification shown despite no', "showed with the notifications store at 'no'"),
+                ('notification hidden despite yes', "never showed"),
+                ('notification portal unanswered', 'AddNotification got no answer'),
+                ('notification host caller', 'Flatpak sandbox'),
+                ('banner tree unreadable', 'could not be read'),
+        ):
+            for initial in (None, ['ask']):
+                with self.subTest(broken=broken, initial=initial):
+                    failures, evidence, guest = self.drive(broken=broken, scrolled=False, initial_store={
+                        'background': None, 'notifications': initial})
+                    self.assertIn(snippet, '; '.join(failures))
+                    self.assertEqual(guest.removed, [entry[0] for entry in guest.notified])
+                    self.assertEqual(guest.banners, {})
+                    self.assertEqual(guest.store, {'background': None, 'notifications': initial})
+
+    def test_settings_apps_notification_cleanup_failure_is_reported(self):
+        failures, evidence, guest = self.drive(broken='unnotify fails', scrolled=False)
+        self.assertIn('RemoveNotification', '; '.join(failures))
+        self.assertEqual(len(evidence['notification_control']['cleanup_problems']), 2)
+        self.assertEqual(guest.store, {'background': None, 'notifications': None})
+
+    def test_guest_notification_calls_run_inside_the_apps_sandbox(self):
+        probe = CaptureLock.probe(self)
+        calls = []
+
+        def as_user(*command, **options):
+            calls.append(command)
+            return mock.Mock(stdout='{"event": "notify", "sandboxed": true, "id": "one"}\n', stderr='', returncode=0)
+
+        with mock.patch.dict(probe, {'as_user': as_user}):
+            self.assertEqual(probe['settings_apps_notify']('one', 'A title')['event'], 'notify')
+            probe['settings_apps_unnotify']('one')
+        base = ('flatpak', 'run', '--command=tuna-vm-shortcuts-client', app.SETTINGS_APPS_ID)
+        self.assertEqual(calls, [base + ('--notify', 'one', 'A title'), base + ('--unnotify', 'one')])
+        client = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c'
+        text = client.read_text()
+        for needle in ('"org.freedesktop.portal.Notification"', '"AddNotification"', '"RemoveNotification"',
+                       '"/.flatpak-info"', '"--notify"', '"--unnotify"'):
+            self.assertIn(needle, text)
+        lane = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+        for action in ('app-settings-apps-notify', 'app-settings-apps-unnotify'):
+            self.assertIn(f'"{action}"', lane.read_text())
 
     def test_guest_camera_request_runs_inside_the_apps_sandbox(self):
         probe = CaptureLock.probe(self)
