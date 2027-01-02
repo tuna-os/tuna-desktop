@@ -1,0 +1,115 @@
+/// A session bus connection over a socket we can wait on beside the banner's. The messages are
+/// the `dbus` package's; only the reading and writing is here.
+namespace notify
+
+pub struct Bus {
+    fd: i32
+    input: Vec<u8>
+    serial: u32 = 0
+    /// Why the bus can't be used; empty while it can.
+    failed: str = ""
+}
+
+priv fn starts(line: str, with: str) -> bool {
+    let a = std.bytes.of_str(line)
+    let b = std.bytes.of_str(with)
+    if a.len() < b.len() { return false }
+    for i in 0..b.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn Bus.say(mut b: Bus, text: str) needs { linux.Libc } {
+    if !linux.send(b.fd, std.bytes.of_str(text).view_of()) { b.failed = "the bus went away" }
+}
+
+/// Reads what the socket has. False once the bus is gone.
+pub fn Bus.fill(mut b: Bus) -> bool needs { linux.Libc } {
+    let buf: [u8; 4096] = [0; 4096]
+    let fds: Vec<i32> = Vec.new()
+    let n = linux.recv(b.fd, mut buf, mut fds)
+    for fd in fds { linux.close(fd) }
+    if n <= 0 { return false }
+    for i in 0..n.cast_unsigned() { b.input.push(buf[i]) }
+    true
+}
+
+priv fn Bus.take(mut b: Bus, count: u64) -> Vec<u8> {
+    let first: Vec<u8> = Vec.new()
+    let rest: Vec<u8> = Vec.new()
+    for i in 0..b.input.len() {
+        if i < count { first.push(b.input[i]) } else { rest.push(b.input[i]) }
+    }
+    b.input = rest
+    first
+}
+
+/// One line of the authentication protocol, without its CRLF.
+priv fn Bus.line(mut b: Bus) -> str needs { linux.Libc } {
+    loop {
+        let end = 0u64
+        while end + 1 < b.input.len() && !(b.input[end] == '\r' && b.input[end + 1] == '\n') { end += 1 }
+        if end + 1 < b.input.len() {
+            let line = b.take(end + 2)
+            return std.text.from_utf8_lossy(line.view_of()[0..end])
+        }
+        if b.input.len() > 4096 || !b.fill() { return "" }
+    }
+}
+
+/// Connects and authenticates. Check `failed` after.
+pub fn Bus.open(address: str) -> Bus needs { linux.Libc } {
+    let path = dbus.socket_path(address)
+    let fd = if path == "" { -1 } else { linux.connect(path) }
+    let b = Bus { fd, input: Vec.new() }
+    if fd < 0 {
+        b.failed = "no session bus at a unix:path= address"
+        return b
+    }
+    let nul: [u8; 1] = [0]
+    let _ = linux.send(fd, nul)
+    b.say("AUTH EXTERNAL\r\n")
+    let line = b.line()
+    if starts(line, "DATA") {
+        b.say("DATA\r\n")
+        line = b.line()
+    }
+    if !starts(line, "OK ") {
+        b.failed = "the bus refused authentication"
+        return b
+    }
+    b.say("BEGIN\r\n")
+    b
+}
+
+pub fn Bus.send(mut b: Bus, move m: dbus.Message) -> u32 needs { linux.Libc } {
+    b.serial += 1
+    m.serial = b.serial
+    if !linux.send(b.fd, m.encode().view_of()) { b.failed = "the bus went away" }
+    b.serial
+}
+
+/// The next whole message already read.
+pub fn Bus.next(mut b: Bus) -> Option<dbus.Message> {
+    let total = try { dbus.frame_length(b.input.view_of())? } catch {
+        dbus.Bad { why } => { b.failed = why; Option<u64>.None }
+    }
+    let .Some(size) = total else { return .None }
+    if b.input.len() < size { return .None }
+    let bytes = b.take(size)
+    try { Option<dbus.Message>.Some(dbus.decode(move bytes)?) } catch {
+        dbus.Bad { why } => { b.failed = why; Option<dbus.Message>.None }
+    }
+}
+
+/// Sends a call and waits for its answer. Only for the start, before anyone calls us.
+pub fn Bus.call(mut b: Bus, move m: dbus.Message) -> Option<dbus.Message> needs { linux.Libc } {
+    let serial = b.send(move m)
+    while b.failed == "" {
+        if b.next() is .Some(got) {
+            if got.reply_serial == serial { return .Some(got) }
+        } else if !b.fill() {
+            return .None
+        }
+    }
+    .None
+}

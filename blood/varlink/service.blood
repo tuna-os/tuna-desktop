@@ -1,0 +1,82 @@
+/// A service: it describes itself, checks every call against its interfaces and answers.
+/// `handle` is pure, so it is tested without a socket.
+namespace varlink
+
+pub struct Service {
+    vendor: str
+    product: str
+    version: str
+    url: str
+    /// Each interface's definition text, and what was parsed from it.
+    sources: Vec<str>
+    interfaces: Vec<Interface>
+}
+
+const SELF: str = "interface org.varlink.service\n\nmethod GetInfo() -> (vendor: string, product: string, version: string, url: string, interfaces: []string)\nmethod GetInterfaceDescription(interface: string) -> (description: string)\n\nerror InterfaceNotFound(interface: string)\nerror MethodNotFound(method: string)\nerror MethodNotImplemented(method: string)\nerror InvalidParameter(parameter: string)\n"
+
+pub fn Service.new(vendor: str, product: str, version: str, url: str) -> Service fails { Syntax } {
+    let s = Service { vendor: vendor.clone(), product: product.clone(), version: version.clone(), url: url.clone(), sources: Vec.new(), interfaces: Vec.new() }
+    s.add(SELF)?
+    s
+}
+
+pub fn Service.add(mut s: Service, source: str) fails { Syntax } {
+    s.interfaces.push(parse(source)?)
+    s.sources.push(source.clone())
+}
+
+priv fn fault(name: str, key: str, value: str) -> Vec<Reply> {
+    let out: Vec<Reply> = Vec.new()
+    out.push(Reply { parameters: single(key, text(value)), error: "org.varlink.service.$name" })
+    out
+}
+
+priv fn ok(move parameters: std.json.Value) -> Vec<Reply> {
+    let out: Vec<Reply> = Vec.new()
+    out.push(Reply { parameters })
+    out
+}
+
+priv fn Service.own(s: Service, method: str, parameters: std.json.Value) -> Vec<Reply> {
+    if method == "GetInfo" {
+        let names = std.buf.new<std.json.Value>()
+        for i in s.interfaces { names.push(text(i.name)) }
+        let o = std.json.object()
+        o.push("vendor", text(s.vendor))
+        o.push("product", text(s.product))
+        o.push("version", text(s.version))
+        o.push("url", text(s.url))
+        o.push("interfaces", std.json.Value.List { items: names })
+        return ok(o.finish())
+    }
+    let wanted = string_at(parameters, "interface")
+    for n in 0..s.interfaces.len() {
+        if s.interfaces[n].name == wanted { return ok(single("description", text(s.sources[n]))) }
+    }
+    fault("InterfaceNotFound", "interface", wanted)
+}
+
+/// The replies to one call. `user` answers the methods of the added interfaces; returning no
+/// reply means the method is declared and not implemented.
+pub fn Service.handle(s: Service, c: Call, user: |Call| -> Vec<Reply>) -> Vec<Reply> {
+    let bytes = std.bytes.of_str(c.method)
+    let dot = bytes.len()
+    for i in 0..bytes.len() { if bytes[i] == '.' { dot = i } }
+    if dot == bytes.len() { return fault("InterfaceNotFound", "interface", c.method) }
+    let interface = std.text.from_utf8_lossy(bytes.view_of()[0..dot])
+    let method = std.text.from_utf8_lossy(bytes.view_of()[dot + 1..bytes.len()])
+    for i in s.interfaces {
+        if i.name != interface { continue }
+        for m in i.methods {
+            if m.name != method { continue }
+            let bad = i.check(m.input, c.parameters, 0)
+            if bad != "" { return fault("InvalidParameter", "parameter", bad) }
+            if interface == "org.varlink.service" { return s.own(method, c.parameters) }
+            let replies = user(c)
+            if replies.len() == 0 { return fault("MethodNotImplemented", "method", c.method) }
+            return replies
+        }
+        return fault("MethodNotFound", "method", c.method)
+    }
+    fault("InterfaceNotFound", "interface", interface)
+}

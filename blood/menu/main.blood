@@ -1,0 +1,195 @@
+/// `tuna-blood-menu calendar|quick [--shot FILE.ppm]`: a menu under the top bar. Escape or a
+/// click elsewhere closes it.
+namespace menu
+
+priv struct Open { quick: bool, calendar: Calendar, settings: Quick, closed: bool = false }
+
+priv fn read_calendar() -> Calendar needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let today = std.time.Date { year: 1970, month: std.time.Month(1), day: std.time.Day(1) }
+    let local = try { Option<std.time.DateTime>.Some(std.time.local(std.sys.Clock.wall())?) } catch { std.sys.IoError { .. } => Option<std.time.DateTime>.None, }
+    if local is .Some(now) { today = now.date }
+    let locale = std.sys.Env.var("LC_TIME") ?? std.sys.Env.var("LANG") ?? ""
+    let year = today.year
+    let month: u8 = today.month
+    Calendar {
+        year, month, day: today.day
+        weekday: std.time.weekday_long(std.time.weekday(today))
+        at_year: year, at_month: month
+        sunday: sunday_first(locale)
+        entries: history()
+    }
+}
+
+priv fn read_quick() -> Quick needs { linux.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    Quick { volume: volume(), light: backlight(), dark: dark(), quiet: quiet(), profile: profile() }
+}
+
+priv fn height(o: Open) -> i32 {
+    if o.quick { quick_height(o.settings) } else { calendar_height(o.calendar) }
+}
+
+priv fn draw(o: Open, mut ui: adwaita.Ui) {
+    if o.quick { draw_quick(o.settings, mut ui) } else { draw_calendar(o.calendar, mut ui) }
+}
+
+/// Tells the compositor something over its control socket.
+priv fn tell(message: str) needs { linux.Libc, std.sys.Env } {
+    let path = std.sys.Env.var("TUNA_BLOOD_SOCK") ?? ""
+    if path == "" { return }
+    let fd = linux.connect(path)
+    if fd < 0 { return }
+    let _ = linux.send(fd, std.bytes.of_str(message).view_of())
+    linux.close(fd)
+}
+
+priv fn power(action: str) needs { linux.Libc, std.sys.Env } {
+    match action {
+        "Suspend" => { let _ = linux.run("systemctl suspend") }
+        "Restart" => { let _ = linux.run("systemctl reboot") }
+        "Power Off" => { let _ = linux.run("systemctl poweroff") }
+        "Log Out" => tell("quit"),
+        _ => (),
+    }
+}
+
+/// The part of `id` after `prefix`, or empty.
+priv fn after(id: str, prefix: str) -> str {
+    let a = std.bytes.of_str(id)
+    let b = std.bytes.of_str(prefix)
+    if a.len() <= b.len() { return "" }
+    for i in 0..b.len() { if a[i] != b[i] { return "" } }
+    std.text.from_utf8_lossy(a.view_of()[b.len()..a.len()])
+}
+
+priv fn pressed(mut o: Open, id: str) needs { linux.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    if id == "previous" || id == "next" {
+        let (year, month): (i32, u8) = step_month(o.calendar.at_year, o.calendar.at_month, if id == "next" { 1 } else { -1 })
+        o.calendar.at_year = year
+        o.calendar.at_month = month
+    }
+    if id == "clear" {
+        clear_history()
+        o.calendar.entries = Vec.new()
+    }
+    let level = after(id, "volume/")
+    if level != "" {
+        set_volume(parse_number(std.bytes.of_str(level).view_of()).cast_signed())
+        o.settings.volume = volume()
+    }
+    let bright = after(id, "light/")
+    if bright != "" && o.settings.light is .Some(light) {
+        set_brightness(light, parse_number(std.bytes.of_str(bright).view_of()).cast_signed())
+        o.settings.light = backlight()
+    }
+    if id == "dark" && o.settings.dark is .Some(on) {
+        set_dark(!on)
+        o.settings.dark = dark()
+    }
+    if id == "quiet" && o.settings.quiet is .Some(on) {
+        set_quiet(!on)
+        o.settings.quiet = quiet()
+    }
+    if id == "profile" {
+        set_profile(match o.settings.profile { "balanced" => "power-saver", "power-saver" => "performance", _ => "balanced" })
+        o.settings.profile = profile()
+    }
+    if id == "mute" {
+        let _ = linux.run("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle >/dev/null 2>&1")
+        o.settings.volume = volume()
+    }
+    if id == "settings" {
+        linux.spawn("tuna-blood-settings", std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0")
+        o.closed = true
+    }
+    if id == "power" {
+        o.settings.power = !o.settings.power
+        o.settings.asked = ""
+    }
+    let action = after(id, "do/")
+    if action != "" {
+        // Everything but sleeping takes a second press.
+        if action == "Suspend" || o.settings.asked == action {
+            power(action)
+            o.closed = true
+        } else {
+            o.settings.asked = action
+        }
+    }
+}
+
+priv fn open(o: Open, mut ui: adwaita.Ui) -> client.Client needs { linux.Libc, std.sys.Env } {
+    let h = height(o)
+    ui.resize(WIDTH, h)
+    // Under the middle of the bar for the calendar, under its right end for quick settings.
+    let anchor = if o.quick { 9u32 } else { 1u32 }
+    client.Client.open(.Panel { layer: 3, anchor, zone: 0, name: "tuna-menu", keyboard: true }, WIDTH, h)
+}
+
+priv fn serve(mut o: Open, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let panel = open(o, mut ui)
+    if panel.failed != "" {
+        std.sys.Stdio.eprintln(panel.failed)
+        return 2
+    }
+    let dirty = true
+    let tall = height(o)
+    while panel.failed == "" && !o.closed {
+        if height(o) != tall {
+            // A layer surface of a new size: simplest is a new one.
+            panel.close()
+            tall = height(o)
+            panel = open(o, mut ui)
+            dirty = true
+        }
+        if dirty {
+            draw(o, mut ui)
+            dirty = !panel.present(ui.picture)
+        }
+        for event in panel.wait(if dirty { 5 } else { 1000 }) {
+            match event {
+                .Key { code, pressed } => { if pressed && code == client.KEY_ESC { o.closed = true } }
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
+                .Leave => { ui.leave(); dirty = true }
+                .Press { button } => { if button == 272 { ui.press(); dirty = true } }
+                .Release { button } => {
+                    let id = if button == 272 { ui.release() } else { "" }
+                    pressed(mut o, id)
+                    dirty = true
+                }
+                .Resize { .. } => dirty = true,
+                .Close => o.closed = true,
+                .Scroll { .. } => (),
+                .Unfocus => (),
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux.Libc } {
+        let args = std.os.args()
+        let shot = ""
+        let quick = false
+        for i in 0..args.len() {
+            if args[i] == "--shot" && i + 1 < args.len() { shot = args[i + 1].clone() }
+            if args[i] == "quick" { quick = true }
+        }
+        let calendar = read_calendar()
+        let settings = if quick { read_quick() } else { Quick { volume: .None, light: .None, dark: .None, quiet: .None, profile: "" } }
+        let state = Open { quick, calendar, settings }
+        let .Some(ui) = adwaita.Ui.new(WIDTH, height(state), adwaita.Look.new(true, .Blue)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        if shot != "" {
+            draw(state, mut ui)
+            let written = try {
+                std.sys.Fs.write_atomic(shot, ui.picture.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            return if written { 0 } else { 11 }
+        }
+        serve(mut state, mut ui)
+    }
+}

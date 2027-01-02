@@ -1,0 +1,8 @@
+namespace client.keys_tests
+
+test "a key types its letter, and another with shift" {
+    assert client.text_of(16, false) == "q"
+    assert client.text_of(2, true) == "!"
+    assert client.text_of(53, false) == "/"
+    assert client.text_of(1, false) == ""
+}

@@ -1,0 +1,119 @@
+/// Copy and paste: one client offers a selection, and whoever has the keyboard may ask for it.
+/// The bytes go straight from one client to the other through a pipe the asker made.
+namespace wayland
+
+/// The place of the client that has the keyboard.
+fn Server.focus_client(s: Server) -> Option<u64> {
+    if s.focus == 0 { return .None }
+    for ci in 0..s.clients.len() { if s.clients[ci].surface_at(s.focus) is Option.Some(_) { return .Some(ci) } }
+    .None
+}
+
+priv fn Server.client_with(s: Server, uid: u64) -> Option<u64> {
+    for ci in 0..s.clients.len() { if s.clients[ci].uid == uid { return .Some(ci) } }
+    .None
+}
+
+/// Forgets an object whose id the server made.
+fn Client.forget(mut c: Client, id: u32) {
+    let kept: Vec<Obj> = Vec.new()
+    for o in c.objects { if o.id != id { kept.push(o) } }
+    c.objects = kept
+}
+
+priv fn Client.mimes_of(c: Client, source: u32) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for held in c.sources {
+        if held.id == source { for m in held.mimes { out.push(m.clone()) } }
+    }
+    out
+}
+
+/// Tells the client's data devices what is on the clipboard now.
+fn Server.offer_selection(mut s: Server, ci: u64) {
+    let mimes: Vec<str> = Vec.new()
+    let any = false
+    if s.selection is .Some(chosen) {
+        if s.client_with(chosen.client) is .Some(owner) {
+            mimes = s.clients[owner].mimes_of(chosen.source)
+            any = true
+        }
+    }
+    let devices: Vec<u32> = Vec.new()
+    for o in s.clients[ci].objects { if o.kind == .DataDevice { devices.push(o.id) } }
+    for device in devices {
+        if !any {
+            let none: [u32; 1] = [0]
+            s.clients[ci].event(device, 5, none)
+            continue
+        }
+        let offer = s.clients[ci].next_offer
+        s.clients[ci].next_offer += 1
+        s.clients[ci].objects.push(Obj { id: offer, kind: .DataOffer, link: 0 })
+        let words: [u32; 1] = [offer]
+        s.clients[ci].event(device, 0, words)
+        for mime in mimes {
+            let e = wire.Event.new(offer, 0)
+            e.text(mime)
+            e.finish(mut s.clients[ci].out)
+        }
+        s.clients[ci].event(device, 5, words)
+    }
+}
+
+/// `wl_data_source`: the forms on offer, and its end.
+fn Server.data_source(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.Args) {
+    if opcode == 0 {
+        let mime = a.text()
+        for i in 0..s.clients[ci].sources.len() {
+            if s.clients[ci].sources[i].id == o.id && s.clients[ci].sources[i].mimes.len() < 64 {
+                s.clients[ci].sources[i].mimes.push(mime.clone())
+            }
+        }
+    }
+    if opcode == 1 {
+        let kept: Vec<Source> = Vec.new()
+        for held in move std.mem.take(mut s.clients[ci].sources) { if held.id != o.id { kept.push(held) } }
+        s.clients[ci].sources = kept
+        s.clients[ci].remove(o.id)
+        let was = if s.selection is .Some(chosen) { chosen.client == s.clients[ci].uid && chosen.source == o.id } else { false }
+        if was {
+            s.selection = .None
+            if s.focus_client() is .Some(focused) { s.offer_selection(focused) }
+        }
+    }
+}
+
+/// `wl_data_device.set_selection`: this is the clipboard now. 0 empties it.
+fn Server.set_selection(mut s: Server, ci: u64, source: u32) {
+    if s.selection is .Some(old) {
+        if s.client_with(old.client) is .Some(owner) {
+            if owner != ci || old.source != source {
+                let none: [u32; 0] = []
+                s.clients[owner].event(old.source, 2, none)
+            }
+        }
+    }
+    s.selection = if source == 0 { .None } else { .Some(Selection { client: s.clients[ci].uid, source }) }
+    if s.focus_client() is .Some(focused) { s.offer_selection(focused) }
+}
+
+/// `wl_data_offer.receive`: hand the asker's pipe to whoever owns the selection.
+fn Server.receive(mut s: Server, ci: u64, mime: str) needs { linux.Libc } {
+    let .Some(pipe) = s.clients[ci].take_fd() else { return }
+    if s.selection is .Some(chosen) {
+        if s.client_with(chosen.client) is .Some(owner) {
+            let e = wire.Event.new(chosen.source, 1)
+            e.text(mime)
+            let bytes: Vec<u8> = Vec.new()
+            e.finish(mut bytes)
+            // The descriptor travels with the event, so what is queued goes first.
+            let sent = s.clients[owner].out.len() == 0 || linux.send(s.clients[owner].fd, s.clients[owner].out.view_of())
+            s.clients[owner].out = Vec.new()
+            if !sent || !linux.send_with_fd(s.clients[owner].fd, mut bytes.view_of_mut(), pipe) {
+                s.clients[owner].dead = true
+            }
+        }
+    }
+    linux.close(pipe)
+}

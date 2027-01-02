@@ -1,0 +1,224 @@
+/// The Varlink interface definition language: `interface`, `type`, `method` and `error`, with
+/// `bool int float string object`, `?T`, `[]T`, `[string]T`, enums and inline structs.
+namespace varlink
+
+@derive(Eq, Show)
+pub enum Type {
+    Bool
+    Int
+    Float
+    String
+    Object
+    Named(str)
+    Maybe(Box<Type>)
+    Array(Box<Type>)
+    Map(Box<Type>)
+    Enum(Vec<str>)
+    Struct(Vec<Field>)
+}
+
+@derive(Eq, Show)
+pub struct Field { name: str, type_: Type }
+
+pub struct TypeDef { name: str, type_: Type }
+pub struct MethodDef { name: str, input: Vec<Field>, output: Vec<Field> }
+pub struct ErrorDef { name: str, fields: Vec<Field> }
+
+pub struct Interface {
+    name: str
+    types: Vec<TypeDef>
+    methods: Vec<MethodDef>
+    errors: Vec<ErrorDef>
+}
+
+@derive(Eq, Show)
+pub struct Syntax { line: u32, why: str }
+
+priv struct Parser {
+    bytes: Vec<u8>
+    at: u64 = 0
+    line: u32 = 1
+}
+
+priv fn Parser.skip(mut p: Parser) {
+    while p.at < p.bytes.len() {
+        let c = p.bytes[p.at]
+        if c == '#' {
+            while p.at < p.bytes.len() && p.bytes[p.at] != '\n' { p.at += 1 }
+            continue
+        }
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' { return }
+        if c == '\n' { p.line += 1 }
+        p.at += 1
+    }
+}
+
+priv fn name_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'
+}
+
+priv fn Parser.word(mut p: Parser) -> str {
+    p.skip()
+    let start = p.at
+    while p.at < p.bytes.len() && name_byte(p.bytes[p.at]) {
+        // "->" is an arrow, not part of a name.
+        if p.bytes[p.at] == '-' && p.at + 1 < p.bytes.len() && p.bytes[p.at + 1] == '>' { break }
+        p.at += 1
+    }
+    std.text.from_utf8_lossy(p.bytes.view_of()[start..p.at])
+}
+
+priv fn Parser.eat(mut p: Parser, text: str) -> bool {
+    p.skip()
+    let want = std.bytes.of_str(text)
+    if p.at + want.len() > p.bytes.len() { return false }
+    for i in 0..want.len() { if p.bytes[p.at + i] != want[i] { return false } }
+    p.at += want.len()
+    true
+}
+
+priv fn Parser.error(p: Parser, why: str) -> Syntax { Syntax { line: p.line, why: why.clone() } }
+
+priv fn Parser.expect(mut p: Parser, text: str) fails { Syntax } {
+    if !p.eat(text) { fail p.error("expected $text") }
+}
+
+priv fn Parser.type_(mut p: Parser, depth: u32) -> Type fails { Syntax } {
+    if depth > 16 { fail p.error("types nest too deeply") }
+    if p.eat("?") {
+        let inner = p.type_(depth + 1)?
+        if inner is Type.Maybe(_) { fail p.error("?? is not a type") }
+        return Type.Maybe(Box.new(move inner))
+    }
+    if p.eat("[]") { return Type.Array(Box.new(p.type_(depth + 1)?)) }
+    if p.eat("[string]") { return Type.Map(Box.new(p.type_(depth + 1)?)) }
+    if p.eat("(") { return p.group(depth + 1)? }
+    let word = p.word()
+    if word == "bool" { return Type.Bool }
+    if word == "int" { return Type.Int }
+    if word == "float" { return Type.Float }
+    if word == "string" { return Type.String }
+    if word == "object" { return Type.Object }
+    let bytes = std.bytes.of_str(word)
+    if bytes.len() == 0 || bytes[0] < 'A' || bytes[0] > 'Z' { fail p.error("expected a type") }
+    Type.Named(word)
+}
+
+/// What follows `(`: a struct of `name: type` or an enum of names.
+priv fn Parser.group(mut p: Parser, depth: u32) -> Type fails { Syntax } {
+    let fields: Vec<Field> = Vec.new()
+    let names: Vec<str> = Vec.new()
+    if p.eat(")") { return Type.Struct(fields) }
+    loop {
+        let name = p.word()
+        if name == "" { fail p.error("expected a name") }
+        if p.eat(":") {
+            if names.len() > 0 { fail p.error("a struct and an enum mixed") }
+            fields.push(Field { name, type_: p.type_(depth)? })
+        } else {
+            if fields.len() > 0 { fail p.error("a struct and an enum mixed") }
+            names.push(name)
+        }
+        if p.eat(")") { break }
+        p.expect(",")?
+    }
+    if names.len() > 0 { Type.Enum(names) } else { Type.Struct(fields) }
+}
+
+priv fn Parser.fields(mut p: Parser) -> Vec<Field> fails { Syntax } {
+    p.expect("(")?
+    match p.group(0)? {
+        .Struct(fields) => fields.clone(),
+        _ => { fail p.error("expected named fields") }
+    }
+}
+
+pub fn parse(text: str) -> Interface fails { Syntax } {
+    let bytes: Vec<u8> = Vec.new()
+    for b in std.bytes.of_str(text).view_of() { bytes.push(b) }
+    let p = Parser { bytes }
+    if p.word() != "interface" { fail p.error("expected interface") }
+    let i = Interface { name: p.word(), types: Vec.new(), methods: Vec.new(), errors: Vec.new() }
+    let dotted = false
+    for b in std.bytes.of_str(i.name).view_of() { if b == '.' { dotted = true } }
+    if !dotted { fail p.error("an interface name has at least one dot") }
+    loop {
+        p.skip()
+        if p.at >= p.bytes.len() { break }
+        let keyword = p.word()
+        let name = p.word()
+        if name == "" { fail p.error("expected a name") }
+        if keyword == "type" {
+            p.expect("(")?
+            i.types.push(TypeDef { name, type_: p.group(0)? })
+        } else if keyword == "method" {
+            let input = p.fields()?
+            p.expect("->")?
+            i.methods.push(MethodDef { name, input, output: p.fields()? })
+        } else if keyword == "error" {
+            i.errors.push(ErrorDef { name, fields: p.fields()? })
+        } else {
+            fail p.error("expected type, method or error")
+        }
+    }
+    i
+}
+
+/// The first parameter that does not fit its declared type, or "" when all do.
+pub fn Interface.check(i: Interface, fields: Vec<Field>, value: std.json.Value, depth: u32) -> str {
+    let .Object { keys, values } = value else { return "parameters" }
+    for k in 0..keys.len() {
+        let known = false
+        for f in fields { if f.name == keys.get(k) { known = true } }
+        if !known { return keys.get(k).clone() }
+    }
+    for f in fields {
+        let found = false
+        let ok = true
+        for k in 0..keys.len() {
+            if keys.get(k) == f.name {
+                found = true
+                ok = i.fits(f.type_, values.get(k), depth + 1)
+            }
+        }
+        if !ok || (!found && !(f.type_ is Type.Maybe(_))) { return f.name.clone() }
+    }
+    ""
+}
+
+priv fn integral(text: str) -> bool {
+    for b in std.bytes.of_str(text).view_of() { if b == '.' || b == 'e' || b == 'E' { return false } }
+    true
+}
+
+pub fn Interface.fits(i: Interface, type_: Type, value: std.json.Value, depth: u32) -> bool {
+    if depth > 32 { return false }
+    match type_ {
+        .Bool => value is .Bool { .. },
+        .Int => match value { .Number { value: n } => integral(n.text), _ => false },
+        .Float => value is .Number { .. },
+        .String => value is .Str { .. },
+        .Object => !(value is .Null),
+        .Named(name) => {
+            for t in i.types { if t.name == name { return i.fits(t.type_, value, depth + 1) } }
+            false
+        }
+        .Maybe(inner) => value is .Null || i.fits(inner.view(), value, depth + 1),
+        .Array(inner) => {
+            let .List { items } = value else { return false }
+            for k in 0..items.len() { if !i.fits(inner.view(), items.get(k), depth + 1) { return false } }
+            true
+        }
+        .Map(inner) => {
+            let .Object { values, .. } = value else { return false }
+            for k in 0..values.len() { if !i.fits(inner.view(), values.get(k), depth + 1) { return false } }
+            true
+        }
+        .Enum(names) => {
+            let .Str { value: chosen } = value else { return false }
+            for n in names { if n == chosen { return true } }
+            false
+        }
+        .Struct(fields) => i.check(fields, value, depth + 1) == "",
+    }
+}

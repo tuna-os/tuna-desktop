@@ -1,0 +1,75 @@
+/// A Unix socket carrying Varlink messages, for either end.
+namespace varlink
+
+@derive(Eq, Show)
+pub struct Closed { why: str }
+
+pub struct Connection {
+    fd: std.os.Fd
+    input: std.bytes.Bytes
+}
+
+pub fn Connection.open(path: str) -> Connection needs { std.sys.Unix } fails { std.sys.IoError } {
+    Connection { fd: std.sys.Unix.connect(path)?, input: std.bytes.Bytes.new() }
+}
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Net } {
+    std.sys.Net.close(move c.fd) catch { _ => () }
+}
+
+priv fn Connection.frame(mut c: Connection) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError, Closed } {
+    loop {
+        if take_frame(mut c.input) is Option.Some(bytes) { return bytes.clone() }
+        if c.input.len() > MAX_MESSAGE { fail Closed { why: "message too large" } }
+        if std.sys.Net.recv(c.fd, mut c.input)? == 0 { fail Closed { why: "the other end closed" } }
+    }
+}
+
+pub fn Connection.send(c: Connection, call: Call) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(c.fd, call.encode().view_of())?
+}
+
+pub fn Connection.receive(mut c: Connection) -> Reply needs { std.sys.Net } fails { std.sys.IoError, Closed } {
+    let bytes = c.frame()?
+    let .Some(reply) = decode_reply(bytes.view_of()) else { fail Closed { why: "not a Varlink reply" } }
+    reply
+}
+
+/// One call, one reply.
+pub fn Connection.call(mut c: Connection, method: str, move parameters: std.json.Value) -> Reply needs { std.sys.Net } fails { std.sys.IoError, Closed } {
+    c.send(Call { method: method.clone(), parameters })?
+    c.receive()?
+}
+
+/// Answers one client's calls until it hangs up.
+priv fn Connection.answer(mut c: Connection, s: Service, user: |Call| -> Vec<Reply>) needs { std.sys.Net } fails { std.sys.IoError, Closed } {
+    loop {
+        let bytes = c.frame()?
+        let .Some(call) = decode_call(bytes.view_of()) else { fail Closed { why: "not a Varlink call" } }
+        let replies = s.handle(call, user)
+        if call.oneway { continue }
+        for r in replies {
+            std.sys.Net.send(c.fd, r.encode().view_of())?
+            // Without `more`, the caller reads exactly one reply.
+            if !call.more { break }
+        }
+    }
+}
+
+/// Serves clients on `path`, one at a time. `limit` is how many to serve, 0 for no end.
+pub fn serve(path: str, s: Service, limit: u64, user: |Call| -> Vec<Reply>) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Unix.listen(path, 16)?
+    defer std.sys.Net.close_quiet(move listener)
+    let served = 0u64
+    while limit == 0 || served < limit {
+        let c = Connection { fd: std.sys.Unix.accept(listener)?, input: std.bytes.Bytes.new() }
+        try {
+            c.answer(s, user)?
+        } catch {
+            std.sys.IoError { .. } => {}
+            Closed { .. } => {}
+        }
+        c.close()
+        served += 1
+    }
+}

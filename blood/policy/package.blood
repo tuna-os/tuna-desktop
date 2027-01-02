@@ -1,0 +1,4 @@
+/// Window policy for the server: where windows go, focus and keys.
+Package {
+    name: "policy"
+}

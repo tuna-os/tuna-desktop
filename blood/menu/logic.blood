@@ -1,0 +1,71 @@
+/// The parts of the menus that are plain arithmetic and text, tested without a display.
+namespace menu
+
+/// The day numbers of a month laid out in weeks, 0 for the blanks before the 1st. `sunday` puts
+/// Sunday first; Monday is first otherwise.
+pub fn month_grid(year: i32, month: u8, sunday: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let first = std.time.Date { year, month: std.time.Month(month), day: std.time.Day(1) }
+    let column: u64 = match std.time.weekday(first) {
+        .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6,
+    }
+    let blanks = if sunday { (column + 1) % 7 } else { column }
+    for _ in 0..blanks { out.push(0) }
+    let days = std.time.days_in_month(year, std.time.Month(month))
+    for d in 1..=days { out.push(d) }
+    out
+}
+
+/// The month `by` months from (year, month).
+pub fn step_month(year: i32, month: u8, by: i32) -> (i32, u8) {
+    let total = year * 12 + month.to_i32() - 1 + by
+    (total / 12, (total % 12 + 1).to_u8())
+}
+
+priv fn starts(text: [u8], with: str) -> bool {
+    let b = std.bytes.of_str(with)
+    if text.len() < b.len() { return false }
+    for i in 0..b.len() { if text[i] != b[i] { return false } }
+    true
+}
+
+/// Whether the locale, as in `LANG`, starts the week on Sunday.
+pub fn sunday_first(locale: str) -> bool {
+    starts(std.bytes.of_str(locale).view_of(), "en_US")
+}
+
+/// `wpctl get-volume` answers `Volume: 0.45` or `Volume: 0.45 [MUTED]`.
+pub fn parse_volume(text: [u8]) -> Option<(i32, bool)> {
+    if !starts(text, "Volume: ") { return .None }
+    let whole = 0i32
+    let hundredths = 0i32
+    let places = 0u32
+    let past_point = false
+    let i = 8u64
+    while i < text.len() {
+        let c = text[i]
+        if c == '.' { past_point = true }
+        else if c >= '0' && c <= '9' {
+            if !past_point { if whole < 100 { whole = whole * 10 + (c - '0').to_i32() } }
+            else if places < 2 {
+                hundredths = hundredths * 10 + (c - '0').to_i32()
+                places += 1
+            }
+        } else { break }
+        i += 1
+    }
+    if places == 1 { hundredths *= 10 }
+    let muted = false
+    for at in i..text.len() { if text[at] == 'M' { muted = true } }
+    .Some((whole * 100 + hundredths, muted))
+}
+
+/// A number at the start of a file of `/sys`.
+pub fn parse_number(text: [u8]) -> u32 {
+    let n = 0u32
+    for c in text {
+        if c < '0' || c > '9' || n > 100000000 { break }
+        n = n * 10 + (c - '0').to_u32()
+    }
+    n
+}

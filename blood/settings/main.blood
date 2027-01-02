@@ -1,0 +1,171 @@
+/// Settings for the Blood stack, drawn with `adwaita`.
+///
+/// `tuna-blood-settings [--light] [--page appearance|widgets|about] [--shot FILE.ppm]`
+namespace settings
+
+@derive(Copy, Eq) pub enum Page { Appearance, Widgets, About }
+
+@derive(Copy) pub struct State {
+    pub page: Page = .Appearance
+    pub dark: bool = true
+    pub accent: adwaita.Accent = .Blue
+    pub sample_switch: bool = true
+    pub presses: u64 = 0
+    pub closed: bool = false
+}
+
+pub const WIDTH: i32 = 860
+pub const HEIGHT: i32 = 560
+const SIDEBAR: i32 = 200
+
+pub fn draw(s: State, mut ui: adwaita.Ui) {
+    let look = adwaita.Look.new(s.dark, s.accent)
+    ui.begin(look, look.window_bg)
+    let w = ui.picture.w
+    let h = ui.picture.h
+    ui.picture.fill(0, 0, SIDEBAR, h, look.sidebar_bg)
+    ui.sidebar_item("page/appearance", 6, 8, SIDEBAR - 12, "Appearance", s.page == .Appearance)
+    ui.sidebar_item("page/widgets", 6, 46, SIDEBAR - 12, "Widgets", s.page == .Widgets)
+    ui.sidebar_item("page/about", 6, 84, SIDEBAR - 12, "About", s.page == .About)
+    let title = match s.page { .Appearance => "Appearance", .Widgets => "Widgets", .About => "About" }
+    ui.header_bar(SIDEBAR, 0, w - SIDEBAR, title)
+    let col = adwaita.page(SIDEBAR, adwaita.HEADER_HEIGHT, w - SIDEBAR)
+    match s.page {
+        .Appearance => appearance(s, mut col, mut ui),
+        .Widgets => widgets(s, mut col, mut ui),
+        .About => about(mut col, mut ui),
+    }
+}
+
+priv fn appearance(s: State, mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let style = ui.group(mut col, "Style", "", 1)
+    ui.switch_row(mut style, "dark", "Dark Style", "For this window", s.dark)
+    let accent = ui.group(mut col, "Accent Color", "", 1)
+    ui.accent_picker(mut accent)
+}
+
+priv fn widgets(s: State, mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let rows = ui.group(mut col, "Rows", "Preference rows in a card", 3)
+    let suffix = ui.action_row(mut rows, "Action Row", "With a progress bar")
+    ui.progress(adwaita.Area { x: suffix.x + suffix.w - 120, y: suffix.y, w: 120, h: suffix.h }, 60)
+    ui.switch_row(mut rows, "switch", "Switch Row", "", s.sample_switch)
+    ui.button_row(mut rows, "row", "Button Row", "Pressed ${s.presses} times")
+    sample_buttons(mut col, mut ui)
+}
+
+/// The four button styles, on as many rows as the window's width needs.
+priv fn sample_buttons(mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let labels: [str; 4] = ["Regular", "Suggested", "Destructive", "Flat"]
+    let ids: [str; 4] = ["regular", "suggested", "destructive", "flat"]
+    let kinds: [adwaita.ButtonKind; 4] = [.Regular, .Suggested, .Destructive, .Flat]
+    let total: i32 = 28 + 3 * 12
+    for i in 0..4u64 { total += ui.button_width(labels[i]) }
+    let per_row = if total <= col.w { 4u64 } else { 2u64 }
+    let card = ui.group(mut col, "Buttons", "", (4 / per_row).to_u32())
+    let y: i32 = 0
+    let x: i32 = 0
+    for i in 0..4u64 {
+        if i % per_row == 0 {
+            y = ui.action_row(mut card, "", "").y + 10
+            x = card.x + 14
+        }
+        ui.button(ids[i], x, y, labels[i], kinds[i])
+        x += ui.button_width(labels[i]) + 12
+    }
+}
+
+priv fn about(mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let card = ui.group(mut col, "Tuna on Blood", "A proof of concept", 2)
+    let _ = ui.action_row(mut card, "Toolkit", "adwaita, drawing and text in Blood")
+    let _ = ui.action_row(mut card, "Compositor", "A Wayland server in Blood")
+}
+
+/// What a click on the place named `id` does.
+pub fn on(mut s: State, id: str) {
+    match id {
+        "page/appearance" => s.page = .Appearance,
+        "page/widgets" => s.page = .Widgets,
+        "page/about" => s.page = .About,
+        "dark" => s.dark = !s.dark,
+        "switch" => s.sample_switch = !s.sample_switch,
+        "row" => s.presses += 1,
+        "regular" => s.presses += 1,
+        "suggested" => s.presses += 1,
+        "destructive" => s.presses += 1,
+        "flat" => s.presses += 1,
+        "close" => s.closed = true,
+        _ => {
+            for i in 0..9u64 {
+                if id == "accent/${adwaita.ACCENTS[i].name()}" { s.accent = adwaita.ACCENTS[i] }
+            }
+        }
+    }
+}
+
+priv fn serve(mut state: State, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Stdio } {
+    let window = client.Client.open(.Window { title: "Settings" }, WIDTH, HEIGHT)
+    if window.failed != "" {
+        std.sys.Stdio.eprintln(window.failed)
+        return 2
+    }
+    let dirty = true
+    while !state.closed && window.failed == "" {
+        if dirty {
+            ui.resize(window.w, window.h)
+            draw(state, mut ui)
+            dirty = !window.present(ui.picture)
+        }
+        for event in window.wait(if dirty { 5 } else { 1000 }) {
+            match event {
+                .Resize { .. } => dirty = true,
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
+                .Leave => { ui.leave(); dirty = true }
+                .Press { button } => { if button == 272 { ui.press(); dirty = true } }
+                .Release { button } => {
+                    let clicked = if button == 272 { ui.release() } else { "" }
+                    on(mut state, clicked)
+                    dirty = true
+                }
+                .Close => state.closed = true,
+                .Scroll { .. } => (),
+                .Key { .. } => (),
+                .Unfocus => (),
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux.Libc } {
+        let args = std.os.args()
+        let state = State {}
+        let shot = ""
+        let i = 0u64
+        while i < args.len() {
+            if args[i] == "--light" { state.dark = false }
+            if args[i] == "--page" && i + 1 < args.len() {
+                i += 1
+                state.page = if args[i] == "widgets" { .Widgets } else if args[i] == "about" { .About } else { .Appearance }
+            }
+            if args[i] == "--shot" && i + 1 < args.len() {
+                i += 1
+                shot = args[i].clone()
+            }
+            i += 1
+        }
+        let .Some(ui) = adwaita.Ui.new(WIDTH, HEIGHT, adwaita.Look.new(state.dark, state.accent)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        if shot != "" {
+            draw(state, mut ui)
+            let written = try {
+                std.sys.Fs.write_atomic(shot, ui.picture.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            return if written { 0 } else { 11 }
+        }
+        serve(mut state, mut ui)
+    }
+}

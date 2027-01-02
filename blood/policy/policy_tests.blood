@@ -1,0 +1,91 @@
+namespace policy
+
+priv fn two_windows(mut out: Vec<Effect>) -> Desk {
+    let d = Desk.new()
+    d.set_area(Rect { y: 32, w: 1280, h: 768 })
+    d.map(1, 600, 400, mut out)
+    d.map(2, 600, 400, mut out)
+    d
+}
+
+test "a new window gets focus and stays below the panel" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    assert d.focused() == 2
+    for w in d.wins { assert w.at.y >= 32 }
+}
+
+test "closing the top window focuses the one below" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    d.unmap(2, mut out)
+    assert d.focused() == 1
+}
+
+test "the overview leaves windows where they are, and Escape closes it" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    let quiet: Vec<Effect> = Vec.new()
+    d.command(CMD_OVERVIEW)
+    assert d.overview && d.key(KEY_ESCAPE, 0, mut quiet) && !d.overview
+    assert quiet.len() == 0
+}
+
+test "the switcher opens on the window used before, and letting go takes it" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    d.map(3, 600, 400, mut out)
+    assert d.key(KEY_TAB, ALT, mut out)
+    assert d.chosen() == 2 && d.focused() == 3
+    assert d.key(KEY_TAB, ALT, mut out) && d.chosen() == 1
+    assert d.key(KEY_TAB, ALT | SHIFT, mut out) && d.chosen() == 2
+    d.commit_switch(mut out)
+    assert d.focused() == 2 && d.chosen() == 0
+    assert d.key(KEY_TAB, SUPER, mut out) && d.chosen() == 3
+    assert d.key(KEY_ESCAPE, SUPER, mut out) && d.chosen() == 0 && d.focused() == 2
+}
+
+test "plain typing goes to the app" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    assert !d.key(KEY_Q, 0, mut out)
+}
+
+test "maximizing fills the free area and restoring puts the window back" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    let before = d.wins[1].at
+    d.maximize(2, true, mut out)
+    assert d.is_maximized(2) && d.wins[1].at == Rect { y: 32, w: 1280, h: 768 }
+    d.maximize(2, false, mut out)
+    assert !d.is_maximized(2) && d.wins[1].at == before
+}
+
+test "workspaces: a window can be carried on, and empty ones close up" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    assert d.workspaces() == 2
+    assert d.key(KEY_PAGE_DOWN, SUPER | SHIFT, mut out)
+    assert d.current == 1 && d.focused() == 2 && d.shown().len() == 1 && d.workspaces() == 3
+    assert d.key(KEY_PAGE_UP, SUPER, mut out) && d.current == 0 && d.focused() == 1
+    // The switcher reaches the other workspace, and taking its choice goes there.
+    assert d.key(KEY_TAB, ALT, mut out) && d.chosen() == 2
+    d.commit_switch(mut out)
+    assert d.current == 1 && d.focused() == 2
+    d.unmap(2, mut out)
+    assert d.current == 1 && d.focused() == 0 && d.workspaces() == 2
+    assert d.key(KEY_PAGE_UP, SUPER, mut out) && d.current == 0 && d.workspaces() == 2
+}
+
+test "an empty workspace left behind is removed" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    d.switch_workspace(1, mut out)
+    assert d.current == 1 && d.focused() == 0
+    d.map(3, 600, 400, mut out)
+    d.switch_workspace(0, mut out)
+    d.unmap(1, mut out)
+    d.unmap(2, mut out)
+    d.switch_workspace(1, mut out)
+    assert d.current == 0 && d.focused() == 3 && d.workspaces() == 2
+}

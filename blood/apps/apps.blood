@@ -1,0 +1,175 @@
+/// The applications a desktop lists: `.desktop` files.
+namespace apps
+
+pub struct App {
+    pub name: str
+    /// The command, without the places a file or address would go.
+    pub exec: str
+    pub terminal: bool = false
+}
+
+priv fn starts(line: [u8], with: str) -> bool {
+    let b = std.bytes.of_str(with)
+    if line.len() < b.len() { return false }
+    for i in 0..b.len() { if line[i] != b[i] { return false } }
+    true
+}
+
+priv fn rest(line: [u8], from: u64) -> str { std.text.from_utf8_lossy(line[from..line.len()]) }
+
+/// `Exec` without its field codes (`%f`, `%U` and the rest), which stand for files to open.
+pub fn command_of(exec: str) -> str {
+    let bytes = std.bytes.of_str(exec)
+    let out: Vec<u8> = Vec.new()
+    let i = 0u64
+    while i < bytes.len() {
+        if bytes[i] == '%' && i + 1 < bytes.len() {
+            if bytes[i + 1] == '%' { out.push('%') }
+            i += 2
+        } else {
+            out.push(bytes[i])
+            i += 1
+        }
+    }
+    let end = out.len()
+    while end > 0 && out[end - 1] == ' ' { end -= 1 }
+    std.text.from_utf8_lossy(out.view_of()[0..end])
+}
+
+/// The application a `.desktop` file describes, if it is one a menu should show.
+pub fn parse(text: [u8]) -> Option<App> {
+    let name = ""
+    let exec = ""
+    let terminal = false
+    let application = false
+    let hidden = false
+    let inside = false
+    let start = 0u64
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text[i] != '\n' { continue }
+        let line = text[start..i]
+        start = i + 1
+        if starts(line, "[") {
+            // Only the main section; actions have their own Name and Exec.
+            inside = starts(line, "[Desktop Entry]")
+            continue
+        }
+        if !inside { continue }
+        if starts(line, "Name=") { name = rest(line, 5) }
+        if starts(line, "Exec=") { exec = command_of(rest(line, 5)) }
+        if starts(line, "Type=Application") { application = true }
+        if starts(line, "Terminal=true") { terminal = true }
+        if starts(line, "NoDisplay=true") || starts(line, "Hidden=true") { hidden = true }
+    }
+    if !application || hidden || name == "" || exec == "" { return .None }
+    .Some(App { name, exec, terminal })
+}
+
+priv fn is_desktop_file(name: str) -> bool {
+    let b = std.bytes.of_str(name)
+    let end = std.bytes.of_str(".desktop")
+    if b.len() <= end.len() { return false }
+    for i in 0..end.len() { if b[b.len() - end.len() + i] != end[i] { return false } }
+    true
+}
+
+priv fn lower(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for b in std.bytes.of_str(text).view_of() { out.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    out
+}
+
+/// Whether `query` appears in `name`, ignoring ASCII case.
+pub fn matches(name: str, query: str) -> bool {
+    let hay = lower(name)
+    let needle = lower(query)
+    if needle.len() == 0 { return true }
+    if needle.len() > hay.len() { return false }
+    for at in 0..hay.len() - needle.len() + 1 {
+        let same = true
+        for i in 0..needle.len() { if hay[at + i] != needle[i] { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// Whether a word of `name` starts with `query`.
+pub fn starts_a_word(name: str, query: str) -> bool {
+    let hay = lower(name)
+    let needle = lower(query)
+    for at in 0..hay.len() {
+        if at > 0 && hay[at - 1] != ' ' && hay[at - 1] != '-' { continue }
+        if at + needle.len() > hay.len() { break }
+        let same = true
+        for i in 0..needle.len() { if hay[at + i] != needle[i] { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// The applications that match `query`, as places in `list`: those with a word that starts with
+/// it first, then those that only contain it. Each group keeps the list's order.
+pub fn search(list: Vec<App>, query: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..list.len() { if starts_a_word(list[i].name, query) { out.push(i) } }
+    for i in 0..list.len() {
+        if matches(list[i].name, query) && !starts_a_word(list[i].name, query) { out.push(i) }
+    }
+    out
+}
+
+/// Whether `a` sorts before `b`, ignoring ASCII case.
+priv fn before(a: str, b: str) -> bool {
+    let x = lower(a)
+    let y = lower(b)
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n { if x[i] != y[i] { return x[i] < y[i] } }
+    x.len() < y.len()
+}
+
+/// Every application in the `applications` folders of `directories`, by name. The first folder
+/// to have a file name wins, as a user's own entry hides the system's.
+pub fn installed(directories: Vec<str>) -> Vec<App> needs { std.sys.Fs } {
+    let found: Vec<App> = Vec.new()
+    let seen: Vec<str> = Vec.new()
+    for base in directories {
+        let folder = "$base/applications"
+        let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => Vec.new(), }
+        for entry in entries {
+            if !is_desktop_file(entry.name) { continue }
+            let known = false
+            for name in seen { if name == entry.name { known = true } }
+            if known { continue }
+            seen.push(entry.name.clone())
+            let text = try { std.sys.Fs.read("$folder/${entry.name}")? } catch { std.sys.IoError { .. } => Vec.new(), }
+            if parse(text.view_of()) is .Some(app) {
+                // Kept in order as they are added.
+                let at = 0u64
+                while at < found.len() && before(found[at].name, app.name) { at += 1 }
+                // `at` is never past the end.
+                try { found.insert(at, app)? } catch { std.NotFound { .. } => () }
+            }
+        }
+    }
+    found
+}
+
+/// Where applications are looked for, from the values of `HOME` and `XDG_DATA_DIRS`.
+pub fn folders(home: str, shared: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if home != "" { out.push("$home/.local/share") }
+    let list = if shared == "" { "/usr/local/share:/usr/share" } else { shared.clone() }
+    let bytes = std.bytes.of_str(list)
+    let start = 0u64
+    for i in 0..bytes.len() + 1 {
+        if i < bytes.len() && bytes[i] != ':' { continue }
+        if i > start { out.push(std.text.from_utf8_lossy(bytes.view_of()[start..i])) }
+        start = i + 1
+    }
+    out
+}
+
+/// The shell line that starts an application.
+pub fn App.command_line(a: App) -> str {
+    if a.terminal { "foot ${a.exec}" } else { a.exec.clone() }
+}

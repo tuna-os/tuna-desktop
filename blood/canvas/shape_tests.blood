@@ -1,0 +1,17 @@
+namespace canvas.shape_tests
+
+test "a rounded rectangle leaves its corners and softens its edge" {
+    let i = canvas.Image.new(20, 20)
+    i.round_rect(0, 0, 20, 20, 10, canvas.rgb(0xffffff))
+    assert i.pixel(0, 0) == 0
+    assert i.pixel(10, 10) == 0xffffffff
+    let edge = i.pixel(2, 3) >> 24
+    assert edge > 0 && edge < 255
+}
+
+test "a half clear colour over black is half bright" {
+    let i = canvas.Image.new(1, 1)
+    i.fill(0, 0, 1, 1, canvas.rgb(0))
+    i.rect(0, 0, 1, 1, canvas.rgba(0xffffff, 128))
+    assert i.pixel(0, 0) == 0xff808080
+}

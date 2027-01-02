@@ -1,0 +1,185 @@
+/// Menus and other popups: where `xdg_positioner` says to put them, drawing order, and dismissing
+/// them on a click elsewhere.
+namespace wayland
+
+/// `xdg_positioner.anchor` and `.gravity` as the two axes they mean: -1, 0 or 1.
+priv fn side(value: u32) -> (i32, i32) {
+    let x = if value == 3 || value == 5 || value == 6 { -1i32 }
+        else if value == 4 || value == 7 || value == 8 { 1 }
+        else { 0 }
+    let y = if value == 1 || value == 5 || value == 7 { -1i32 }
+        else if value == 2 || value == 6 || value == 8 { 1 }
+        else { 0 }
+    (x, y)
+}
+
+/// One axis: the popup's start, given the anchor rectangle, which edge of it to hang from,
+/// which way to grow, and an offset.
+priv fn along_axis(from: i32, length: i32, anchor: i32, gravity: i32, size: i32, offset: i32) -> i32 {
+    let point = if anchor < 0 { from } else if anchor > 0 { from + length } else { from + length / 2 }
+    let start = if gravity < 0 { point - size } else if gravity > 0 { point } else { point - size / 2 }
+    start + offset
+}
+
+priv fn on_screen(at: i32, size: i32, limit: i32) -> bool { at >= 0 && at + size <= limit }
+
+/// One axis kept on the screen: flipped to the other side of its anchor if allowed and that
+/// fits, else slid back if allowed. `origin` is the parent's place on the screen.
+priv fn fit_axis(from: i32, length: i32, anchor: i32, gravity: i32, size: i32, offset: i32, origin: i32, limit: i32, may_slide: bool, may_flip: bool) -> i32 {
+    let start = along_axis(from, length, anchor, gravity, size, offset)
+    if on_screen(origin + start, size, limit) { return start }
+    if may_flip {
+        let other = along_axis(from, length, -anchor, -gravity, size, -offset)
+        if on_screen(origin + other, size, limit) { return other }
+    }
+    if !may_slide { return start }
+    if origin + start + size > limit { start = limit - size - origin }
+    if origin + start < 0 { start = -origin }
+    start
+}
+
+/// Where a popup of this positioner goes, from its parent's window origin at (px, py).
+fn placed(p: Positioner, px: i32, py: i32, width: i32, height: i32) -> policy.Rect {
+    let (ax, ay): (i32, i32) = side(p.anchor)
+    let (gx, gy): (i32, i32) = side(p.gravity)
+    // Constraint adjustments: slide x 1, slide y 2, flip x 4, flip y 8.
+    let x = fit_axis(p.rx, p.rw, ax, gx, p.w, p.ox, px, width, p.adjust & 1 != 0, p.adjust & 4 != 0)
+    let y = fit_axis(p.ry, p.rh, ay, gy, p.h, p.oy, py, height, p.adjust & 2 != 0, p.adjust & 8 != 0)
+    policy.Rect { x, y, w: p.w, h: p.h }
+}
+
+/// `xdg_positioner`'s requests.
+fn Server.positioner(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.Args) {
+    if opcode == 0 {
+        let kept: Vec<Positioner> = Vec.new()
+        for p in s.clients[ci].positioners { if p.id != o.id { kept.push(p) } }
+        s.clients[ci].positioners = kept
+        s.clients[ci].remove(o.id)
+        return
+    }
+    for i in 0..s.clients[ci].positioners.len() {
+        if s.clients[ci].positioners[i].id != o.id { continue }
+        let p = s.clients[ci].positioners[i]
+        if opcode == 1 { p.w = a.int(); p.h = a.int() }
+        if opcode == 2 { p.rx = a.int(); p.ry = a.int(); p.rw = a.int(); p.rh = a.int() }
+        if opcode == 3 { p.anchor = a.uint() }
+        if opcode == 4 { p.gravity = a.uint() }
+        if opcode == 5 { p.adjust = a.uint() }
+        if opcode == 6 { p.ox = a.int(); p.oy = a.int() }
+        s.clients[ci].positioners[i] = p
+    }
+}
+
+/// `xdg_surface.get_popup`: a popup of the surface behind `parent`.
+fn Server.get_popup(mut s: Server, ci: u64, o: Obj, mut a: wire.Args) {
+    let id = a.uint()
+    let parent = a.uint()
+    let positioner = a.uint()
+    let .Some(over) = s.clients[ci].find(parent) else {
+        s.clients[ci].fail(id, 0, "a popup needs a parent")
+        return
+    }
+    let chosen: Option<Positioner> = .None
+    for p in s.clients[ci].positioners { if p.id == positioner { chosen = .Some(p) } }
+    let .Some(p) = chosen else { return }
+    if over.kind != .XdgSurface || over.link == o.link || p.w <= 0 || p.h <= 0 {
+        s.clients[ci].fail(id, 0, "bad popup")
+        return
+    }
+    s.clients[ci].add(id, .Popup, o.link)
+    let (px, py): (i32, i32) = s.origin(over.link)
+    let at = placed(p, px, py, s.width, s.height)
+    if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+        s.clients[ci].surfaces[i].popup = .Some(Popup { object: id, parent: over.link, at })
+    }
+}
+
+/// Where the window of the surface `key` starts on the screen.
+fn Server.origin(s: Server, key: u64) -> (i32, i32) {
+    // Popups are placed from their parent, which may itself be a popup.
+    let x = 0i32
+    let y = 0i32
+    let at = key
+    for _ in 0..16u32 {
+        let next: u64 = 0
+        for c in s.clients {
+            let .Some(i) = c.surface_at(at) else { continue }
+            match c.surfaces[i].popup {
+                .Some(popup) => {
+                    x += popup.at.x
+                    y += popup.at.y
+                    next = popup.parent
+                }
+                .None => {
+                    x += c.surfaces[i].x
+                    y += c.surfaces[i].y
+                }
+            }
+        }
+        if next == 0 { break }
+        at = next
+    }
+    (x, y)
+}
+
+/// The first commit asks where to be; the first picture shows it.
+fn Server.commit_popup(mut s: Server, ci: u64, i: u64, popup: Popup) {
+    if !s.clients[ci].surfaces[i].configured {
+        let words: [u32; 4] = [popup.at.x.cast_unsigned(), popup.at.y.cast_unsigned(), popup.at.w.cast_unsigned(), popup.at.h.cast_unsigned()]
+        s.clients[ci].event(popup.object, 0, words)
+        let serial: [u32; 1] = [s.tick_serial()]
+        let xdg = s.clients[ci].surfaces[i].xdg
+        s.clients[ci].event(xdg, 0, serial)
+        s.clients[ci].surfaces[i].configured = true
+        return
+    }
+    if !s.clients[ci].surfaces[i].image.is_none() && !s.clients[ci].surfaces[i].mapped {
+        s.clients[ci].surfaces[i].mapped = true
+        s.popups.push(s.clients[ci].surfaces[i].key)
+    }
+}
+
+/// Takes a popup off the screen.
+fn Server.unmap_popup(mut s: Server, key: u64) {
+    let kept: Vec<u64> = Vec.new()
+    for k in s.popups { if k != key { kept.push(k) } }
+    s.popups = kept
+    if s.grab == key { s.grab = 0 }
+}
+
+/// `xdg_popup`'s requests.
+fn Server.popup(mut s: Server, ci: u64, o: Obj, opcode: u32) {
+    if opcode == 0 {
+        s.unmap(ci, o.link)
+        if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+            s.clients[ci].surfaces[i].popup = .None
+            s.clients[ci].surfaces[i].configured = false
+        }
+        s.clients[ci].remove(o.id)
+    }
+    // A grab: this popup takes the keyboard, and a click outside closes it.
+    if opcode == 1 { s.grab = o.link }
+}
+
+/// Whether the surface `key` is a popup on the screen.
+fn Server.is_popup(s: Server, key: u64) -> bool {
+    for k in s.popups { if k == key { return true } }
+    false
+}
+
+/// Tells every popup to close, the newest first.
+fn Server.dismiss_popups(mut s: Server) {
+    let n = s.popups.len()
+    while n > 0 {
+        n -= 1
+        let key = s.popups[n]
+        for ci in 0..s.clients.len() {
+            let .Some(i) = s.clients[ci].surface_at(key) else { continue }
+            if s.clients[ci].surfaces[i].popup is .Some(popup) {
+                let none: [u32; 0] = []
+                s.clients[ci].event(popup.object, 1, none)
+            }
+        }
+    }
+    s.grab = 0
+}

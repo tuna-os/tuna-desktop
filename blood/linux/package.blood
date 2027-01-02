@@ -1,0 +1,12 @@
+/// The Linux calls the Wayland server and client need, declared against the system's libc.
+/// There is no C source.
+Package {
+    name: "linux"
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "accept4", "bind", "close", "connect", "ftruncate", "listen", "lseek", "memfd_create",
+            "memset", "poll", "pread", "pwrite", "recvmsg", "send", "sendmsg", "socket", "system",
+            "unlink", "write",
+        ]
+    } }
+}

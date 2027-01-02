@@ -1,0 +1,209 @@
+/// Values to bytes and back. Every type is aligned from the start of the message.
+namespace dbus
+
+@derive(Eq, Show)
+pub struct Bad { why: str }
+
+const MAX_ARRAY: u64 = 67108864
+
+pub fn alignment(code: u8) -> u64 {
+    if code == 'y' || code == 'g' || code == 'v' { return 1 }
+    if code == 'n' || code == 'q' { return 2 }
+    if code == 'x' || code == 't' || code == 'd' || code == '(' || code == '{' { return 8 }
+    4
+}
+
+pub fn pad(mut out: Vec<u8>, to: u64) {
+    while (out.len() % to) != 0 { out.push(0) }
+}
+
+priv fn push_le(mut out: Vec<u8>, x: u64, size: u64) {
+    pad(mut out, size)
+    for i in 0..size { out.push(((x >> (i.to_u32() * 8)) & 0xff).to_u8()) }
+}
+
+priv fn push_text(mut out: Vec<u8>, s: str) {
+    let raw = std.bytes.of_str(s)
+    push_le(mut out, raw.len(), 4)
+    for b in raw.view_of() { out.push(b) }
+    out.push(0)
+}
+
+priv fn push_signature(mut out: Vec<u8>, s: str) {
+    let raw = std.bytes.of_str(s)
+    out.push(raw.len().to_u8())
+    for b in raw.view_of() { out.push(b) }
+    out.push(0)
+}
+
+/// Appends `v`, little endian.
+pub fn encode(v: Value, mut out: Vec<u8>) {
+    match v {
+        .Byte(x) => out.push(x),
+        .Bool(x) => push_le(mut out, if x { 1 } else { 0 }, 4),
+        .Int16(x) => push_le(mut out, x.to_u16().to_u64(), 2),
+        .Uint16(x) => push_le(mut out, x.to_u64(), 2),
+        .Int32(x) => push_le(mut out, x.cast_unsigned().to_u64(), 4),
+        .Uint32(x) => push_le(mut out, x.to_u64(), 4),
+        .Int64(x) => push_le(mut out, x.cast_unsigned(), 8),
+        .Uint64(x) => push_le(mut out, x, 8),
+        .Double(x) => push_le(mut out, x.to_bits(), 8),
+        .Str(s) => push_text(mut out, s),
+        .Path(s) => push_text(mut out, s),
+        .Sig(s) => push_signature(mut out, s),
+        .Fd(x) => push_le(mut out, x.to_u64(), 4),
+        .Array { elem, items } => {
+            pad(mut out, 4)
+            let length_at = out.len()
+            push_le(mut out, 0, 4)
+            let first = std.bytes.of_str(elem)
+            pad(mut out, alignment(if first.len() > 0 { first[0] } else { 'y' }))
+            let start = out.len()
+            for item in items { encode(item, mut out) }
+            let length = (out.len() - start).to_u32()
+            for i in 0..4u64 { out[length_at + i] = ((length >> (i.to_u32() * 8)) & 0xff).to_u8() }
+        }
+        .Struct(fields) => {
+            pad(mut out, 8)
+            for f in fields { encode(f, mut out) }
+        }
+        .Entry { key, value } => {
+            pad(mut out, 8)
+            encode(key.view().clone(), mut out)
+            encode(value.view().clone(), mut out)
+        }
+        .Variant(inner) => {
+            push_signature(mut out, inner.view().signature())
+            encode(inner.view().clone(), mut out)
+        }
+    }
+}
+
+/// A read position in one message.
+pub struct Reader {
+    bytes: Vec<u8>
+    at: u64
+    big: bool
+}
+
+pub fn Reader.align(mut r: Reader, to: u64) fails { Bad } {
+    while (r.at % to) != 0 {
+        if r.at >= r.bytes.len() || r.bytes[r.at] != 0 { fail Bad { why: "bad padding" } }
+        r.at += 1
+    }
+}
+
+pub fn Reader.byte(mut r: Reader) -> u8 fails { Bad } {
+    if r.at >= r.bytes.len() { fail Bad { why: "message too short" } }
+    let b = r.bytes[r.at]
+    r.at += 1
+    b
+}
+
+pub fn Reader.number(mut r: Reader, size: u64) -> u64 fails { Bad } {
+    r.align(size)?
+    if r.at + size > r.bytes.len() { fail Bad { why: "message too short" } }
+    let x = 0u64
+    for i in 0..size {
+        let shift = if r.big { (size - 1 - i).to_u32() * 8 } else { i.to_u32() * 8 }
+        x = x | (r.bytes[r.at + i].to_u64() << shift)
+    }
+    r.at += size
+    x
+}
+
+/// `len` bytes of UTF-8 followed by a NUL.
+priv fn Reader.string(mut r: Reader, len: u64) -> str fails { Bad } {
+    if len > MAX_ARRAY || r.at + len >= r.bytes.len() { fail Bad { why: "string too long" } }
+    if r.bytes[r.at + len] != 0 { fail Bad { why: "string not terminated" } }
+    let s = std.text.from_utf8_lossy(r.bytes.view_of()[r.at..r.at + len])
+    r.at += len + 1
+    s
+}
+
+/// Reads one value of the complete type at `sig[from..]`, whose end the caller has checked.
+pub fn Reader.value(mut r: Reader, sig: [u8], from: u64, depth: u32) -> Value fails { Bad } {
+    if depth > 32 { fail Bad { why: "nested too deeply" } }
+    let c = sig[from]
+    if c == 'y' { return Value.Byte(r.byte()?) }
+    if c == 'b' {
+        let x = r.number(4)?
+        if x > 1 { fail Bad { why: "bad boolean" } }
+        return Value.Bool(x == 1)
+    }
+    if c == 'n' { return Value.Int16(r.number(2)?.to_u16().to_i16()) }
+    if c == 'q' { return Value.Uint16(r.number(2)?.to_u16()) }
+    if c == 'i' { return Value.Int32(r.number(4)?.to_u32().cast_signed()) }
+    if c == 'u' { return Value.Uint32(r.number(4)?.to_u32()) }
+    if c == 'x' { return Value.Int64(r.number(8)?.cast_signed()) }
+    if c == 't' { return Value.Uint64(r.number(8)?) }
+    if c == 'd' { return Value.Double(std.f64.from_bits(r.number(8)?)) }
+    if c == 'h' { return Value.Fd(r.number(4)?.to_u32()) }
+    if c == 's' {
+        let len = r.number(4)?
+        return Value.Str(r.string(len)?)
+    }
+    if c == 'o' {
+        let len = r.number(4)?
+        return Value.Path(r.string(len)?)
+    }
+    if c == 'g' {
+        let len = r.byte()?.to_u64()
+        return Value.Sig(r.string(len)?)
+    }
+    if c == 'v' {
+        let len = r.byte()?.to_u64()
+        let inner = r.string(len)?
+        let bytes = std.bytes.of_str(inner)
+        if !(type_end(bytes.view_of(), 0, depth) is Option.Some(_)) || type_end(bytes.view_of(), 0, depth) != .Some(bytes.len()) {
+            fail Bad { why: "a variant holds exactly one type" }
+        }
+        return Value.Variant(Box.new(r.value(bytes.view_of(), 0, depth + 1)?))
+    }
+    if c == 'a' {
+        let length = r.number(4)?
+        if length > MAX_ARRAY { fail Bad { why: "array too long" } }
+        let .Some(to) = type_end(sig, from, depth) else { fail Bad { why: "bad signature" } }
+        let elem = std.text.from_utf8_lossy(sig[from + 1..to])
+        r.align(alignment(sig[from + 1]))?
+        let end = r.at + length
+        if end > r.bytes.len() { fail Bad { why: "array past the end" } }
+        let items: Vec<Value> = Vec.new()
+        while r.at < end { items.push(r.value(sig, from + 1, depth + 1)?) }
+        if r.at != end { fail Bad { why: "array length does not match its items" } }
+        return Value.Array { elem, items }
+    }
+    if c == '(' {
+        r.align(8)?
+        let fields: Vec<Value> = Vec.new()
+        let next = from + 1
+        while sig[next] != ')' {
+            fields.push(r.value(sig, next, depth + 1)?)
+            let .Some(e) = type_end(sig, next, depth) else { fail Bad { why: "bad signature" } }
+            next = e
+        }
+        return Value.Struct(fields)
+    }
+    if c == '{' {
+        r.align(8)?
+        let key = r.value(sig, from + 1, depth + 1)?
+        let .Some(e) = type_end(sig, from + 1, depth) else { fail Bad { why: "bad signature" } }
+        let value = r.value(sig, e, depth + 1)?
+        return Value.Entry { key: Box.new(move key), value: Box.new(move value) }
+    }
+    fail Bad { why: "unknown type code" }
+}
+
+/// Every value named by `sig`, in order.
+pub fn Reader.values(mut r: Reader, sig: str) -> Vec<Value> fails { Bad } {
+    if !valid_signature(sig) { fail Bad { why: "bad signature" } }
+    let bytes = std.bytes.of_str(sig)
+    let out: Vec<Value> = Vec.new()
+    let at = 0u64
+    while at < bytes.len() {
+        out.push(r.value(bytes.view_of(), at, 0)?)
+        let .Some(e) = type_end(bytes.view_of(), at, 0) else { fail Bad { why: "bad signature" } }
+        at = e
+    }
+    out
+}

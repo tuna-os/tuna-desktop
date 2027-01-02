@@ -1,0 +1,9 @@
+/// A Wayland client in Blood: one window or panel, drawn in software, with a pointer.
+Package {
+    name: "client"
+    deps: [
+        Dep { name: "linux", allow_ffi: true }
+        Dep { name: "wire" }
+        Dep { name: "canvas" }
+    ]
+}

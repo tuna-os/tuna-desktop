@@ -1,0 +1,133 @@
+/// D-Bus values and their signatures.
+namespace dbus
+
+@derive(Eq, Show)
+pub enum Value {
+    Byte(u8)
+    Bool(bool)
+    Int16(i16)
+    Uint16(u16)
+    Int32(i32)
+    Uint32(u32)
+    Int64(i64)
+    Uint64(u64)
+    Double(f64)
+    Str(str)
+    Path(str)
+    Sig(str)
+    /// An index into the descriptors that travel with the message.
+    Fd(u32)
+    /// An array of one type, named by its signature so that an empty array keeps it.
+    Array { elem: str, items: Vec<Value> }
+    Struct(Vec<Value>)
+    /// One `{kv}` of a dictionary; only ever inside an `Array`.
+    Entry { key: Box<Value>, value: Box<Value> }
+    Variant(Box<Value>)
+}
+
+pub fn Value.signature(v: Value) -> str {
+    let out = ""
+    v.write_signature(mut out)
+    out
+}
+
+pub fn Value.write_signature(v: Value, mut out: str) {
+    match v {
+        .Byte(_) => out.push("y"),
+        .Bool(_) => out.push("b"),
+        .Int16(_) => out.push("n"),
+        .Uint16(_) => out.push("q"),
+        .Int32(_) => out.push("i"),
+        .Uint32(_) => out.push("u"),
+        .Int64(_) => out.push("x"),
+        .Uint64(_) => out.push("t"),
+        .Double(_) => out.push("d"),
+        .Str(_) => out.push("s"),
+        .Path(_) => out.push("o"),
+        .Sig(_) => out.push("g"),
+        .Fd(_) => out.push("h"),
+        .Array { elem, .. } => {
+            out.push("a")
+            out.push(elem)
+        }
+        .Struct(fields) => {
+            out.push("(")
+            for f in fields { f.write_signature(mut out) }
+            out.push(")")
+        }
+        .Entry { key, value } => {
+            out.push("{")
+            key.view().write_signature(mut out)
+            value.view().write_signature(mut out)
+            out.push("}")
+        }
+        .Variant(_) => out.push("v"),
+    }
+}
+
+/// `a{sv}` from pairs, the shape most D-Bus properties travel in.
+pub fn dict(entries: Vec<(str, Value)>) -> Value {
+    let items: Vec<Value> = Vec.new()
+    for e in entries {
+        let (key, value) = e.clone()
+        items.push(Value.Entry { key: Box.new(Value.Str(key)), value: Box.new(Value.Variant(Box.new(value))) })
+    }
+    Value.Array { elem: "{sv}", items }
+}
+
+/// The text of a string, object path or signature, also inside a variant.
+pub fn Value.as_str(v: Value) -> str {
+    match v {
+        .Str(s) => s.clone(),
+        .Path(s) => s.clone(),
+        .Sig(s) => s.clone(),
+        .Variant(inner) => inner.view().as_str(),
+        _ => "",
+    }
+}
+
+const MAX_DEPTH: u32 = 32
+
+/// Where the single complete type that starts at `at` ends, or `.None` if there is none.
+pub fn type_end(sig: [u8], at: u64, depth: u32) -> Option<u64> {
+    if at >= sig.len() || depth > MAX_DEPTH { return .None }
+    let c = sig[at]
+    if c == 'y' || c == 'b' || c == 'n' || c == 'q' || c == 'i' || c == 'u' || c == 'x' || c == 't' || c == 'd' || c == 's' || c == 'o' || c == 'g' || c == 'h' || c == 'v' {
+        return .Some(at + 1)
+    }
+    if c == 'a' {
+        if at + 1 < sig.len() && sig[at + 1] == '{' {
+            // A dictionary entry: a basic key, then any one type.
+            let key = at + 2
+            if key >= sig.len() || sig[key] == 'a' || sig[key] == '(' || sig[key] == 'v' || sig[key] == '{' { return .None }
+            let .Some(k) = type_end(sig, key, depth + 1) else { return .None }
+            let .Some(v) = type_end(sig, k, depth + 1) else { return .None }
+            if v >= sig.len() || sig[v] != '}' { return .None }
+            return .Some(v + 1)
+        }
+        return type_end(sig, at + 1, depth + 1)
+    }
+    if c == '(' {
+        let next = at + 1
+        while next < sig.len() && sig[next] != ')' {
+            let .Some(e) = type_end(sig, next, depth + 1) else { return .None }
+            next = e
+        }
+        // An empty struct is not a type.
+        if next >= sig.len() || next == at + 1 { return .None }
+        return .Some(next + 1)
+    }
+    .None
+}
+
+/// Whether `sig` is a list of complete types no longer than the protocol allows.
+pub fn valid_signature(sig: str) -> bool {
+    let bytes = std.bytes.of_str(sig)
+    if bytes.len() > 255 { return false }
+    let at = 0u64
+    while at < bytes.len() {
+        let .Some(e) = type_end(bytes.view_of(), at, 0) else { return false }
+        at = e
+    }
+    true
+}

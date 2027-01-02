@@ -1,0 +1,25 @@
+namespace menu.menu_tests
+
+test "January 2027 starts on a Friday" {
+    let sunday = menu.month_grid(2027, 1, true)
+    assert sunday.len() == 5 + 31 && sunday[4] == 0 && sunday[5] == 1
+    let monday = menu.month_grid(2027, 1, false)
+    assert monday.len() == 4 + 31 && monday[4] == 1
+}
+
+test "months step across years" {
+    let (y, m): (i32, u8) = menu.step_month(2027, 1, -1)
+    assert y == 2026 && m == 12
+    let (z, n): (i32, u8) = menu.step_month(2026, 12, 1)
+    assert z == 2027 && n == 1
+    assert menu.sunday_first("en_US.UTF-8") && !menu.sunday_first("en_GB.UTF-8")
+}
+
+test "what the volume tool says is read" {
+    let .Some((level, muted)) = menu.parse_volume(std.bytes.of_str("Volume: 0.45\n").view_of()) else { assert false; return }
+    assert level == 45 && !muted
+    let .Some((full, quiet)) = menu.parse_volume(std.bytes.of_str("Volume: 1.0 [MUTED]\n").view_of()) else { assert false; return }
+    assert full == 100 && quiet
+    assert menu.parse_volume(std.bytes.of_str("error").view_of()) is Option.None
+    assert menu.parse_number(std.bytes.of_str("96000\n").view_of()) == 96000
+}

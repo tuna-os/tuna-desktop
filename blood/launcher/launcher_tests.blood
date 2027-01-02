@@ -1,0 +1,31 @@
+namespace launcher.launcher_tests
+
+priv fn app(name: str) -> apps.App { apps.App { name: name.clone(), exec: "x" } }
+
+priv fn three() -> launcher.State {
+    let list: Vec<apps.App> = Vec.new()
+    list.push(app("Calculator"))
+    list.push(app("Files"))
+    list.push(app("Terminal"))
+    launcher.State { apps: list }
+}
+
+test "typing narrows the list and Enter launches the first" {
+    let s = three()
+    let _ = s.key(20, true)
+    assert s.query == "t" && s.matching().len() == 2
+    let _ = s.key(18, true)
+    assert s.matching().len() == 1
+    assert s.key(28, true) == launcher.Next.Launch(2)
+    let _ = s.key(14, true)
+    assert s.query == "t"
+    assert s.key(1, true) == launcher.Next.Leave
+}
+
+test "the arrows move the choice and stop at the ends" {
+    let s = three()
+    let _ = s.key(103, true)
+    assert s.selected == 0
+    for _ in 0..5u32 { let _ = s.key(108, true) }
+    assert s.selected == 2
+}

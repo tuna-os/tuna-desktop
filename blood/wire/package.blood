@@ -1,0 +1,4 @@
+/// Reading and writing Wayland's message format.
+Package {
+    name: "wire"
+}

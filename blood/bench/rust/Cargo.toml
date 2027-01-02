@@ -1,0 +1,24 @@
+[package]
+name = "blood-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Its own workspace: the repository's Cargo build does not include it.
+[workspace]
+
+[dependencies]
+serde = "1.0.230"
+serde_derive = "1.0.230"
+serde_json = "1.0.158"
+varlink = "14.0.0"
+zbus = "=6.12.0"
+
+# The same release settings as Tuna Desktop.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[build-dependencies]
+varlink_generator = "14.0.0"

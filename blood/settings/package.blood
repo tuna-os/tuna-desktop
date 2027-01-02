@@ -1,0 +1,11 @@
+/// A small settings app on the Blood toolkit: appearance, a widget page and an about page.
+Package {
+    name: "settings"
+    entry: "settings.main"
+    deps: [
+        Dep { name: "adwaita" }
+        Dep { name: "canvas" }
+        Dep { name: "client", allow_ffi: true }
+        Dep { name: "linux", allow_ffi: true }
+    ]
+}

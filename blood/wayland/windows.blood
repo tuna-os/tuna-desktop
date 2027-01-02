@@ -1,0 +1,56 @@
+/// Moving, resizing and maximizing windows, as their title bars ask.
+namespace wayland
+
+const EDGE_TOP: u32 = 1
+const EDGE_BOTTOM: u32 = 2
+const EDGE_LEFT: u32 = 4
+const EDGE_RIGHT: u32 = 8
+const LEAST_WIDTH: i32 = 160
+const LEAST_HEIGHT: i32 = 100
+
+/// Starts following the pointer with a window. Only while a button is down, as the protocol has it.
+fn Server.start_drag(mut s: Server, window: u64, edges: u32) {
+    if s.buttons == 0 { return }
+    let found: Option<policy.Rect> = .None
+    for w in s.desk.wins { if w.id == window { found = .Some(w.at) } }
+    let .Some(from) = found else { return }
+    // The client loses the pointer until the button comes up.
+    s.leave_pointer()
+    // Measured from the press: a client asks only once the pointer has already moved.
+    let drag = Drag { window, edges, x: s.press_x, y: s.press_y, from }
+    s.drag = .Some(drag)
+    s.drag_to(drag, s.pointer_x, s.pointer_y)
+}
+
+/// Where the pointer has taken the window being dragged.
+fn Server.drag_to(mut s: Server, drag: Drag, x: i32, y: i32) {
+    let dx = x - drag.x
+    let dy = y - drag.y
+    let at = drag.from
+    if drag.edges == 0 {
+        at.x += dx
+        at.y += dy
+    }
+    if drag.edges & EDGE_RIGHT != 0 { at.w = at.w + dx }
+    if drag.edges & EDGE_BOTTOM != 0 { at.h = at.h + dy }
+    if drag.edges & EDGE_LEFT != 0 { at.x += dx; at.w = at.w - dx }
+    if drag.edges & EDGE_TOP != 0 { at.y += dy; at.h = at.h - dy }
+    if at.w < LEAST_WIDTH { at.w = LEAST_WIDTH }
+    if at.h < LEAST_HEIGHT { at.h = LEAST_HEIGHT }
+    let out: Vec<policy.Effect> = Vec.new()
+    s.desk.set_at(drag.window, at, mut out)
+    s.apply(out)
+}
+
+fn Server.set_maximized(mut s: Server, ci: u64, window: u64, on: bool) {
+    let out: Vec<policy.Effect> = Vec.new()
+    s.desk.maximize(window, on, mut out)
+    s.apply(out)
+    // A request must be answered with a configure, even one that changes nothing.
+    if s.clients[ci].surface_at(window) is Option.Some(i) {
+        if out.len() == 0 && s.clients[ci].surfaces[i].mapped {
+            let g = s.clients[ci].surfaces[i].geometry
+            s.configure(ci, i, g.w, g.h)
+        }
+    }
+}

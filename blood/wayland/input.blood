@@ -1,0 +1,265 @@
+/// The pointer, and the control socket, which can drive input and carries the overview command the
+/// bar sends. There is no libinput here.
+namespace wayland
+
+const BUTTON_LEFT: u32 = 272
+
+/// The surface under (x, y) within `key` and its subsurfaces, with the point in its coordinates.
+priv fn hit_tree(c: Client, key: u64, left: i32, top: i32, x: i32, y: i32, depth: u32) -> Option<(u64, i32, i32)> {
+    if depth > 16 { return .None }
+    // Children are drawn over their parent, later ones over earlier ones.
+    let n = c.surfaces.len()
+    while n > 0 {
+        n -= 1
+        if c.surfaces[n].parent == key {
+            if hit_tree(c, c.surfaces[n].key, left + c.surfaces[n].dx, top + c.surfaces[n].dy, x, y, depth + 1) is Option.Some(found) {
+                return .Some(found)
+            }
+        }
+    }
+    let .Some(i) = c.surface_at(key) else { return .None }
+    if c.surfaces[i].image.is_none() || x < left || y < top || x >= left + c.surfaces[i].w || y >= top + c.surfaces[i].h {
+        return .None
+    }
+    .Some((key, x - left, y - top))
+}
+
+/// What the pointer is over: (surface key, x in it, y in it, window key or 0 for a panel).
+priv fn Server.hit(s: Server, x: i32, y: i32) -> Option<(u64, i32, i32, u64)> {
+    // Popups are on top, the newest first.
+    let p = s.popups.len()
+    while p > 0 {
+        p -= 1
+        let key = s.popups[p]
+        let (ox, oy): (i32, i32) = s.origin(key)
+        for c in s.clients {
+            let .Some(i) = c.surface_at(key) else { continue }
+            let left = ox - c.surfaces[i].geometry.x
+            let top = oy - c.surfaces[i].geometry.y
+            if hit_tree(c, key, left, top, x, y, 0) is Option.Some((found, sx, sy)) {
+                return .Some((found, sx, sy, 0))
+            }
+        }
+    }
+    for c in s.clients {
+        for surface in c.surfaces {
+            let .Some(panel) = surface.panel else { continue }
+            if !surface.mapped || panel.layer < 2 { continue }
+            if hit_tree(c, surface.key, surface.x, surface.y, x, y, 0) is Option.Some((key, sx, sy)) {
+                return .Some((key, sx, sy, 0))
+            }
+        }
+    }
+    // The overview and switcher are the compositor's own: windows get no pointer there.
+    if s.shell_up() { return .None }
+    let shown = s.desk.shown()
+    let n = shown.len()
+    while n > 0 {
+        n -= 1
+        let window = shown[n].id
+        for c in s.clients {
+            let .Some(i) = c.surface_at(window) else { continue }
+            let left = c.surfaces[i].x - c.surfaces[i].geometry.x
+            let top = c.surfaces[i].y - c.surfaces[i].geometry.y
+            if hit_tree(c, window, left, top, x, y, 0) is Option.Some((key, sx, sy)) {
+                return .Some((key, sx, sy, window))
+            }
+        }
+    }
+    .None
+}
+
+/// Wayland's 24.8 fixed point.
+priv fn fixed(x: i32) -> u32 { (x * 256).cast_unsigned() }
+
+/// Sends a pointer event to every pointer of the client that owns the surface `key`. `words`
+/// gets the surface's object id.
+priv fn Server.to_pointers(mut s: Server, key: u64, opcode: u32, words: |u32| -> Vec<u32>) {
+    for ci in 0..s.clients.len() {
+        let .Some(i) = s.clients[ci].surface_at(key) else { continue }
+        let args = words(s.clients[ci].surfaces[i].object)
+        let pointers: Vec<Obj> = Vec.new()
+        for o in s.clients[ci].objects { if o.kind == .Pointer { pointers.push(o) } }
+        for p in pointers {
+            s.clients[ci].event(p.id, opcode, args.view_of())
+            // `frame` groups events for clients that bound the seat at version 5 or later.
+            if p.link >= 5 {
+                let none: [u32; 0] = []
+                s.clients[ci].event(p.id, 5, none)
+            }
+        }
+    }
+}
+
+priv fn words_of(a: u32, b: u32, c: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    out.push(a)
+    out.push(b)
+    out.push(c)
+    out
+}
+
+/// Takes the pointer away from whatever it is over.
+fn Server.leave_pointer(mut s: Server) {
+    if s.pointed == 0 { return }
+    let serial = s.tick_serial()
+    s.to_pointers(s.pointed, 1, { surface =>
+        let out: Vec<u32> = Vec.new()
+        out.push(serial)
+        out.push(surface)
+        out
+    })
+    s.pointed = 0
+}
+
+pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
+    s.pointer_x = x
+    s.pointer_y = y
+    if s.drag is .Some(drag) {
+        s.drag_to(drag, x, y)
+        return
+    }
+    // With a button held, motion goes to where it went down, even outside it.
+    if s.buttons > 0 && s.pointed != 0 {
+        let time = s.time
+        let sx = x - s.grab_x
+        let sy = y - s.grab_y
+        s.to_pointers(s.pointed, 2, { _surface => words_of(time, fixed(sx), fixed(sy)) })
+        return
+    }
+    let found = s.hit(x, y)
+    let key = match found { .Some((key, _, _, _)) => key, .None => 0 }
+    let sx = match found { .Some((_, sx, _, _)) => sx, .None => 0 }
+    let sy = match found { .Some((_, _, sy, _)) => sy, .None => 0 }
+    s.grab_x = x - sx
+    s.grab_y = y - sy
+    if key == s.pointed {
+        if key != 0 {
+            let time = s.time
+            s.to_pointers(key, 2, { _surface => words_of(time, fixed(sx), fixed(sy)) })
+        }
+        return
+    }
+    let serial = s.tick_serial()
+    s.leave_pointer()
+    s.pointed = key
+    if key != 0 {
+        s.to_pointers(key, 0, { surface =>
+            let out = words_of(serial, surface, fixed(sx))
+            out.push(fixed(sy))
+            out
+        })
+    }
+}
+
+/// A button went down or came up where the pointer is. A press on a window raises it.
+pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
+    if pressed { s.move_pointer(s.pointer_x, s.pointer_y) }
+    let found = s.hit(s.pointer_x, s.pointer_y)
+    if pressed && s.shell_up() && s.grab == 0 && !(found is .Some(_)) {
+        if button == BUTTON_LEFT { s.shell_click() }
+        return
+    }
+    // A press outside a grabbing popup closes the menu, and goes no further.
+    if pressed && s.grab != 0 {
+        let inside = match found { .Some((key, _, _, _)) => s.is_popup(key), .None => false }
+        if !inside {
+            s.dismiss_popups()
+            return
+        }
+    }
+    // A press outside a menu of the desktop's own, a panel that holds the keyboard over
+    // everything, closes it and goes no further.
+    if pressed {
+        let on = match found { .Some((key, _, _, _)) => key, .None => 0 }
+        if s.close_menus(on) { return }
+    }
+    if s.pointed != 0 {
+        let serial = s.tick_serial()
+        let time = s.time
+        let state = if pressed { 1u32 } else { 0u32 }
+        s.to_pointers(s.pointed, 3, { _surface =>
+            let out = words_of(serial, time, button)
+            out.push(state)
+            out
+        })
+    }
+    if pressed {
+        if s.buttons == 0 {
+            s.press_x = s.pointer_x
+            s.press_y = s.pointer_y
+        }
+        s.buttons += 1
+        if found is .Some((_, _, _, window)) {
+            if window != 0 {
+                let out: Vec<policy.Effect> = Vec.new()
+                s.desk.click(window, mut out)
+                s.apply(out)
+            }
+        }
+    } else if s.buttons > 0 {
+        s.buttons -= 1
+        // The window may have moved under the pointer while the button was down.
+        if s.buttons == 0 {
+            s.drag = .None
+            s.move_pointer(s.pointer_x, s.pointer_y)
+        }
+    }
+}
+
+/// Asks every overlay panel with the keyboard to close, unless the press is on it. True when
+/// one was asked.
+priv fn Server.close_menus(mut s: Server, on: u64) -> bool {
+    let closed = false
+    for ci in 0..s.clients.len() {
+        for i in 0..s.clients[ci].surfaces.len() {
+            let .Some(panel) = s.clients[ci].surfaces[i].panel else { continue }
+            if !s.clients[ci].surfaces[i].mapped || panel.layer < 3 || panel.keyboard == 0 { continue }
+            if s.clients[ci].surfaces[i].key == on { continue }
+            let none: [u32; 0] = []
+            s.clients[ci].event(panel.object, 1, none)
+            closed = true
+        }
+    }
+    closed
+}
+
+/// A press and release of the left button where the pointer is.
+pub fn Server.click(mut s: Server) {
+    s.button(BUTTON_LEFT, true)
+    s.button(BUTTON_LEFT, false)
+}
+
+/// The wheel: `axis` 0 is up and down, `value` is in 24.8 fixed point, as `wl_pointer.axis` has it.
+pub fn Server.scroll(mut s: Server, axis: u32, value: i32) {
+    if s.pointed == 0 { return }
+    let time = s.time
+    s.to_pointers(s.pointed, 4, { _surface => words_of(time, axis, value.cast_unsigned()) })
+}
+
+/// One control message: `1` (the overview, as the bar sends it), `move X Y`, `click`, or
+/// `key CODE down|up`.
+pub fn Server.control(mut s: Server, message: str) {
+    let words: Vec<str> = Vec.new()
+    let bytes = std.bytes.of_str(message)
+    let start = 0u64
+    for i in 0..bytes.len() + 1 {
+        if i == bytes.len() || bytes[i] == ' ' || bytes[i] == '\n' {
+            if i > start { words.push(std.text.from_utf8_lossy(bytes.view_of()[start..i])) }
+            start = i + 1
+        }
+    }
+    if words.len() == 0 { return }
+    if words[0] == "1" {
+        let out: Vec<policy.Effect> = Vec.new()
+        s.desk.command(policy.CMD_OVERVIEW)
+        s.query = ""
+        s.apply(out)
+    }
+    if words[0] == "click" { s.click() }
+    if words[0] == "quit" { s.quit = true }
+    if words[0] == "key" && words.len() == 3 { s.key(number(words[1]).to_u32(), words[2] == "down") }
+    if words[0] == "move" && words.len() == 3 {
+        s.move_pointer(number(words[1]).to_i32(), number(words[2]).to_i32())
+    }
+}

@@ -1,0 +1,54 @@
+namespace varlink
+
+priv fn call(method: str, move parameters: std.json.Value) -> Call {
+    Call { method: method.clone(), parameters }
+}
+
+priv fn first(method: str, move parameters: std.json.Value) -> Reply {
+    let s = example_service() catch { _ => { return Reply { parameters: empty(), error: "no service" } } }
+    let replies = s.handle(call(method, parameters), { c => example_answer(c) })
+    Reply { parameters: replies[0].parameters.clone(), continues: replies[0].continues, error: replies[0].error.clone() }
+}
+
+test "the interface language parses types, methods and errors" {
+    let i = parse("interface a.b # c\ntype T (x: ?[]string, y: [string](on, off))\nmethod M(t: T) -> (n: int)\nerror E (why: string)") catch { _ => { assert false; return } }
+    assert i.name == "a.b" && i.types.len() == 1 && i.methods.len() == 1 && i.errors.len() == 1
+    assert i.methods[0].input[0].type_ == Type.Named("T")
+}
+
+test "a syntax error says which line" {
+    let line = 0u32
+    let _ = parse("interface a.b\n\nmethod M( -> ()") catch {
+        Syntax { line: at, .. } => {
+            line = at
+            Interface { name: "", types: Vec.new(), methods: Vec.new(), errors: Vec.new() }
+        }
+    }
+    assert line == 3
+}
+
+test "a call survives framing" {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(call("a.b.C", single("s", text("héllo"))).encode().view_of())
+    let .Some(bytes) = take_frame(mut input) else { assert false; return }
+    let .Some(got) = decode_call(bytes.view_of()) else { assert false; return }
+    assert got.method == "a.b.C" && string_at(got.parameters, "s") == "héllo"
+    assert input.len() == 0 && !got.more && !got.oneway
+}
+
+test "the service answers and reports the standard errors" {
+    assert string_at(first("org.tuna.blood.Ping", single("ping", text("x"))).parameters, "pong") == "x"
+    assert first("org.tuna.blood.Ping", empty()).error == "org.varlink.service.InvalidParameter"
+    assert first("org.tuna.blood.Nope", empty()).error == "org.varlink.service.MethodNotFound"
+    assert first("org.none.Ping", empty()).error == "org.varlink.service.InterfaceNotFound"
+    assert first("org.tuna.blood.Later", empty()).error == "org.varlink.service.MethodNotImplemented"
+    assert first("org.tuna.blood.SetMood", single("mood", text("busy"))).error == ""
+    assert first("org.tuna.blood.SetMood", single("mood", text("sleepy"))).error == "org.varlink.service.InvalidParameter"
+}
+
+test "the service describes itself and hands out its definitions" {
+    let info = first("org.varlink.service.GetInfo", empty())
+    assert info.error == "" && string_at(info.parameters, "product") == "Blood"
+    let description = first("org.varlink.service.GetInterfaceDescription", single("interface", text("org.tuna.blood")))
+    assert string_at(description.parameters, "description") == EXAMPLE
+}

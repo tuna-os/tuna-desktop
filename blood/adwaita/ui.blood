@@ -1,0 +1,125 @@
+/// A surface being drawn: its picture, fonts, and the places that can be pressed. The whole
+/// window is drawn again after every change, so there is no widget tree to keep in step.
+namespace adwaita
+
+@derive(Copy)
+pub struct Area { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+pub fn Area.holds(a: Area, x: i32, y: i32) -> bool { x >= a.x && y >= a.y && x < a.x + a.w && y < a.y + a.h }
+
+/// A place that can be pressed, and the name the app knows it by.
+pub struct Hit { pub id: str, pub area: Area }
+
+pub struct Ui {
+    pub picture: canvas.Image
+    pub look: Look
+    /// What is under the pointer, and what it was pressed on. Empty for nothing.
+    pub hover: str = ""
+    pub down: str = ""
+    regular: font.Font
+    bold: font.Font
+    hits: Vec<Hit>
+    pointer_x: i32 = -1
+    pointer_y: i32 = -1
+}
+
+/// `.None` when no system font loads.
+pub fn Ui.new(w: i32, h: i32, look: Look) -> Option<Ui> needs { std.sys.Fs } {
+    let .Some(regular) = font.Font.system(false) else { return .None }
+    let .Some(bold) = font.Font.system(true) else { return .None }
+    .Some(Ui { picture: canvas.Image.new(w, h), look, regular, bold, hits: Vec.new() })
+}
+
+/// Starts a frame: forgets the last one's places and paints `background` over everything.
+pub fn Ui.begin(mut ui: Ui, look: Look, background: u32) {
+    ui.look = look
+    ui.hits = Vec.new()
+    ui.picture.fill(0, 0, ui.picture.w, ui.picture.h, background)
+}
+
+pub fn Ui.resize(mut ui: Ui, w: i32, h: i32) {
+    if w != ui.picture.w || h != ui.picture.h { ui.picture = canvas.Image.new(w, h) }
+}
+
+pub fn Ui.hit(mut ui: Ui, id: str, area: Area) {
+    ui.hits.push(Hit { id: id.clone(), area })
+}
+
+/// The id of the place at (x, y): the one drawn last, so on top. Empty for none.
+pub fn Ui.at(ui: Ui, x: i32, y: i32) -> str {
+    let found = ""
+    for h in ui.hits { if h.area.holds(x, y) { found = h.id.clone() } }
+    found
+}
+
+/// The middle of the place named `id`, if the last frame drew it.
+pub fn Ui.centre_of(ui: Ui, id: str) -> Option<(i32, i32)> {
+    for h in ui.hits { if h.id == id { return .Some((h.area.x + h.area.w / 2, h.area.y + h.area.h / 2)) } }
+    .None
+}
+
+/// The pointer moved. True when what it is over changed, so the frame is out of date.
+pub fn Ui.motion(mut ui: Ui, x: i32, y: i32) -> bool {
+    ui.pointer_x = x
+    ui.pointer_y = y
+    let now = ui.at(x, y)
+    let changed = now != ui.hover
+    ui.hover = now
+    changed
+}
+
+pub fn Ui.leave(mut ui: Ui) {
+    ui.pointer_x = -1
+    ui.pointer_y = -1
+    ui.hover = ""
+    ui.down = ""
+}
+
+pub fn Ui.press(mut ui: Ui) { ui.down = ui.at(ui.pointer_x, ui.pointer_y) }
+
+/// The id clicked: the button came up over the place it went down on.
+pub fn Ui.release(mut ui: Ui) -> str {
+    let up = ui.at(ui.pointer_x, ui.pointer_y)
+    let clicked = if up == ui.down { up } else { "" }
+    ui.down = ""
+    clicked
+}
+
+/// The background of a pressable thing, by whether the pointer is on it.
+pub fn Ui.state_colour(ui: Ui, id: str, rest: u32, hover: u32, pressed: u32) -> u32 {
+    if ui.down == id && ui.hover == id { pressed } else if ui.hover == id { hover } else { rest }
+}
+
+pub fn Ui.text_width(ui: Ui, text: str, size: f32, bold: bool) -> i32 {
+    let w = if bold { ui.bold.width(text, size) } else { ui.regular.width(text, size) }
+    w.ceil().to_i32()
+}
+
+/// `text` starting at `x`, its line centred on `middle`.
+pub fn Ui.text(mut ui: Ui, text: str, x: i32, middle: i32, size: f32, bold: bool, colour: u32) {
+    if bold {
+        let baseline = middle + ui.bold.centre_to_baseline(size).floor().to_i32()
+        let _ = ui.bold.draw(mut ui.picture, text, x.to_f32(), baseline, size, colour)
+    } else {
+        let baseline = middle + ui.regular.centre_to_baseline(size).floor().to_i32()
+        let _ = ui.regular.draw(mut ui.picture, text, x.to_f32(), baseline, size, colour)
+    }
+}
+
+pub fn Ui.text_centred(mut ui: Ui, text: str, area: Area, size: f32, bold: bool, colour: u32) {
+    let w = ui.text_width(text, size, bold)
+    ui.text(text, area.x + (area.w - w) / 2, area.y + area.h / 2, size, bold, colour)
+}
+
+/// `text`, cut short with dots if it is wider than `room`.
+pub fn Ui.fitted(ui: Ui, text: str, size: f32, bold: bool, room: i32) -> str {
+    if ui.text_width(text, size, bold) <= room { return text.clone() }
+    let kept = ""
+    for c: u32 in text.chars() {
+        let next = kept.clone()
+        next.push_char(std.text.Char(c))
+        if ui.text_width("$next...", size, bold) > room { break }
+        kept = next
+    }
+    "$kept..."
+}

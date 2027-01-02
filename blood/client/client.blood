@@ -1,0 +1,446 @@
+/// One surface on a Wayland compositor: an ordinary window, or a layer-shell panel. Pictures are
+/// copied into shared memory, so the caller draws on a plain [[canvas.Image]].
+namespace client
+
+const DISPLAY: u32 = 1
+const REGISTRY: u32 = 2
+
+/// What the surface is to be.
+pub enum Role {
+    Window { title: str }
+    /// `layer` is 0 background to 3 overlay; `anchor` bits are top 1, bottom 2, left 4, right 8.
+    Panel { layer: u32, anchor: u32, zone: i32, name: str, keyboard: bool }
+}
+
+/// What the compositor told us.
+@derive(Copy, Eq)
+pub enum Event {
+    /// The size to draw at. A fresh picture is wanted after every one.
+    Resize { w: i32, h: i32 }
+    Motion { x: i32, y: i32 }
+    Leave
+    Press { button: u32 }
+    Release { button: u32 }
+    /// The wheel: axis 0 is up and down; `value` is 24.8 fixed point.
+    Scroll { axis: u32, value: i32 }
+    /// A key, by its Linux code.
+    Key { code: u32, pressed: bool }
+    /// The keyboard went elsewhere: whatever was down is no longer ours.
+    Unfocus
+    Close
+}
+
+/// A shared memory buffer the compositor may still be reading.
+@derive(Copy)
+struct Buffer { id: u32, w: i32, h: i32, fd: i32, busy: bool }
+
+pub struct Client {
+    fd: i32
+    input: Vec<u8>
+    out: Vec<u8>
+    next_id: u32 = 3
+    compositor: u32 = 0
+    shm: u32 = 0
+    wm_base: u32 = 0
+    layers: u32 = 0
+    seat: u32 = 0
+    seat_version: u32 = 0
+    pointer: u32 = 0
+    keyboard: u32 = 0
+    /// Hide the compositor's cursor over this surface, for a program that draws its own.
+    pub hide_cursor: bool = false
+    surface: u32 = 0
+    /// The xdg surface or layer surface, and for a window its toplevel.
+    shell: u32 = 0
+    toplevel: u32 = 0
+    panel: bool = false
+    pub w: i32 = 0
+    pub h: i32 = 0
+    /// Set once the compositor has said how big to be.
+    configured: bool = false
+    buffers: Vec<Buffer>
+    events: Vec<Event>
+    /// The callback a round trip waits for, and whether it has come.
+    sync: u32 = 0
+    synced: bool = false
+    pub failed: str = ""
+}
+
+fn Client.new_id(mut c: Client) -> u32 {
+    let id = c.next_id
+    c.next_id += 1
+    id
+}
+
+fn Client.request(mut c: Client, object: u32, opcode: u32, args: [u32]) {
+    let m = wire.Event.new(object, opcode)
+    for a in args { m.uint(a) }
+    m.finish(mut c.out)
+}
+
+fn Client.flush(mut c: Client) needs { linux.Libc } {
+    if c.out.len() == 0 { return }
+    if !linux.send(c.fd, c.out.view_of()) { c.failed = "the compositor went away" }
+    c.out = Vec.new()
+}
+
+/// `wl_registry.bind`: the global's number, its interface and version, and the new object.
+fn Client.bind(mut c: Client, global: u32, interface: str, version: u32) -> u32 {
+    let id = c.new_id()
+    let m = wire.Event.new(REGISTRY, 0)
+    m.uint(global)
+    m.text(interface)
+    m.uint(version)
+    m.uint(id)
+    m.finish(mut c.out)
+    id
+}
+
+priv fn at_most(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+
+fn Client.global(mut c: Client, mut a: wire.Args) {
+    let name = a.uint()
+    let interface = a.text()
+    let offered = a.uint()
+    if interface == "wl_compositor" { c.compositor = c.bind(name, interface, at_most(offered, 4)) }
+    else if interface == "wl_shm" { c.shm = c.bind(name, interface, 1) }
+    else if interface == "xdg_wm_base" { c.wm_base = c.bind(name, interface, at_most(offered, 2)) }
+    else if interface == "zwlr_layer_shell_v1" { c.layers = c.bind(name, interface, 1) }
+    else if interface == "wl_seat" && c.seat == 0 {
+        c.seat_version = at_most(offered, 5)
+        c.seat = c.bind(name, interface, c.seat_version)
+    }
+}
+
+fn Client.handle(mut c: Client, object: u32, opcode: u32, mut a: wire.Args) needs { linux.Libc } {
+    if object == DISPLAY && opcode == 0 {
+        let _ = a.uint()
+        let code = a.uint()
+        c.failed = "protocol error $code: ${a.text()}"
+    } else if object == REGISTRY && opcode == 0 {
+        c.global(mut a)
+    } else if object == c.sync && opcode == 0 {
+        c.synced = true
+    } else if object == c.wm_base && opcode == 0 {
+        let words: [u32; 1] = [a.uint()]
+        c.request(c.wm_base, 3, words)
+    } else if object == c.shell && opcode == 0 {
+        let serial: [u32; 1] = [a.uint()]
+        if c.panel {
+            let w = a.int()
+            let h = a.int()
+            if w > 0 { c.w = w }
+            if h > 0 { c.h = h }
+            c.request(c.shell, 6, serial)
+        } else {
+            c.request(c.shell, 4, serial)
+        }
+        c.configured = true
+        c.events.push(.Resize { w: c.w, h: c.h })
+    } else if object == c.toplevel && opcode == 0 {
+        let w = a.int()
+        let h = a.int()
+        if w > 0 { c.w = w }
+        if h > 0 { c.h = h }
+    } else if (object == c.toplevel && opcode == 1) || (c.panel && object == c.shell && opcode == 1) {
+        c.events.push(.Close)
+    } else if object == c.seat && opcode == 0 {
+        c.capabilities(a.uint())
+    } else if object == c.keyboard && c.keyboard != 0 {
+        // The keymap is not read: keys are passed on by their Linux codes.
+        if opcode == 2 { c.events.push(.Unfocus) }
+        if opcode == 3 {
+            let _ = a.uint()
+            let _ = a.uint()
+            let code = a.uint()
+            c.events.push(.Key { code, pressed: a.uint() == 1 })
+        }
+    } else if object == c.pointer && c.pointer != 0 {
+        c.pointed(opcode, mut a)
+    } else if opcode == 0 {
+        for i in 0..c.buffers.len() {
+            if c.buffers[i].id == object { c.buffers[i].busy = false }
+        }
+    }
+}
+
+/// A pointer or keyboard may only be asked for while the seat says it has one. They can come and
+/// go, as a mouse is plugged in or out.
+fn Client.capabilities(mut c: Client, has: u32) {
+    if has & 2 != 0 && c.keyboard == 0 {
+        c.keyboard = c.new_id()
+        let words: [u32; 1] = [c.keyboard]
+        c.request(c.seat, 1, words)
+    }
+    if has & 2 == 0 && c.keyboard != 0 {
+        if c.seat_version >= 3 {
+            let none: [u32; 0] = []
+            c.request(c.keyboard, 0, none)
+        }
+        c.keyboard = 0
+        c.events.push(.Unfocus)
+    }
+    if has & 1 != 0 && c.pointer == 0 {
+        c.pointer = c.new_id()
+        let words: [u32; 1] = [c.pointer]
+        c.request(c.seat, 0, words)
+    }
+    if has & 1 == 0 && c.pointer != 0 {
+        // `wl_pointer.release`, which seats have had since version 3.
+        if c.seat_version >= 3 {
+            let none: [u32; 0] = []
+            c.request(c.pointer, 1, none)
+        }
+        c.pointer = 0
+        c.events.push(.Leave)
+    }
+}
+
+fn Client.pointed(mut c: Client, opcode: u32, mut a: wire.Args) {
+    // Positions are 24.8 fixed point.
+    if opcode == 0 {
+        let serial = a.uint()
+        let _ = a.uint()
+        if c.hide_cursor {
+            // `set_cursor` with no surface.
+            let none: [u32; 4] = [serial, 0, 0, 0]
+            c.request(c.pointer, 0, none)
+        }
+        let x = a.int() / 256
+        c.events.push(.Motion { x, y: a.int() / 256 })
+    }
+    if opcode == 1 { c.events.push(.Leave) }
+    if opcode == 2 {
+        let _ = a.uint()
+        let x = a.int() / 256
+        c.events.push(.Motion { x, y: a.int() / 256 })
+    }
+    if opcode == 3 {
+        let _ = a.uint()
+        let _ = a.uint()
+        let button = a.uint()
+        let state = a.uint()
+        c.events.push(if state == 1 { .Press { button } } else { .Release { button } })
+    }
+    if opcode == 4 {
+        let _ = a.uint()
+        let axis = a.uint()
+        c.events.push(.Scroll { axis, value: a.int() })
+    }
+}
+
+/// Waits up to `timeout_ms` for the compositor, and handles what it sent.
+fn Client.pump(mut c: Client, timeout_ms: i32) needs { linux.Libc } {
+    c.flush()
+    let fds: [i32; 1] = [c.fd]
+    let ready: [u8; 1] = [0]
+    if linux.poll(fds, mut ready, timeout_ms) <= 0 { return }
+    let buf: [u8; 4096] = [0; 4096]
+    let passed: Vec<i32> = Vec.new()
+    let n = linux.recv(c.fd, mut buf, mut passed)
+    // Nothing this client binds sends descriptors, so any that arrive are closed.
+    for fd in passed { linux.close(fd) }
+    if n <= 0 {
+        c.failed = "the compositor closed the connection"
+        return
+    }
+    for i in 0..n.cast_unsigned() { c.input.push(buf[i]) }
+    let at = 0u64
+    while wire.header(c.input.view_of(), at) is Option.Some(h) {
+        if h.size == 0 {
+            c.failed = "a broken message"
+            return
+        }
+        let body: Vec<u8> = Vec.new()
+        for i in at + wire.HEADER..at + h.size { body.push(c.input[i]) }
+        let args = wire.Args { body, at: 0 }
+        c.handle(h.object, h.opcode, mut args)
+        at += h.size
+    }
+    let rest: Vec<u8> = Vec.new()
+    for i in at..c.input.len() { rest.push(c.input[i]) }
+    c.input = move rest
+    c.flush()
+}
+
+/// Waits until the compositor has answered everything asked so far.
+fn Client.round_trip(mut c: Client) needs { linux.Libc } {
+    c.sync = c.new_id()
+    c.synced = false
+    let words: [u32; 1] = [c.sync]
+    c.request(DISPLAY, 0, words)
+    let tries = 0u32
+    while !c.synced && c.failed == "" && tries < 200 {
+        c.pump(10)
+        tries += 1
+    }
+    if !c.synced && c.failed == "" { c.failed = "the compositor did not answer" }
+}
+
+fn Client.setup(mut c: Client, role: Role, w: i32, h: i32) needs { linux.Libc } {
+    let registry: [u32; 1] = [REGISTRY]
+    c.request(DISPLAY, 1, registry)
+    c.round_trip()
+    if c.failed != "" { return }
+    if c.compositor == 0 || c.shm == 0 {
+        c.failed = "the compositor lacks wl_compositor or wl_shm"
+        return
+    }
+    c.surface = c.new_id()
+    let made: [u32; 1] = [c.surface]
+    c.request(c.compositor, 0, made)
+    c.w = w
+    c.h = h
+    match role {
+        .Window { title } => {
+            if c.wm_base == 0 {
+                c.failed = "the compositor lacks xdg_wm_base"
+                return
+            }
+            c.shell = c.new_id()
+            let shell: [u32; 2] = [c.shell, c.surface]
+            c.request(c.wm_base, 2, shell)
+            c.toplevel = c.new_id()
+            let top: [u32; 1] = [c.toplevel]
+            c.request(c.shell, 1, top)
+            let named = wire.Event.new(c.toplevel, 2)
+            named.text(title)
+            named.finish(mut c.out)
+        }
+        .Panel { layer, anchor, zone, name, keyboard } => {
+            if c.layers == 0 {
+                c.failed = "the compositor lacks the layer shell"
+                return
+            }
+            c.panel = true
+            c.shell = c.new_id()
+            let m = wire.Event.new(c.layers, 0)
+            m.uint(c.shell)
+            m.uint(c.surface)
+            m.uint(0)
+            m.uint(layer)
+            m.text(name)
+            m.finish(mut c.out)
+            // A side it is anchored to on both ends is left for the compositor to size.
+            let size: [u32; 2] = [
+                if anchor & 12 == 12 { 0 } else { w.cast_unsigned() },
+                if anchor & 3 == 3 { 0 } else { h.cast_unsigned() },
+            ]
+            c.request(c.shell, 0, size)
+            let edges: [u32; 1] = [anchor]
+            c.request(c.shell, 1, edges)
+            let keep: [u32; 1] = [zone.cast_unsigned()]
+            c.request(c.shell, 2, keep)
+            if keyboard {
+                let wanted: [u32; 1] = [1]
+                c.request(c.shell, 4, wanted)
+            }
+        }
+    }
+    let none: [u32; 0] = []
+    c.request(c.surface, 6, none)
+    let tries = 0u32
+    while !c.configured && c.failed == "" && tries < 200 {
+        c.pump(10)
+        tries += 1
+    }
+    if !c.configured && c.failed == "" { c.failed = "the surface was never configured" }
+}
+
+/// No window at all, for a program that can run without one.
+pub fn Client.none() -> Client {
+    Client { fd: -1, input: Vec.new(), out: Vec.new(), buffers: Vec.new(), events: Vec.new() }
+}
+
+/// Connects to `$WAYLAND_DISPLAY` and puts up a surface of `w` by `h`. Check `failed` after.
+pub fn Client.open(role: Role, w: i32, h: i32) -> Client needs { linux.Libc, std.sys.Env } {
+    let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let bytes = std.bytes.of_str(display)
+    let absolute = bytes.len() > 0 && bytes[0] == '/'
+    let path = if absolute { display } else { "$dir/$display" }
+    let fd = linux.connect(path)
+    let c = Client { fd, input: Vec.new(), out: Vec.new(), buffers: Vec.new(), events: Vec.new() }
+    if fd < 0 { c.failed = "no compositor at $path" }
+    else { c.setup(role, w, h) }
+    c
+}
+
+/// A buffer the compositor is done with, of the current size. At most two are made.
+fn Client.free_buffer(mut c: Client) -> Option<u64> needs { linux.Libc } {
+    for i in 0..c.buffers.len() {
+        if !c.buffers[i].busy && c.buffers[i].w == c.w && c.buffers[i].h == c.h { return .Some(i) }
+    }
+    // Ones of an old size are destroyed once released.
+    let kept: Vec<Buffer> = Vec.new()
+    for b in c.buffers {
+        if !b.busy && (b.w != c.w || b.h != c.h) {
+            let none: [u32; 0] = []
+            c.request(b.id, 0, none)
+            linux.close(b.fd)
+        } else {
+            kept.push(b)
+        }
+    }
+    c.buffers = kept
+    if c.buffers.len() >= 2 { return .None }
+    let size = c.w * c.h * 4
+    let fd = linux.shm_new(size)
+    if fd < 0 { return .None }
+    let pool = c.new_id()
+    let id = c.new_id()
+    // The descriptor travels with create_pool, after everything already queued.
+    c.flush()
+    let m = wire.Event.new(c.shm, 0)
+    m.uint(pool)
+    m.int(size)
+    let bytes: Vec<u8> = Vec.new()
+    m.finish(mut bytes)
+    if !linux.send_with_fd(c.fd, mut bytes.view_of_mut(), fd) {
+        c.failed = "could not share memory"
+        linux.close(fd)
+        return .None
+    }
+    // offset 0, then size and stride, in format 0, premultiplied ARGB
+    let shape: [u32; 6] = [id, 0, c.w.cast_unsigned(), c.h.cast_unsigned(), (c.w * 4).cast_unsigned(), 0]
+    c.request(pool, 0, shape)
+    let none: [u32; 0] = []
+    c.request(pool, 1, none)
+    c.buffers.push(Buffer { id, w: c.w, h: c.h, fd, busy: false })
+    .Some(c.buffers.len() - 1)
+}
+
+/// Shows `picture`, which must be the surface's size. False when every buffer is still with the
+/// compositor: call again after the next [[Client.wait]].
+pub fn Client.present(mut c: Client, picture: canvas.Image) -> bool needs { linux.Libc } {
+    if c.failed != "" || picture.w != c.w || picture.h != c.h { return false }
+    let .Some(i) = c.free_buffer() else { return false }
+    let buffer = c.buffers[i]
+    if !linux.shm_write(buffer.fd, picture.px.view_of(), 0) { return false }
+    c.buffers[i].busy = true
+    let attach: [u32; 3] = [buffer.id, 0, 0]
+    c.request(c.surface, 1, attach)
+    let damage: [u32; 4] = [0, 0, c.w.cast_unsigned(), c.h.cast_unsigned()]
+    c.request(c.surface, 2, damage)
+    let none: [u32; 0] = []
+    c.request(c.surface, 6, none)
+    c.flush()
+    true
+}
+
+/// Takes the surface down and lets go of everything: the compositor frees it with the socket.
+pub fn Client.close(mut c: Client) needs { linux.Libc } {
+    for b in c.buffers { linux.close(b.fd) }
+    c.buffers = Vec.new()
+    if c.fd >= 0 { linux.close(c.fd) }
+    c.fd = -1
+}
+
+/// The socket, for a program that waits on it beside others.
+pub fn Client.descriptor(c: Client) -> i32 { c.fd }
+
+/// What happened since the last call, waiting up to `timeout_ms` for something.
+pub fn Client.wait(mut c: Client, timeout_ms: i32) -> Vec<Event> needs { linux.Libc } {
+    if c.events.len() == 0 && c.failed == "" { c.pump(timeout_ms) }
+    std.mem.take(mut c.events)
+}

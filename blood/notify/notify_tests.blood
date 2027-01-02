@@ -1,0 +1,88 @@
+namespace notify.notify_tests
+
+priv fn note(summary: str) -> notify.Note {
+    notify.Note { id: 0, app: "app", summary: summary.clone(), body: "", actions: Vec.new() }
+}
+
+test "ids count up, and a replacement keeps its id" {
+    let q = notify.Queue.new()
+    assert q.add(0, note("a"), -1, false, 0) == 1
+    assert q.add(0, note("b"), -1, false, 0) == 2
+    assert q.add(1, note("c"), -1, false, 0) == 1
+    let .Some(i) = q.top() else { assert false; return }
+    assert q.notes[i].summary == "c" && q.notes.len() == 2
+    assert q.add(99, note("d"), -1, false, 0) == 3
+}
+
+test "notifications leave when their time is up, and urgent ones stay" {
+    let q = notify.Queue.new()
+    let _ = q.add(0, note("short"), 100, false, 1000)
+    let _ = q.add(0, note("usual"), -1, false, 1000)
+    let _ = q.add(0, note("urgent"), -1, true, 1000)
+    assert q.expire(1099).len() == 0
+    let gone = q.expire(1100)
+    assert gone.len() == 1 && gone[0] == 1
+    assert q.expire(100000).len() == 1 && q.notes.len() == 1
+    assert q.close(3) && !q.close(3) && q.top() is Option.None
+}
+
+test "markup is left out of a body" {
+    assert notify.plain("<b>Tom</b> &amp; Jerry &lt;3\nbye & more") == "Tom & Jerry <3 bye & more"
+}
+
+priv fn call(member: str, move body: Vec<dbus.Value>) -> dbus.Message {
+    let m = dbus.Message.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", member, move body)
+    m.serial = 7
+    m
+}
+
+priv fn notify_call() -> dbus.Message {
+    let actions: Vec<dbus.Value> = Vec.new()
+    actions.push(.Str("reply"))
+    actions.push(.Str("Reply"))
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Str("Chat"))
+    body.push(.Uint32(0))
+    body.push(.Str(""))
+    body.push(.Str("Sam"))
+    body.push(.Str("<i>lunch?</i>"))
+    body.push(.Array { elem: "s", items: actions })
+    body.push(.Array { elem: "{sv}", items: Vec.new() })
+    body.push(.Int32(-1))
+    call("Notify", move body)
+}
+
+test "a Notify call is answered with an id, and its button tells the sender" {
+    let q = notify.Queue.new()
+    let out: Vec<dbus.Message> = Vec.new()
+    assert notify.handle(mut q, notify_call(), 0, mut out)
+    assert out.len() == 1 && out[0].reply_serial == 7 && out[0].body[0] == dbus.Value.Uint32(1)
+    let .Some(i) = q.top() else { assert false; return }
+    assert q.notes[i].body == "lunch?" && notify.height(q.notes[i]) == 152
+    let signals: Vec<dbus.Message> = Vec.new()
+    assert notify.pressed(mut q, 1, "action/0", mut signals)
+    assert signals.len() == 2 && signals[0].member == "ActionInvoked" && signals[1].member == "NotificationClosed"
+    assert q.top() is Option.None
+}
+
+test "a call with the wrong types is refused and shows nothing" {
+    let q = notify.Queue.new()
+    let out: Vec<dbus.Message> = Vec.new()
+    assert !notify.handle(mut q, call("Notify", Vec.new()), 0, mut out)
+    assert out.len() == 1 && out[0].kind == dbus.ERROR && q.top() is Option.None
+}
+
+test "what is not answered is kept for the calendar, and quiet keeps it off the screen" {
+    let q = notify.Queue.new()
+    let _ = q.add(0, note("seen"), 10, false, 0)
+    let _ = q.expire(10)
+    q.quiet = true
+    let _ = q.add(0, note("later"), -1, false, 20)
+    assert q.top() is Option.None && q.history.len() == 2 && q.history[1].summary == "later"
+    let _ = q.add(0, note("fire"), -1, true, 30)
+    assert q.top() is Option.Some(_)
+    let m = dbus.Message.call("", "/org/freedesktop/Notifications", "org.tuna.blood.Notifications", "History", Vec.new())
+    let out: Vec<dbus.Message> = Vec.new()
+    let _ = notify.handle(mut q, m, 40, mut out)
+    assert out.len() == 1 && out[0].signature() == "a(sss)"
+}

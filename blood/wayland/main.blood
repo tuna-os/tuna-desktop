@@ -1,0 +1,263 @@
+/// `tuna-blood-server [--window | --tty] [--seconds N] [--shot FILE.ppm] [COMMAND]` serves
+/// Wayland clients. With `--window` its screen is a window on the desktop it runs in; with
+/// `--tty` it is the computer's own display, mouse and keyboard, from a text console. With
+/// neither, the screen exists only in memory. A control socket,
+/// `$XDG_RUNTIME_DIR/tuna-blood.sock`, can drive input.
+namespace wayland
+
+const FRAME_MS: u64 = 16
+
+fn number(text: str) -> u64 {
+    let n = 0u64
+    for b in std.bytes.of_str(text).view_of() {
+        if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() }
+    }
+    n
+}
+
+/// Waits for input, `wait` milliseconds at most, and handles what arrived from clients and the
+/// control socket. `others` are the window's socket or the input devices, watched so that their
+/// input wakes us.
+priv fn pump(mut s: Server, listener: i32, control: i32, others: Vec<i32>, wait: i32) needs { linux.Libc } {
+    let fds: Vec<i32> = Vec.new()
+    fds.push(listener)
+    fds.push(control)
+    for fd in others { fds.push(fd) }
+    let first = fds.len()
+    for c in s.clients { fds.push(c.fd) }
+    let ready: [u8; 64] = [0; 64]
+    let _ = linux.poll(fds.view_of(), mut ready, wait)
+    let waiting = fds.len()
+    // Clients first, from the last, so that dropping one leaves the others' places alone.
+    let n = if waiting > 64 { 64u64 } else { waiting }
+    while n > first {
+        n -= 1
+        if ready[n] == 1 { read(mut s, n - first) }
+    }
+    if ready[1] == 1 { command(mut s, control) }
+    if ready[0] == 1 && s.clients.len() < 30 {
+        let fd = linux.accept(listener)
+        if fd >= 0 { s.accept(fd) }
+    }
+}
+
+/// Passes the window's mouse and keyboard to the screen. True once the window is closed.
+priv fn from_host(mut s: Server, mut window: client.Client) -> bool needs { linux.Libc } {
+    for event in window.wait(0) {
+        match event {
+            .Resize { w, h } => s.resize(w, h),
+            .Motion { x, y } => { s.move_pointer(x, y); s.damaged = true }
+            .Leave => (),
+            .Press { button } => s.button(button, true),
+            .Release { button } => s.button(button, false),
+            .Scroll { axis, value } => s.scroll(axis, value),
+            .Key { code, pressed } => s.key(code, pressed),
+            .Unfocus => s.release_keys(),
+            .Close => return true,
+        }
+    }
+    window.failed != ""
+}
+
+/// One short message per connection.
+priv fn command(mut s: Server, control: i32) needs { linux.Libc } {
+    let fd = linux.accept(control)
+    if fd < 0 { return }
+    let ready: [u8; 1] = [0]
+    let one: [i32; 1] = [fd]
+    if linux.poll(one, mut ready, 100) > 0 {
+        let buf: [u8; 64] = [0; 64]
+        let fds: Vec<i32> = Vec.new()
+        let n = linux.recv(fd, mut buf, mut fds)
+        for passed in fds { linux.close(passed) }
+        if n > 0 {
+            let text: Vec<u8> = Vec.new()
+            let count: u64 = 0
+            while count < n.cast_unsigned() && count < 64 {
+                text.push(buf[count])
+                count += 1
+            }
+            s.control(std.text.from_utf8_lossy(text.view_of()))
+        }
+    }
+    linux.close(fd)
+}
+
+priv fn read(mut s: Server, ci: u64) needs { linux.Libc } {
+    let buf: [u8; 4096] = [0; 4096]
+    let n = linux.recv(s.clients[ci].fd, mut buf, mut s.clients[ci].fds)
+    if n <= 0 {
+        s.drop_client(ci)
+        return
+    }
+    let count: u64 = 0
+    let total = n.cast_unsigned()
+    while count < total {
+        s.clients[ci].input.push(buf[count])
+        count += 1
+    }
+    s.drain(ci)
+}
+
+/// Sends what is queued, and drops clients that failed or stopped reading.
+priv fn flush(mut s: Server) needs { linux.Libc } {
+    let ci = s.clients.len()
+    while ci > 0 {
+        ci -= 1
+        let sent = s.clients[ci].out.len() == 0 || linux.send(s.clients[ci].fd, s.clients[ci].out.view_of())
+        s.clients[ci].out = Vec.new()
+        if !sent || s.clients[ci].dead { s.drop_client(ci) }
+    }
+}
+
+/// Passes the computer's mouse and keyboard to the screen.
+priv fn from_devices(mut s: Server, inputs: tty.Inputs) needs { linux.Libc, tty.Device } {
+    for input in inputs.take() {
+        match input {
+            .Key { code, pressed } => s.key(code, pressed),
+            .Button { button, pressed } => s.button(button, pressed),
+            .Moved { dx, dy } => s.point_at(s.pointer_x + dx, s.pointer_y + dy),
+            .At { x, y } => {
+                let to_x = if x < 0 { s.pointer_x } else { (x.to_i64() * s.width.to_i64() / 65536).to_i32() }
+                let to_y = if y < 0 { s.pointer_y } else { (y.to_i64() * s.height.to_i64() / 65536).to_i32() }
+                s.point_at(to_x, to_y)
+            }
+            // A notch is 15 units, and the wheel turned away scrolls up.
+            .Wheel { notches } => s.scroll(0, -notches * 15 * 256),
+        }
+    }
+}
+
+/// Moves the pointer, keeping it on the screen.
+priv fn Server.point_at(mut s: Server, x: i32, y: i32) {
+    let cx = if x < 0 { 0 } else if x >= s.width { s.width - 1 } else { x }
+    let cy = if y < 0 { 0 } else if y >= s.height { s.height - 1 } else { y }
+    s.move_pointer(cx, cy)
+    s.damaged = true
+}
+
+/// How the program was asked to run.
+priv struct Options {
+    seconds: u64 = 0
+    shot: str = ""
+    command: str = ""
+    windowed: bool = false
+    console: bool = false
+}
+
+priv fn options(args: Vec<str>) -> Options {
+    let o = Options {}
+    let i = 0u64
+    while i < args.len() {
+        if args[i] == "--seconds" && i + 1 < args.len() { i += 1; o.seconds = number(args[i]) }
+        else if args[i] == "--shot" && i + 1 < args.len() { i += 1; o.shot = args[i].clone() }
+        else if args[i] == "--window" { o.windowed = true }
+        else if args[i] == "--tty" { o.console = true }
+        else { o.command = args[i].clone() }
+        i += 1
+    }
+    o
+}
+
+/// Runs until asked to stop, showing the screen in `window` when there is one.
+priv fn run(mut s: Server, o: Options, mut window: client.Client, display: Option<tty.Screen>, inputs: tty.Inputs, listener: i32, control: i32, name: str) needs { linux.Libc, tty.Device, std.sys.Env, std.sys.Fs } {
+    let start = linux.millis()
+    let last = start
+    // A frame the window has not taken yet.
+    let pending = false
+    while !s.quit {
+        let busy = s.damaged || pending
+        let others = inputs.descriptors()
+        if o.windowed { others.push(window.descriptor()) }
+        pump(mut s, listener, control, others, if busy { 4 } else { 200 })
+        let now = linux.millis()
+        s.time = ((now - start) % 0xffffffff).to_u32()
+        if o.windowed && from_host(mut s, mut window) { break }
+        from_devices(mut s, inputs)
+        // The list of applications is read when the overview is first searched.
+        if s.desk.overview && !s.apps_read {
+            s.apps_read = true
+            let home = std.sys.Env.var("HOME") ?? ""
+            let shared = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+            s.apps = apps.installed(apps.folders(home, shared))
+        }
+        if !s.desk.overview { s.apps_read = false }
+        s.refocus()
+        for program in std.mem.take(mut s.launch) { linux.spawn(program, name) }
+        if now - last >= FRAME_MS && (s.damaged || pending) {
+            last = now
+            if s.damaged {
+                s.damaged = false
+                s.compose()
+                s.frame_done(s.time)
+                pending = o.windowed
+                if display is .Some(screen) {
+                    s.screen.arrow(s.pointer_x, s.pointer_y)
+                    screen.show(s.screen)
+                }
+            }
+            if pending { pending = !window.present(s.screen) }
+        }
+        flush(mut s)
+        if o.seconds > 0 && now - start >= o.seconds * 1000 { break }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { linux.Libc, tty.Device, std.sys.Host } {
+        let o = options(std.os.args())
+        // The window is opened first: it connects to the desktop this runs in, and `name`
+        // is what programs started from here connect to.
+        let window = if o.windowed {
+            client.Client.open(.Window { title: "Tuna on Blood" }, 1280, 800)
+        } else {
+            client.Client.none()
+        }
+        if o.windowed && window.failed != "" {
+            std.sys.Stdio.eprintln(window.failed)
+            return 2
+        }
+        let name = "wayland-tuna"
+        let listener = linux.listen(name)
+        if listener < 0 {
+            std.sys.Stdio.eprintln("cannot listen: is a server already running?")
+            return 10
+        }
+        let control = linux.listen("tuna-blood.sock")
+        if control < 0 { return 10 }
+        // The display is taken last, so that a failure above leaves the console as it was.
+        let display: Option<tty.Screen> = .None
+        if o.console {
+            for card in 0..4u32 {
+                display = tty.Screen.open("/dev/dri/card$card")
+                if display is .Some(_) { break }
+            }
+            if !(display is .Some(_)) {
+                std.sys.Stdio.eprintln("no display to take: run from a text console, as root or in the video group")
+                return 4
+            }
+        }
+        let inputs = if o.console { tty.Inputs.open() } else { tty.Inputs.none() }
+        let s = match display {
+            .Some(screen) => Server.new(screen.w, screen.h),
+            .None => Server.new(1280, 800),
+        }
+        if font.Font.system(false) is .Some(face) { s.faces.push(face) }
+        if o.console { tty.console_graphics(true) }
+        linux.spawn(if o.command != "" { o.command } else { "tuna-blood-bar & tuna-blood-notify" }, name)
+        run(mut s, o, mut window, display, inputs, listener, control, name)
+        if o.console {
+            inputs.close()
+            tty.console_graphics(false)
+        }
+        s.compose()
+        if o.shot != "" {
+            let written = try {
+                std.sys.Fs.write_atomic(o.shot, s.screen.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            if !written { return 11 }
+        }
+        0
+    }
+}

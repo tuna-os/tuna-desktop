@@ -1,0 +1,108 @@
+/// Keyboards, mice and tablets, read from `/dev/input/event*`. This is what libinput wraps,
+/// without its acceleration or gestures.
+namespace tty
+
+/// `EVIOCGRAB`: the console stops hearing a device we hold.
+const GRAB: u64 = 0x40044590
+/// `EVIOCGABS(0)`, a 24 byte `struct input_absinfo`; the axis is added.
+const ABSINFO: u64 = 0x80184540
+const EV_KEY: u32 = 1
+const EV_REL: u32 = 2
+const EV_ABS: u32 = 3
+const BTN_MOUSE: u32 = 0x110
+const BTN_LAST: u32 = 0x117
+const BTN_TOUCH: u32 = 0x14a
+const REL_X: u32 = 0
+const REL_Y: u32 = 1
+const REL_WHEEL: u32 = 8
+
+@derive(Copy, Eq)
+pub enum Input {
+    Key { code: u32, pressed: bool }
+    Button { button: u32, pressed: bool }
+    /// A mouse's movement.
+    Moved { dx: i32, dy: i32 }
+    /// A tablet's position, as parts of 65536 of the screen. -1 leaves an axis as it was.
+    At { x: i32, y: i32 }
+    /// Wheel notches, away from the user positive.
+    Wheel { notches: i32 }
+}
+
+@derive(Copy)
+priv struct Device_ { fd: i32, max_x: u32, max_y: u32 }
+
+pub struct Inputs { devices: Vec<Device_> }
+
+/// The largest value of an absolute axis, or 0 for a device that has none.
+priv fn axis_limit(fd: i32, axis: u64) -> u32 needs { Device } {
+    let info = record(6)
+    if Device.ioctl(fd, ABSINFO + axis, mut info.view_of_mut()) != 0 { return 0 }
+    info[2]
+}
+
+/// No devices, for a program that gets its input elsewhere.
+pub fn Inputs.none() -> Inputs { Inputs { devices: Vec.new() } }
+
+/// Opens and takes every input device there is.
+pub fn Inputs.open() -> Inputs needs { Device } {
+    let devices: Vec<Device_> = Vec.new()
+    for n in 0..32u32 {
+        let fd = open_device("/dev/input/event$n")
+        if fd < 0 { continue }
+        let _ = Device.ioctl_value(fd, GRAB, 1)
+        devices.push(Device_ { fd, max_x: axis_limit(fd, 0), max_y: axis_limit(fd, 1) })
+    }
+    Inputs { devices }
+}
+
+/// The descriptors to wait on.
+pub fn Inputs.descriptors(i: Inputs) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new()
+    for d in i.devices { out.push(d.fd) }
+    out
+}
+
+priv fn part(value: u32, max: u32) -> i32 {
+    if max == 0 { return -1 }
+    (value.to_u64() * 65535 / max.to_u64()).to_u32().cast_signed()
+}
+
+/// What has happened since the last call.
+pub fn Inputs.take(i: Inputs) -> Vec<Input> needs { Device } {
+    let out: Vec<Input> = Vec.new()
+    // `struct input_event`: a time in four words, the type and code, the value.
+    let buf = record(6 * 32)
+    for d in i.devices {
+        for _ in 0..8u32 {
+            let n = Device.read(d.fd, mut buf.view_of_mut(), 6 * 32 * 4)
+            if n < 24 { break }
+            for e in 0..n.cast_unsigned() / 24 {
+                let kind = buf[e * 6 + 4] & 0xffff
+                let code = buf[e * 6 + 4] >> 16
+                let value = buf[e * 6 + 5]
+                if kind == EV_KEY && value <= 1 {
+                    let pressed = value == 1
+                    if code == BTN_TOUCH { out.push(.Button { button: BTN_MOUSE, pressed }) }
+                    else if code >= BTN_MOUSE && code <= BTN_LAST { out.push(.Button { button: code, pressed }) }
+                    else if code < 256 { out.push(.Key { code, pressed }) }
+                } else if kind == EV_REL {
+                    let by = value.cast_signed()
+                    if code == REL_X { out.push(.Moved { dx: by, dy: 0 }) }
+                    if code == REL_Y { out.push(.Moved { dx: 0, dy: by }) }
+                    if code == REL_WHEEL { out.push(.Wheel { notches: by }) }
+                } else if kind == EV_ABS {
+                    if code == 0 { out.push(.At { x: part(value, d.max_x), y: -1 }) }
+                    if code == 1 { out.push(.At { x: -1, y: part(value, d.max_y) }) }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn Inputs.close(i: Inputs) needs { Device } {
+    for d in i.devices {
+        let _ = Device.ioctl_value(d.fd, GRAB, 0)
+        let _ = Device.close(d.fd)
+    }
+}

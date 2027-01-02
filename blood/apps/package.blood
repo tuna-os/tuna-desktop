@@ -1,0 +1,4 @@
+/// The applications a desktop lists, for the launcher and the overview.
+Package {
+    name: "apps"
+}

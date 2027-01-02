@@ -1,0 +1,14 @@
+/// The text console underneath: told to leave the screen alone while the desktop has it.
+namespace tty
+
+const KDSETMODE: u64 = 0x4B3A
+
+/// With `graphics`, the console stops drawing its cursor and messages; without, it resumes.
+pub fn console_graphics(graphics: bool) needs { Device } {
+    // The console in front, which root may name; else the one this program was started from.
+    let fd = open_device("/dev/tty0")
+    if fd < 0 { fd = open_device("/dev/tty") }
+    if fd < 0 { return }
+    let _ = Device.ioctl_value(fd, KDSETMODE, if graphics { 1 } else { 0 })
+    let _ = Device.close(fd)
+}

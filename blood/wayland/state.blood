@@ -1,0 +1,225 @@
+/// What the server remembers about each client: its objects, shared memory and surfaces.
+namespace wayland
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Display, Registry, Callback, Compositor, Subcompositor, Subsurface, Surface, Region, Shm,
+    Pool, Buffer, WmBase, Positioner, XdgSurface, Toplevel, Popup, Output, Seat, Pointer,
+    Keyboard, Touch, DataManager, DataSource, DataDevice, DataOffer, LayerShell, LayerSurface,
+}
+
+/// One protocol object. `link` is the key of the pool, buffer or surface it stands for.
+@derive(Copy)
+pub struct Obj { id: u32, kind: Kind, link: u64 }
+
+/// A pool stays mapped while its object or any of its buffers is alive.
+@derive(Copy)
+pub struct Pool { key: u64, fd: i32, size: i32, buffers: u32, gone: bool }
+
+@derive(Copy)
+pub struct Buffer { key: u64, object: u32, pool: u64, offset: i32, w: i32, h: i32, stride: i32, format: u32 }
+
+/// A layer-shell role: a panel or wallpaper anchored to the edges of the output.
+@derive(Copy)
+pub struct Panel {
+    object: u32
+    /// 0 background, 1 bottom, 2 top, 3 overlay.
+    layer: u32
+    /// Edges as bits: top 1, bottom 2, left 4, right 8.
+    anchor: u32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    /// How much of its edge no window may cover.
+    zone: i32 = 0
+    /// Nonzero when it asks for the keyboard.
+    keyboard: u32 = 0
+}
+
+pub struct Surface {
+    key: u64
+    object: u32
+    /// The buffer attached since the last commit: 0 detaches, `.None` changes nothing.
+    pending: Option<u32> = .None
+    /// The committed contents, copied out of the client's memory.
+    image: canvas.Image
+    w: i32 = 0
+    h: i32 = 0
+    next_frames: Vec<u32>
+    frames: Vec<u32>
+    xdg: u32 = 0
+    toplevel: u32 = 0
+    /// Nonzero once the window policy knows this window.
+    mapped: bool = false
+    /// The window's title, as its toplevel gave it.
+    title: str = ""
+    x: i32 = 0
+    y: i32 = 0
+    /// The window inside the surface, from `xdg_surface.set_window_geometry`.
+    geometry: policy.Rect
+    configured: bool = false
+    panel: Option<Panel> = .None
+    popup: Option<Popup> = .None
+    /// For a subsurface: the parent's key and the offset from it.
+    parent: u64 = 0
+    dx: i32 = 0
+    dy: i32 = 0
+}
+
+/// Something a client can put on the clipboard, and the forms it can give it in.
+pub struct Source { id: u32, mimes: Vec<str> }
+
+/// What is on the clipboard: which client's source.
+@derive(Copy)
+pub struct Selection { client: u64, source: u32 }
+
+/// An `xdg_positioner`: how a popup wants to be placed against its parent.
+@derive(Copy)
+pub struct Positioner {
+    id: u32
+    w: i32 = 0
+    h: i32 = 0
+    rx: i32 = 0
+    ry: i32 = 0
+    rw: i32 = 0
+    rh: i32 = 0
+    anchor: u32 = 0
+    gravity: u32 = 0
+    adjust: u32 = 0
+    ox: i32 = 0
+    oy: i32 = 0
+}
+
+/// A popup role: its place from its parent's window.
+@derive(Copy)
+pub struct Popup { object: u32, parent: u64, at: policy.Rect }
+
+/// A window being moved or resized with the pointer. `edges` is 0 to move.
+@derive(Copy)
+pub struct Drag { window: u64, edges: u32, x: i32, y: i32, from: policy.Rect }
+
+pub struct Client {
+    fd: i32
+    /// Stays the same while others come and go.
+    uid: u64 = 0
+    sources: Vec<Source>
+    positioners: Vec<Positioner>
+    /// Ids the server makes are in the top range, and count up from its start for each client.
+    next_offer: u32 = 0xff000000
+    objects: Vec<Obj>
+    pools: Vec<Pool>
+    buffers: Vec<Buffer>
+    surfaces: Vec<Surface>
+    /// Bytes received that don't yet make a whole message, and descriptors not yet claimed.
+    input: Vec<u8>
+    fds: Vec<i32>
+    /// Events waiting to be sent.
+    out: Vec<u8>
+    dead: bool = false
+}
+
+pub fn Client.new(fd: i32) -> Client {
+    let objects: Vec<Obj> = Vec.new()
+    objects.push(Obj { id: 1, kind: .Display, link: 0 })
+    Client {
+        fd
+        objects
+        sources: Vec.new()
+        positioners: Vec.new()
+        pools: Vec.new()
+        buffers: Vec.new()
+        surfaces: Vec.new()
+        input: Vec.new()
+        fds: Vec.new()
+        out: Vec.new()
+    }
+}
+
+pub struct Server {
+    clients: Vec<Client>
+    desk: policy.Desk
+    width: i32
+    height: i32
+    /// What the panels leave free.
+    free: policy.Rect
+    /// The output's pixels.
+    screen: canvas.Image
+    next_key: u64 = 1
+    serial: u32 = 1
+    pointer_x: i32 = 0
+    pointer_y: i32 = 0
+    /// The surface under the pointer, by key. 0 when there is none.
+    pointed: u64 = 0
+    /// While a button is held the pointer stays with the surface it went down on, whose top
+    /// left this is.
+    grab_x: i32 = 0
+    grab_y: i32 = 0
+    buttons: u32 = 0
+    /// Where the first button went down.
+    press_x: i32 = 0
+    press_y: i32 = 0
+    /// The surface with the keyboard, by key.
+    focus: u64 = 0
+    held: Vec<u32>
+    /// Keys the window policy took, whose releases are its too.
+    eaten: Vec<u32>
+    locked: u32 = 0
+    /// Milliseconds, for input events.
+    time: u32 = 0
+    /// What is on the screen no longer matches what clients have committed.
+    damaged: bool = true
+    /// Programs asked for, for the main loop to start.
+    launch: Vec<str>
+    /// Popups on the screen by surface key, the newest last, and the one that holds the grab.
+    popups: Vec<u64>
+    grab: u64 = 0
+    drag: Option<Drag> = .None
+    /// What has been typed in the overview, and which of the applications found is chosen.
+    query: str = ""
+    selected: u64 = 0
+    apps: Vec<apps.App>
+    apps_read: bool = false
+    /// The font the overview and switcher write with: one, or none.
+    faces: Vec<font.Font>
+    /// A Super key went down with nothing else since, so letting it go opens the overview.
+    super_alone: bool = false
+    selection: Option<Selection> = .None
+    quit: bool = false
+}
+
+pub fn Server.new(width: i32, height: i32) -> Server {
+    let desk = policy.Desk.new()
+    desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
+    Server {
+        clients: Vec.new(), desk, width, height, free: policy.Rect { w: width, h: height }, screen: canvas.Image.new(width, height)
+        held: Vec.new(), eaten: Vec.new(), launch: Vec.new(), popups: Vec.new(), apps: Vec.new(), faces: Vec.new()
+    }
+}
+
+/// A new size for the screen, as when the window it is shown in is resized.
+pub fn Server.resize(mut s: Server, w: i32, h: i32) {
+    if w <= 0 || h <= 0 || (w == s.width && h == s.height) { return }
+    s.width = w
+    s.height = h
+    s.screen = canvas.Image.new(w, h)
+    s.free = policy.Rect { w, h }
+    // Panels are asked for their new size at their next commit.
+    for ci in 0..s.clients.len() {
+        for i in 0..s.clients[ci].surfaces.len() {
+            if !(s.clients[ci].surfaces[i].panel is Option.Some(_)) { continue }
+            s.clients[ci].surfaces[i].configured = false
+            s.recommit_panel(ci, i)
+        }
+    }
+    s.fit_area()
+    s.damaged = true
+}
+
+pub fn Client.find(c: Client, id: u32) -> Option<Obj> {
+    for o in c.objects { if o.id == id { return .Some(o) } }
+    .None
+}
+
+pub fn Client.surface_at(c: Client, key: u64) -> Option<u64> {
+    for i in 0..c.surfaces.len() { if c.surfaces[i].key == key { return .Some(i) } }
+    .None
+}

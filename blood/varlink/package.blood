@@ -1,0 +1,5 @@
+/// Varlink in Blood: the interface language, NUL-framed JSON, a client and a service. No C.
+Package {
+    name: "varlink"
+    entry: "varlink.main"
+}

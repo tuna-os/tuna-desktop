@@ -1,0 +1,150 @@
+/// Answering calls: objects, their interfaces and properties, and the three interfaces every
+/// D-Bus object is expected to have. `handle` is a pure function, tested without a bus.
+namespace dbus
+
+pub struct Method { name: str, input: str, output: str }
+pub struct Property { name: str, value: Value }
+pub struct Interface { name: str, methods: Vec<Method>, properties: Vec<Property> }
+pub struct Object { path: str, interfaces: Vec<Interface> }
+pub struct Tree { objects: Vec<Object> }
+
+pub enum Answer {
+    Values(Vec<Value>)
+    Error { name: str, text: str }
+}
+
+const PEER: str = "org.freedesktop.DBus.Peer"
+const INTROSPECTABLE: str = "org.freedesktop.DBus.Introspectable"
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+
+priv fn one(move v: Value) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    out.push(v)
+    out
+}
+
+priv fn arg(mut xml: str, signature: str, direction: str) {
+    let bytes = std.bytes.of_str(signature)
+    let at = 0u64
+    while at < bytes.len() {
+        let .Some(end) = type_end(bytes.view_of(), at, 0) else { return }
+        let one_type = std.text.from_utf8_lossy(bytes.view_of()[at..end])
+        xml.push("   <arg type=\"$one_type\" direction=\"$direction\"/>\n")
+        at = end
+    }
+}
+
+/// The names one step below `path`, for introspection.
+fn Tree.children(t: Tree, path: str) -> Vec<str> {
+    let prefix = std.bytes.of_str(if path == "/" { "/" } else { "$path/" })
+    let out: Vec<str> = Vec.new()
+    for o in t.objects {
+        let full = std.bytes.of_str(o.path)
+        if full.len() <= prefix.len() { continue }
+        let under = true
+        for i in 0..prefix.len() { if full[i] != prefix[i] { under = false } }
+        if !under { continue }
+        let end = prefix.len()
+        while end < full.len() && full[end] != '/' { end += 1 }
+        let child = std.text.from_utf8_lossy(full.view_of()[prefix.len()..end])
+        let seen = false
+        for c in out { if c == child { seen = true } }
+        if !seen { out.push(child) }
+    }
+    out
+}
+
+pub fn Tree.introspect(t: Tree, path: str) -> str {
+    let xml = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\"\n \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n<node>\n"
+    for o in t.objects {
+        if o.path != path { continue }
+        xml.push(" <interface name=\"org.freedesktop.DBus.Introspectable\">\n  <method name=\"Introspect\">\n   <arg type=\"s\" direction=\"out\"/>\n  </method>\n </interface>\n")
+        for i in o.interfaces {
+            xml.push(" <interface name=\"${i.name}\">\n")
+            for m in i.methods {
+                xml.push("  <method name=\"${m.name}\">\n")
+                arg(mut xml, m.input, "in")
+                arg(mut xml, m.output, "out")
+                xml.push("  </method>\n")
+            }
+            for p in i.properties {
+                xml.push("  <property name=\"${p.name}\" type=\"${p.value.signature()}\" access=\"read\"/>\n")
+            }
+            xml.push(" </interface>\n")
+        }
+    }
+    for child in t.children(path) { xml.push(" <node name=\"$child\"/>\n") }
+    xml.push("</node>\n")
+    xml
+}
+
+priv fn Tree.property(t: Tree, m: Message) -> Answer {
+    let interface = if m.body.len() > 0 { m.body[0].as_str() } else { "" }
+    let wanted = if m.body.len() > 1 { m.body[1].as_str() } else { "" }
+    for o in t.objects {
+        if o.path != m.path { continue }
+        for i in o.interfaces {
+            if i.name != interface { continue }
+            if m.member == "GetAll" {
+                let entries: Vec<(str, Value)> = Vec.new()
+                for p in i.properties { entries.push((p.name.clone(), p.value.clone())) }
+                return Answer.Values(one(dict(entries)))
+            }
+            for p in i.properties {
+                if p.name != wanted { continue }
+                if m.member == "Set" {
+                    return Answer.Error { name: "org.freedesktop.DBus.Error.PropertyReadOnly", text: "read only" }
+                }
+                return Answer.Values(one(Value.Variant(Box.new(p.value.clone()))))
+            }
+            return Answer.Error { name: "org.freedesktop.DBus.Error.UnknownProperty", text: "no such property" }
+        }
+    }
+    Answer.Error { name: "org.freedesktop.DBus.Error.UnknownInterface", text: "no such interface" }
+}
+
+priv fn Tree.answer(t: Tree, m: Message, user: |Message| -> Answer) -> Answer {
+    if m.interface == PEER && m.member == "Ping" { return Answer.Values(Vec.new()) }
+    if m.interface == INTROSPECTABLE && m.member == "Introspect" {
+        return Answer.Values(one(Value.Str(t.introspect(m.path))))
+    }
+    let found = false
+    for o in t.objects { if o.path == m.path { found = true } }
+    if !found { return Answer.Error { name: "org.freedesktop.DBus.Error.UnknownObject", text: "no such object" } }
+    if m.interface == PROPERTIES && (m.member == "Get" || m.member == "GetAll" || m.member == "Set") {
+        return t.property(m)
+    }
+    for o in t.objects {
+        if o.path != m.path { continue }
+        for i in o.interfaces {
+            // A call may leave the interface out; the first method of that name takes it.
+            if m.interface != "" && i.name != m.interface { continue }
+            for method in i.methods {
+                if method.name != m.member { continue }
+                if method.input != m.signature() {
+                    return Answer.Error { name: "org.freedesktop.DBus.Error.InvalidArgs", text: "wrong argument types" }
+                }
+                return user(m)
+            }
+        }
+    }
+    Answer.Error { name: "org.freedesktop.DBus.Error.UnknownMethod", text: "no such method" }
+}
+
+/// The message to send back for a method call.
+pub fn Tree.handle(t: Tree, m: Message, user: |Message| -> Answer) -> Message {
+    match t.answer(m, user) {
+        .Values(values) => m.reply(values.clone()),
+        .Error { name, text } => m.fail_with(name, text),
+    }
+}
+
+/// Answers calls until the bus goes away.
+pub fn Connection.serve(mut c: Connection, t: Tree, user: |Message| -> Answer) needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    loop {
+        let m = c.next()?
+        if m.kind != CALL { continue }
+        let reply = t.handle(m, user)
+        if (m.flags & NO_REPLY) == 0 { let _ = c.send(move reply)? }
+    }
+}

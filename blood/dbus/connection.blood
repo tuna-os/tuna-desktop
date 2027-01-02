@@ -1,0 +1,164 @@
+/// A connection to a message bus: authentication, calls, signals.
+namespace dbus
+
+pub struct Connection {
+    fd: std.os.Fd
+    input: std.bytes.Bytes
+    serial: u32 = 0
+    /// The unique name the bus gave us.
+    name: str = ""
+    /// Messages that arrived while a call waited for its reply.
+    waiting: Vec<Message>
+}
+
+/// The socket path of a `unix:path=...` address. Abstract sockets are not supported.
+pub fn socket_path(address: str) -> str {
+    let bytes = std.bytes.of_str(address)
+    let key = std.bytes.of_str("unix:path=")
+    if bytes.len() <= key.len() { return "" }
+    for i in 0..key.len() { if bytes[i] != key[i] { return "" } }
+    let end = key.len()
+    while end < bytes.len() && bytes[end] != ',' && bytes[end] != ';' { end += 1 }
+    std.text.from_utf8_lossy(bytes.view_of()[key.len()..end])
+}
+
+priv fn write(c: Connection, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(c.fd, std.bytes.of_str(text).view_of())?
+}
+
+priv fn Connection.fill(mut c: Connection) needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    if std.sys.Net.recv(c.fd, mut c.input)? == 0 { fail Bad { why: "the bus closed the connection" } }
+}
+
+/// One line of the authentication protocol, without its CRLF.
+priv fn Connection.line(mut c: Connection) -> str needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    loop {
+        let bytes = c.input.view_of()
+        let end = 0u64
+        while end + 1 < bytes.len() && !(bytes[end] == '\r' && bytes[end + 1] == '\n') { end += 1 }
+        if end + 1 < bytes.len() {
+            let line = std.text.from_utf8_lossy(bytes[0..end])
+            c.input.consume(end + 2)
+            return line
+        }
+        if bytes.len() > 4096 { fail Bad { why: "authentication line too long" } }
+        c.fill()?
+    }
+}
+
+priv fn starts(line: str, with: str) -> bool {
+    let a = std.bytes.of_str(line)
+    let b = std.bytes.of_str(with)
+    if a.len() < b.len() { return false }
+    for i in 0..b.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+/// `AUTH EXTERNAL`: the bus reads our user id from the socket, so none is sent.
+priv fn Connection.authenticate(mut c: Connection) needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    let nul: [u8; 1] = [0]
+    std.sys.Net.send(c.fd, nul)?
+    write(c, "AUTH EXTERNAL\r\n")?
+    let line = c.line()?
+    if starts(line, "DATA") {
+        write(c, "DATA\r\n")?
+        line = c.line()?
+    }
+    if !starts(line, "OK ") { fail Bad { why: "the bus refused authentication" } }
+    write(c, "BEGIN\r\n")?
+}
+
+/// Connects, authenticates and says Hello.
+pub fn Connection.open(address: str) -> Connection needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, Bad } {
+    let path = socket_path(address)
+    if path == "" { fail Bad { why: "need a unix:path= address" } }
+    let c = Connection { fd: std.sys.Unix.connect(path)?, input: std.bytes.Bytes.new(), waiting: Vec.new() }
+    try {
+        c.greet()?
+    } catch {
+        // The socket must be closed on every path, so a failed greeting closes it here.
+        std.sys.IoError { .. } => {
+            c.close()
+            fail Bad { why: "could not talk to the bus" }
+        }
+        Bad { why } => {
+            c.close()
+            fail Bad { why }
+        }
+    }
+    c
+}
+
+priv fn Connection.greet(mut c: Connection) needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    c.authenticate()?
+    let reply = c.call(bus_call("Hello", Vec.new()))?
+    if reply.body.len() > 0 { c.name = reply.body[0].as_str() }
+}
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Net } {
+    std.sys.Net.close(move c.fd) catch { _ => () }
+}
+
+/// A call to the bus daemon itself.
+pub fn bus_call(member: str, move body: Vec<Value>) -> Message {
+    Message.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", member, body)
+}
+
+/// Sends `m` with the next serial, which it returns.
+pub fn Connection.send(mut c: Connection, move m: Message) -> u32 needs { std.sys.Net } fails { std.sys.IoError } {
+    c.serial += 1
+    m.serial = c.serial
+    std.sys.Net.send(c.fd, m.encode().view_of())?
+    c.serial
+}
+
+/// Reads the next message off the socket.
+priv fn Connection.read(mut c: Connection) -> Message needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    loop {
+        if frame_length(c.input.view_of())? is Option.Some(total) {
+            if c.input.len() >= total {
+                let bytes: Vec<u8> = Vec.with_capacity(total)
+                for b in c.input.view_of()[0..total] { bytes.push(b) }
+                c.input.consume(total)
+                return decode(move bytes)?
+            }
+        }
+        c.fill()?
+    }
+}
+
+/// The next message that no call is waiting for.
+pub fn Connection.next(mut c: Connection) -> Message needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    if c.waiting.len() > 0 {
+        let first = c.waiting.remove(0) catch { _ => { fail Bad { why: "empty queue" } } }
+        return first
+    }
+    c.read()?
+}
+
+/// Sends a method call and waits for its answer, which may be an error message.
+pub fn Connection.call(mut c: Connection, move m: Message) -> Message needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    let serial = c.send(move m)?
+    loop {
+        let got = c.read()?
+        if got.reply_serial == serial && (got.kind == RETURN || got.kind == ERROR) { return got }
+        c.waiting.push(got)
+    }
+}
+
+/// Asks the bus for a well-known name; `true` once we own it.
+pub fn Connection.request_name(mut c: Connection, name: str) -> bool needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    let body: Vec<Value> = Vec.new()
+    body.push(Value.Str(name.clone()))
+    // DBUS_NAME_FLAG_DO_NOT_QUEUE
+    body.push(Value.Uint32(4))
+    let reply = c.call(bus_call("RequestName", body))?
+    reply.kind == RETURN && reply.body.len() > 0 && reply.body[0] == Value.Uint32(1)
+}
+
+/// Asks the bus to deliver signals that match `rule`.
+pub fn Connection.add_match(mut c: Connection, rule: str) -> bool needs { std.sys.Net } fails { std.sys.IoError, Bad } {
+    let body: Vec<Value> = Vec.new()
+    body.push(Value.Str(rule.clone()))
+    c.call(bus_call("AddMatch", body))?.kind == RETURN
+}

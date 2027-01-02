@@ -1,0 +1,45 @@
+namespace settings.settings_tests
+
+/// Draws `s`, presses the middle of the place `id`, and applies the click.
+priv fn press(s: settings.State, id: str) -> (settings.State, bool) needs { std.sys.Fs } {
+    let state = s
+    let look = adwaita.Look.new(state.dark, state.accent)
+    let .Some(ui) = adwaita.Ui.new(settings.WIDTH, settings.HEIGHT, look) else { return (state, false) }
+    settings.draw(state, mut ui)
+    let .Some((x, y)) = ui.centre_of(id) else { return (state, false) }
+    let _ = ui.motion(x, y)
+    ui.press()
+    let clicked = ui.release()
+    settings.on(mut state, clicked)
+    (state, true)
+}
+
+test "pressing the dark style row turns the light style on" {
+    provide { std.sys.Host } {
+        let (after, found) = press(settings.State {}, "dark")
+        assert found && !after.dark
+    }
+}
+
+test "pressing an accent dot picks that accent" {
+    provide { std.sys.Host } {
+        let (after, found) = press(settings.State {}, "accent/Purple")
+        assert found && after.accent == .Purple
+    }
+}
+
+test "the sidebar changes the page" {
+    provide { std.sys.Host } {
+        let (after, found) = press(settings.State {}, "page/widgets")
+        assert found && after.page == .Widgets
+    }
+}
+
+test "a button row and a push button both count" {
+    provide { std.sys.Host } {
+        let (once, found) = press(settings.State { page: .Widgets }, "row")
+        assert found && once.presses == 1
+        let (twice, also) = press(once, "suggested")
+        assert also && twice.presses == 2
+    }
+}

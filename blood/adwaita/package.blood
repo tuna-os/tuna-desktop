@@ -1,0 +1,8 @@
+/// An Adwaita-looking toolkit in Blood, after rune-adwaita: its own drawing and text, no C.
+Package {
+    name: "adwaita"
+    deps: [
+        Dep { name: "canvas" }
+        Dep { name: "font" }
+    ]
+}

@@ -1,0 +1,20 @@
+namespace apps.apps_tests
+
+test "a desktop entry gives its name and command, without field codes" {
+    let text = std.bytes.of_str("[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus --new-window %U\n\n[Desktop Action x]\nName=Other\nExec=other\n")
+    let .Some(found) = apps.parse(text.view_of()) else { assert false; return }
+    assert found.name == "Files" && found.exec == "nautilus --new-window" && !found.terminal
+}
+
+test "a hidden entry is left out" {
+    let text = std.bytes.of_str("[Desktop Entry]\nType=Application\nName=Files\nExec=files\nNoDisplay=true\n")
+    assert apps.parse(text.view_of()) is Option.None
+}
+
+test "a search lists words that start with it first" {
+    let list: Vec<apps.App> = Vec.new()
+    list.push(apps.App { name: "LibreOffice Writer", exec: "w" })
+    list.push(apps.App { name: "Text Editor", exec: "t" })
+    let found = apps.search(list, "te")
+    assert found.len() == 2 && found[0] == 1 && found[1] == 0
+}

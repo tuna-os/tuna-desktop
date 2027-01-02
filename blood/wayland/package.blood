@@ -1,0 +1,15 @@
+/// A Wayland server written in Blood: the part of Smithay a compositor needs to show clients.
+Package {
+    name: "wayland"
+    entry: "wayland.main"
+    deps: [
+        Dep { name: "policy" }
+        Dep { name: "linux", allow_ffi: true }
+        Dep { name: "wire" }
+        Dep { name: "canvas" }
+        Dep { name: "font" }
+        Dep { name: "apps" }
+        Dep { name: "tty", allow_ffi: true }
+        Dep { name: "client", allow_ffi: true }
+    ]
+}

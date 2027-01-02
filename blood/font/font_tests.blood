@@ -1,0 +1,25 @@
+namespace font.font_tests
+
+priv fn load() -> Option<font.Font> needs { std.sys.Fs } { font.Font.system(false) }
+
+test "a system font has glyphs and widths" {
+    provide { std.sys.Host } {
+        let .Some(f) = load() else { assert false; return }
+        assert f.glyph_of('A') != 0
+        assert f.glyph_of('A') != f.glyph_of('B')
+        assert f.width("ii", 16.0) < f.width("MM", 16.0)
+    }
+}
+
+test "drawing a letter covers some pixels and leaves the corner" {
+    provide { std.sys.Host } {
+        let .Some(f) = load() else { assert false; return }
+        let i = canvas.Image.new(40, 40)
+        let w = f.draw(mut i, "O", 4.0, 32, 32.0, canvas.rgb(0xffffff))
+        assert w > 10.0
+        let full = 0u64
+        for p in i.px { if p == 0xffffffff { full += 1 } }
+        assert full > 20
+        assert i.pixel(0, 0) == 0
+    }
+}

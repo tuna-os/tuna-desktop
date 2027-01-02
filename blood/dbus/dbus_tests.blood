@@ -1,0 +1,78 @@
+namespace dbus
+
+priv fn values_of(move v: Value) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    out.push(v)
+    out
+}
+
+priv fn roundtrip(move m: Message) -> Message fails { Bad } {
+    m.serial = 7
+    decode(m.encode())?
+}
+
+test "signatures are checked" {
+    assert valid_signature("")
+    assert valid_signature("a{sv}")
+    assert valid_signature("(ia(ss))ay")
+    assert !valid_signature("a")
+    assert !valid_signature("()")
+    assert !valid_signature("{ss}")
+    assert !valid_signature("a{vs}")
+}
+
+test "a uint32 and a string are laid out as the specification shows" {
+    let out: Vec<u8> = Vec.new()
+    out.push(1)
+    encode(Value.Uint32(0x11223344), mut out)
+    encode(Value.Str("hi"), mut out)
+    let want: [u8; 15] = [1, 0, 0, 0, 0x44, 0x33, 0x22, 0x11, 2, 0, 0, 0, 'h', 'i', 0]
+    assert out.len() == 15
+    for i in 0..15u64 { assert out[i] == want[i] }
+}
+
+test "a message keeps its header and a nested body" {
+    let entries: Vec<(str, Value)> = Vec.new()
+    entries.push(("Volume", Value.Double(0.5)))
+    entries.push(("Muted", Value.Bool(false)))
+    let body: Vec<Value> = Vec.new()
+    body.push(Value.Byte(9))
+    body.push(dict(entries))
+    body.push(Value.Int64(-5))
+    body.push(Value.Array { elem: "(ii)", items: Vec.new() })
+    let m = Message.call("org.a", "/org/a", "org.a.B", "Do", body)
+    let want = m.body.clone()
+    let got = roundtrip(move m) catch { _ => { assert false; return } }
+    assert got.path == "/org/a" && got.member == "Do" && got.serial == 7
+    assert got.signature() == "ya{sv}xa(ii)"
+    assert got.body == want
+}
+
+test "a truncated or padded-with-junk message is refused" {
+    let bytes = Message.call("org.a", "/org/a", "org.a.B", "Do", values_of(Value.Str("x"))).encode()
+    let short: Vec<u8> = Vec.new()
+    for i in 0..bytes.len() - 1 { short.push(bytes[i]) }
+    let failed = false
+    let _ = decode(move short) catch { _ => { failed = true; Message { kind: 0, body: Vec.new() } } }
+    assert failed
+}
+
+test "the service answers, introspects and refuses what it does not have" {
+    let tree = example_tree()
+    let args: Vec<Value> = Vec.new()
+    args.push(Value.Int32(40))
+    args.push(Value.Int32(2))
+    let add = Message.call("org.tuna.Blood", "/org/tuna/Blood", "org.tuna.Blood", "Add", args)
+    let reply = tree.handle(add, { m => example_answer(m) })
+    assert reply.kind == RETURN && reply.body[0] == Value.Int32(42)
+
+    let wrong = Message.call("org.tuna.Blood", "/org/tuna/Blood", "org.tuna.Blood", "Add", values_of(Value.Str("x")))
+    assert tree.handle(wrong, { m => example_answer(m) }).error == "org.freedesktop.DBus.Error.InvalidArgs"
+
+    let nowhere = Message.call("org.tuna.Blood", "/nowhere", "org.tuna.Blood", "Add", Vec.new())
+    assert tree.handle(nowhere, { m => example_answer(m) }).error == "org.freedesktop.DBus.Error.UnknownObject"
+
+    assert std.bytes.of_str(tree.introspect("/org")).len() > 0
+    let kids = tree.children("/org")
+    assert kids.len() == 1 && kids[0] == "tuna"
+}

@@ -1,0 +1,793 @@
+/// Carries out each request a client sends. Globals are advertised at low versions on purpose, so
+/// that a client can't use events or requests this server does not have.
+namespace wayland
+
+pub const BACKGROUND: u32 = 0xff282c34
+const STATE_ACTIVATED: u32 = 4
+const STATE_MAXIMIZED: u32 = 1
+
+struct Global { name: u32, interface: str, version: u32, kind: Kind }
+
+priv fn global(name: u32) -> Option<Global> {
+    match name {
+        1 => .Some(Global { name: 1, interface: "wl_compositor", version: 4, kind: .Compositor }),
+        2 => .Some(Global { name: 2, interface: "wl_subcompositor", version: 1, kind: .Subcompositor }),
+        3 => .Some(Global { name: 3, interface: "wl_shm", version: 1, kind: .Shm }),
+        4 => .Some(Global { name: 4, interface: "xdg_wm_base", version: 2, kind: .WmBase }),
+        5 => .Some(Global { name: 5, interface: "wl_output", version: 2, kind: .Output }),
+        6 => .Some(Global { name: 6, interface: "wl_seat", version: 5, kind: .Seat }),
+        7 => .Some(Global { name: 7, interface: "wl_data_device_manager", version: 3, kind: .DataManager }),
+        8 => .Some(Global { name: 8, interface: "zwlr_layer_shell_v1", version: 1, kind: .LayerShell }),
+        _ => .None,
+    }
+}
+
+pub fn Client.add(mut c: Client, id: u32, kind: Kind, link: u64) {
+    // A client may only name objects in its own half of the ids, and never one in use.
+    if id < 2 || id >= 0xff000000 || c.find(id) is Option.Some(_) {
+        c.fail(1, 1, "bad new object id")
+        return
+    }
+    c.objects.push(Obj { id, kind, link })
+}
+
+/// Forgets an object and tells the client its id is free again.
+fn Client.remove(mut c: Client, id: u32) {
+    let kept: Vec<Obj> = Vec.new()
+    for o in c.objects { if o.id != id { kept.push(o) } }
+    c.objects = kept
+    let e = wire.Event.new(1, 1)
+    e.uint(id)
+    e.finish(mut c.out)
+}
+
+/// A protocol error: the client is told why and then dropped.
+pub fn Client.fail(mut c: Client, object: u32, code: u32, why: str) {
+    let e = wire.Event.new(1, 0)
+    e.uint(object)
+    e.uint(code)
+    e.text(why)
+    e.finish(mut c.out)
+    c.dead = true
+}
+
+fn Client.event(mut c: Client, object: u32, opcode: u32, words: [u32]) {
+    let e = wire.Event.new(object, opcode)
+    for w in words { e.uint(w) }
+    e.finish(mut c.out)
+}
+
+priv fn Client.done(mut c: Client, callback: u32, value: u32) {
+    let words: [u32; 1] = [value]
+    c.event(callback, 0, words)
+    c.remove(callback)
+}
+
+pub fn Server.tick_serial(mut s: Server) -> u32 {
+    s.serial += 1
+    s.serial
+}
+
+pub fn Server.accept(mut s: Server, fd: i32) {
+    let client = Client.new(fd)
+    client.uid = s.next_key
+    s.next_key += 1
+    s.clients.push(move client)
+}
+
+/// The next descriptor a client sent, in the order it sent them.
+fn Client.take_fd(mut c: Client) -> Option<i32> {
+    if c.fds.len() == 0 { return .None }
+    let fd = c.fds[0]
+    let rest: Vec<i32> = Vec.new()
+    for n in 1..c.fds.len() { rest.push(c.fds[n]) }
+    c.fds = rest
+    .Some(fd)
+}
+
+/// Takes the whole messages out of a client's input and carries them out.
+pub fn Server.drain(mut s: Server, ci: u64) needs { linux.Libc } {
+    let at = 0u64
+    while !s.clients[ci].dead {
+        let .Some(h) = wire.header(s.clients[ci].input.view_of(), at) else { break }
+        if h.size == 0 {
+            s.clients[ci].fail(h.object, 1, "malformed message")
+            break
+        }
+        let body: Vec<u8> = Vec.new()
+        for i in at + wire.HEADER..at + h.size { body.push(s.clients[ci].input[i]) }
+        let args = wire.Args { body, at: 0 }
+        s.request(ci, h.object, h.opcode, mut args)
+        at += h.size
+    }
+    if at > 0 {
+        let rest: Vec<u8> = Vec.new()
+        for i in at..s.clients[ci].input.len() { rest.push(s.clients[ci].input[i]) }
+        s.clients[ci].input = rest
+    }
+}
+
+pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: wire.Args) needs { linux.Libc } {
+    let .Some(o) = s.clients[ci].find(object) else {
+        s.clients[ci].fail(object, 0, "unknown object")
+        return
+    }
+    match o.kind {
+        .Display => s.display(ci, opcode, mut a),
+        .Registry => { if opcode == 0 { s.bind(ci, mut a) } }
+        .Compositor => {
+            if opcode == 0 { s.create_surface(ci, a.uint()) }
+            if opcode == 1 { let id = a.uint(); s.clients[ci].add(id, .Region, 0) }
+        }
+        .Subcompositor => {
+            if opcode == 0 { s.clients[ci].remove(object) }
+            if opcode == 1 { s.get_subsurface(ci, mut a) }
+        }
+        .Subsurface => {
+            if opcode == 0 { s.end_subsurface(ci, o); s.clients[ci].remove(object) }
+            if opcode == 1 {
+                let x = a.int()
+                let y = a.int()
+                if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+                    s.clients[ci].surfaces[i].dx = x
+                    s.clients[ci].surfaces[i].dy = y
+                }
+            }
+        }
+        .Surface => s.surface(ci, o, opcode, mut a),
+        .Region => { if opcode == 0 { s.clients[ci].remove(object) } }
+        .Shm => { if opcode == 0 { s.create_pool(ci, mut a) } }
+        .Pool => s.pool(ci, o, opcode, mut a),
+        .Buffer => { if opcode == 0 { s.destroy_buffer(ci, o) } }
+        .WmBase => {
+            if opcode == 0 { s.clients[ci].remove(object) }
+            if opcode == 1 {
+                let id = a.uint()
+                s.clients[ci].add(id, .Positioner, 0)
+                s.clients[ci].positioners.push(Positioner { id })
+            }
+            if opcode == 2 { s.get_xdg_surface(ci, mut a) }
+        }
+        .Positioner => s.positioner(ci, o, opcode, mut a),
+        .XdgSurface => s.xdg_surface(ci, o, opcode, mut a),
+        .Toplevel => {
+            if opcode == 0 {
+                s.unmap(ci, o.link)
+                if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+                    s.clients[ci].surfaces[i].toplevel = 0
+                    s.clients[ci].surfaces[i].configured = false
+                }
+                s.clients[ci].remove(object)
+            }
+            if opcode == 2 {
+                let title = a.text()
+                if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+                    s.clients[ci].surfaces[i].title = title
+                    if s.shell_up() { s.damaged = true }
+                }
+            }
+            if opcode == 5 { s.start_drag(o.link, 0) }
+            if opcode == 6 {
+                let _seat = a.uint()
+                let _serial = a.uint()
+                s.start_drag(o.link, a.uint())
+            }
+            // Fullscreen is treated as maximized: there is one screen, and the bar stays.
+            if opcode == 9 || opcode == 11 { s.set_maximized(ci, o.link, true) }
+            if opcode == 10 || opcode == 12 { s.set_maximized(ci, o.link, false) }
+        }
+        .Popup => s.popup(ci, o, opcode),
+        .Output => { if opcode == 0 { s.clients[ci].remove(object) } }
+        .Seat => {
+            if opcode == 0 { let id = a.uint(); s.clients[ci].add(id, .Pointer, o.link) }
+            if opcode == 1 {
+                let id = a.uint()
+                s.clients[ci].add(id, .Keyboard, o.link)
+                s.send_keymap(ci, id, o.link)
+                // Enter is sent again, so that the new keyboard hears it too.
+                if s.clients[ci].surface_at(s.focus) is Option.Some(_) { s.focus = 0 }
+            }
+            if opcode == 2 { let id = a.uint(); s.clients[ci].add(id, .Touch, 0) }
+            if opcode == 3 { s.clients[ci].remove(object) }
+        }
+        // set_cursor is ignored: no cursor is drawn.
+        .Pointer => { if opcode == 1 { s.clients[ci].remove(object) } }
+        .Keyboard => { if opcode == 0 { s.clients[ci].remove(object) } }
+        .Touch => { if opcode == 0 { s.clients[ci].remove(object) } }
+        .DataManager => {
+            if opcode == 0 {
+                let id = a.uint()
+                s.clients[ci].add(id, .DataSource, 0)
+                s.clients[ci].sources.push(Source { id, mimes: Vec.new() })
+            }
+            if opcode == 1 {
+                let id = a.uint()
+                s.clients[ci].add(id, .DataDevice, 0)
+                if s.focus_client() is .Some(focused) { if focused == ci { s.offer_selection(ci) } }
+            }
+        }
+        .DataSource => s.data_source(ci, o, opcode, mut a),
+        .DataDevice => {
+            if opcode == 1 { s.set_selection(ci, a.uint()) }
+            if opcode == 2 { s.clients[ci].remove(object) }
+        }
+        .DataOffer => {
+            if opcode == 1 { s.receive(ci, a.text()) }
+            // The server made this id, so no `delete_id` is due for it.
+            if opcode == 2 { s.clients[ci].forget(object) }
+        }
+        .LayerShell => { if opcode == 0 { s.get_layer_surface(ci, mut a) } }
+        .LayerSurface => s.layer_surface(ci, o, opcode, mut a),
+        .Callback => (),
+    }
+}
+
+priv fn Server.display(mut s: Server, ci: u64, opcode: u32, mut a: wire.Args) {
+    let id = a.uint()
+    if opcode == 0 {
+        s.clients[ci].add(id, .Callback, 0)
+        let serial = s.tick_serial()
+        s.clients[ci].done(id, serial)
+    }
+    if opcode == 1 {
+        s.clients[ci].add(id, .Registry, 0)
+        for name in 1..=8u32 {
+            let .Some(g) = global(name) else { continue }
+            let e = wire.Event.new(id, 0)
+            e.uint(g.name)
+            e.text(g.interface)
+            e.uint(g.version)
+            e.finish(mut s.clients[ci].out)
+        }
+    }
+}
+
+priv fn Server.bind(mut s: Server, ci: u64, mut a: wire.Args) {
+    let name = a.uint()
+    let _interface = a.text()
+    let version = a.uint()
+    let id = a.uint()
+    let .Some(g) = global(name) else {
+        s.clients[ci].fail(1, 0, "no such global")
+        return
+    }
+    s.clients[ci].add(id, g.kind, version.to_u64())
+    // An event a client's version lacks would crash it, so later events are only sent when asked for.
+    match g.kind {
+        .Shm => {
+            // ARGB8888 and XRGB8888, which every server must take.
+            for format in 0..2u32 {
+                let words: [u32; 1] = [format]
+                s.clients[ci].event(id, 0, words)
+            }
+        }
+        .Output => s.describe_output(ci, id, version),
+        .Seat => {
+            // A pointer and a keyboard.
+            let has: [u32; 1] = [3]
+            s.clients[ci].event(id, 0, has)
+            if version >= 2 {
+                let e = wire.Event.new(id, 1)
+                e.text("seat0")
+                e.finish(mut s.clients[ci].out)
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn Server.describe_output(mut s: Server, ci: u64, id: u32, version: u32) {
+    let geometry = wire.Event.new(id, 0)
+    for _ in 0..5 { geometry.int(0) }
+    geometry.text("Tuna")
+    geometry.text("headless")
+    geometry.int(0)
+    geometry.finish(mut s.clients[ci].out)
+    let mode = wire.Event.new(id, 1)
+    mode.uint(3)
+    mode.int(s.width)
+    mode.int(s.height)
+    mode.int(60000)
+    mode.finish(mut s.clients[ci].out)
+    if version < 2 { return }
+    let scale: [u32; 1] = [1]
+    s.clients[ci].event(id, 3, scale)
+    let none: [u32; 0] = []
+    s.clients[ci].event(id, 2, none)
+}
+
+priv fn Server.create_surface(mut s: Server, ci: u64, id: u32) {
+    let key = s.next_key
+    s.next_key += 1
+    s.clients[ci].add(id, .Surface, key)
+    s.clients[ci].surfaces.push(Surface {
+        key
+        object: id
+        next_frames: Vec.new()
+        frames: Vec.new()
+        geometry: policy.Rect {}
+        image: canvas.Image.none()
+    })
+}
+
+priv fn Server.surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.Args) needs { linux.Libc } {
+    let .Some(i) = s.clients[ci].surface_at(o.link) else { return }
+    if opcode == 0 {
+        s.unmap(ci, o.link)
+        s.drop_surface(ci, o.link)
+        s.clients[ci].remove(o.id)
+    }
+    if opcode == 1 { s.clients[ci].surfaces[i].pending = .Some(a.uint()) }
+    if opcode == 3 {
+        let callback = a.uint()
+        s.clients[ci].add(callback, .Callback, 0)
+        s.clients[ci].surfaces[i].next_frames.push(callback)
+    }
+    if opcode == 6 { s.commit(ci, o.link) }
+}
+
+priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { linux.Libc } {
+    let .Some(i) = s.clients[ci].surface_at(key) else { return }
+    s.damaged = true
+    if s.clients[ci].surfaces[i].pending is Option.Some(buffer) {
+        s.clients[ci].surfaces[i].pending = .None
+        if buffer == 0 {
+            s.unmap(ci, key)
+            s.set_image(ci, i, canvas.Image.none(), 0, 0)
+            s.clients[ci].surfaces[i].configured = false
+        } else {
+            s.take_buffer(ci, i, buffer)
+        }
+    }
+    for f in s.clients[ci].surfaces[i].next_frames { s.clients[ci].surfaces[i].frames.push(f) }
+    s.clients[ci].surfaces[i].next_frames = Vec.new()
+    if s.clients[ci].surfaces[i].panel is Option.Some(panel) {
+        s.commit_panel(ci, i, panel)
+        return
+    }
+    if s.clients[ci].surfaces[i].popup is Option.Some(popup) {
+        s.commit_popup(ci, i, popup)
+        return
+    }
+    let toplevel = s.clients[ci].surfaces[i].toplevel
+    if toplevel == 0 { return }
+    if !s.clients[ci].surfaces[i].configured {
+        // The first commit asks for a size: 0 by 0 lets the client choose.
+        s.configure(ci, i, 0, 0)
+        return
+    }
+    if !s.clients[ci].surfaces[i].image.is_none() && !s.clients[ci].surfaces[i].mapped {
+        s.map(ci, i)
+    }
+}
+
+/// Copies the attached buffer into the surface and hands the buffer straight back.
+priv fn Server.take_buffer(mut s: Server, ci: u64, i: u64, object: u32) needs { linux.Libc } {
+    let found: Option<Buffer> = .None
+    for b in s.clients[ci].buffers { if b.object == object { found = .Some(b) } }
+    let .Some(b) = found else { return }
+    let pixels: Option<canvas.Image> = .None
+    for p in s.clients[ci].pools {
+        if p.key == b.pool { pixels = read_buffer(p.fd, p.size, b.offset, b.w, b.h, b.stride, b.format == 1) }
+    }
+    let .Some(image) = pixels else {
+        s.clients[ci].fail(object, 1, "buffer does not fit its pool")
+        return
+    }
+    s.set_image(ci, i, image, b.w, b.h)
+    let none: [u32; 0] = []
+    s.clients[ci].event(object, 0, none)
+}
+
+priv fn Server.set_image(mut s: Server, ci: u64, i: u64, move image: canvas.Image, w: i32, h: i32) {
+    s.clients[ci].surfaces[i].image = image
+    s.clients[ci].surfaces[i].w = w
+    s.clients[ci].surfaces[i].h = h
+}
+
+fn Server.configure(mut s: Server, ci: u64, i: u64, w: i32, h: i32) {
+    let toplevel = s.clients[ci].surfaces[i].toplevel
+    let xdg = s.clients[ci].surfaces[i].xdg
+    let e = wire.Event.new(toplevel, 0)
+    e.int(w)
+    e.int(h)
+    let states: Vec<u32> = Vec.new()
+    states.push(STATE_ACTIVATED)
+    if s.desk.is_maximized(s.clients[ci].surfaces[i].key) { states.push(STATE_MAXIMIZED) }
+    e.words(states.view_of())
+    e.finish(mut s.clients[ci].out)
+    let serial: [u32; 1] = [s.tick_serial()]
+    s.clients[ci].event(xdg, 0, serial)
+    s.clients[ci].surfaces[i].configured = true
+}
+
+priv fn Server.map(mut s: Server, ci: u64, i: u64) {
+    s.clients[ci].surfaces[i].mapped = true
+    let g = s.clients[ci].surfaces[i].geometry
+    let w = if g.w > 0 { g.w } else { s.clients[ci].surfaces[i].w }
+    let h = if g.h > 0 { g.h } else { s.clients[ci].surfaces[i].h }
+    let out: Vec<policy.Effect> = Vec.new()
+    s.desk.map(s.clients[ci].surfaces[i].key, w, h, mut out)
+    s.apply(out)
+}
+
+pub fn Server.unmap(mut s: Server, ci: u64, key: u64) {
+    let .Some(i) = s.clients[ci].surface_at(key) else { return }
+    if !s.clients[ci].surfaces[i].mapped { return }
+    s.clients[ci].surfaces[i].mapped = false
+    s.damaged = true
+    if s.clients[ci].surfaces[i].panel is Option.Some(_) {
+        s.fit_area()
+        return
+    }
+    if s.clients[ci].surfaces[i].popup is Option.Some(_) {
+        s.unmap_popup(key)
+        return
+    }
+    let out: Vec<policy.Effect> = Vec.new()
+    s.desk.unmap(key, mut out)
+    s.apply(out)
+}
+
+/// Carries out what the window policy decided.
+pub fn Server.apply(mut s: Server, effects: Vec<policy.Effect>) {
+    s.damaged = true
+    for e in effects {
+        match e {
+            .Place { id, at } => s.place(id, at),
+            .Close { id } => {
+                for ci in 0..s.clients.len() {
+                    let .Some(i) = s.clients[ci].surface_at(id) else { continue }
+                    let none: [u32; 0] = []
+                    let toplevel = s.clients[ci].surfaces[i].toplevel
+                    s.clients[ci].event(toplevel, 1, none)
+                }
+            }
+            // Stacking follows focus, and [[Server.refocus]] moves the keyboard after it.
+            .Focus { id: _ } => (),
+            .Terminal => s.launch.push("foot"),
+            .Launcher => s.launch.push("tuna-blood-launcher"),
+            .Quit => s.quit = true,
+        }
+    }
+}
+
+priv fn Server.place(mut s: Server, id: u64, at: policy.Rect) {
+    for ci in 0..s.clients.len() {
+        let .Some(i) = s.clients[ci].surface_at(id) else { continue }
+        s.clients[ci].surfaces[i].x = at.x
+        s.clients[ci].surfaces[i].y = at.y
+        let g = s.clients[ci].surfaces[i].geometry
+        let w = if g.w > 0 { g.w } else { s.clients[ci].surfaces[i].w }
+        let h = if g.h > 0 { g.h } else { s.clients[ci].surfaces[i].h }
+        if w != at.w || h != at.h { s.configure(ci, i, at.w, at.h) }
+    }
+}
+
+priv fn Server.get_subsurface(mut s: Server, ci: u64, mut a: wire.Args) {
+    let id = a.uint()
+    let surface = a.uint()
+    let parent = a.uint()
+    let .Some(child) = s.clients[ci].find(surface) else { return }
+    let .Some(over) = s.clients[ci].find(parent) else { return }
+    if child.kind != .Surface || over.kind != .Surface || child.link == over.link {
+        s.clients[ci].fail(id, 0, "bad subsurface")
+        return
+    }
+    // A parent that is already below the child would make a loop.
+    let up = over.link
+    while up != 0 {
+        if up == child.link {
+            s.clients[ci].fail(id, 0, "subsurface loop")
+            return
+        }
+        up = match s.clients[ci].surface_at(up) { .Some(i) => s.clients[ci].surfaces[i].parent, .None => 0 }
+    }
+    s.clients[ci].add(id, .Subsurface, child.link)
+    if s.clients[ci].surface_at(child.link) is Option.Some(i) { s.clients[ci].surfaces[i].parent = over.link }
+}
+
+priv fn Server.end_subsurface(mut s: Server, ci: u64, o: Obj) {
+    if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].parent = 0 }
+}
+
+priv fn Server.drop_surface(mut s: Server, ci: u64, key: u64) needs { linux.Libc } {
+    let .Some(i) = s.clients[ci].surface_at(key) else { return }
+    s.set_image(ci, i, canvas.Image.none(), 0, 0)
+    let kept: Vec<Surface> = Vec.new()
+    for surface in move std.mem.take(mut s.clients[ci].surfaces) {
+        if surface.key != key { kept.push(surface) }
+    }
+    s.clients[ci].surfaces = kept
+}
+
+priv fn Server.create_pool(mut s: Server, ci: u64, mut a: wire.Args) needs { linux.Libc } {
+    let id = a.uint()
+    let size = a.int()
+    let .Some(fd) = s.clients[ci].take_fd() else {
+        s.clients[ci].fail(id, 1, "create_pool without a descriptor")
+        return
+    }
+    if !linux.shm_holds(fd, size) {
+        linux.close(fd)
+        s.clients[ci].fail(id, 1, "could not use the pool")
+        return
+    }
+    let key = s.next_key
+    s.next_key += 1
+    s.clients[ci].add(id, .Pool, key)
+    s.clients[ci].pools.push(Pool { key, fd, size, buffers: 0, gone: false })
+}
+
+priv fn Server.pool(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.Args) needs { linux.Libc } {
+    if opcode == 0 {
+        let id = a.uint()
+        let offset = a.int()
+        let w = a.int()
+        let h = a.int()
+        let stride = a.int()
+        let format = a.uint()
+        if format > 1 {
+            s.clients[ci].fail(id, 0, "unsupported format")
+            return
+        }
+        let key = s.next_key
+        s.next_key += 1
+        s.clients[ci].add(id, .Buffer, key)
+        s.clients[ci].buffers.push(Buffer { key, object: id, pool: o.link, offset, w, h, stride, format })
+        for n in 0..s.clients[ci].pools.len() {
+            if s.clients[ci].pools[n].key == o.link { s.clients[ci].pools[n].buffers += 1 }
+        }
+    }
+    if opcode == 1 {
+        for n in 0..s.clients[ci].pools.len() {
+            if s.clients[ci].pools[n].key == o.link { s.clients[ci].pools[n].gone = true }
+        }
+        s.clients[ci].remove(o.id)
+        s.sweep_pools(ci)
+    }
+    if opcode == 2 {
+        let size = a.int()
+        for n in 0..s.clients[ci].pools.len() {
+            if s.clients[ci].pools[n].key != o.link { continue }
+            if linux.shm_holds(s.clients[ci].pools[n].fd, size) { s.clients[ci].pools[n].size = size }
+            else { s.clients[ci].fail(o.id, 2, "bad resize") }
+        }
+    }
+}
+
+priv fn Server.destroy_buffer(mut s: Server, ci: u64, o: Obj) needs { linux.Libc } {
+    let kept: Vec<Buffer> = Vec.new()
+    for b in s.clients[ci].buffers {
+        if b.key != o.link {
+            kept.push(b)
+            continue
+        }
+        for n in 0..s.clients[ci].pools.len() {
+            if s.clients[ci].pools[n].key == b.pool { s.clients[ci].pools[n].buffers -= 1 }
+        }
+    }
+    s.clients[ci].buffers = kept
+    s.clients[ci].remove(o.id)
+    s.sweep_pools(ci)
+}
+
+priv fn Server.sweep_pools(mut s: Server, ci: u64) needs { linux.Libc } {
+    let kept: Vec<Pool> = Vec.new()
+    for p in s.clients[ci].pools {
+        if p.gone && p.buffers == 0 { linux.close(p.fd) } else { kept.push(p) }
+    }
+    s.clients[ci].pools = kept
+}
+
+priv fn Server.get_xdg_surface(mut s: Server, ci: u64, mut a: wire.Args) {
+    let id = a.uint()
+    let surface = a.uint()
+    let .Some(o) = s.clients[ci].find(surface) else { return }
+    if o.kind != .Surface {
+        s.clients[ci].fail(id, 0, "not a surface")
+        return
+    }
+    s.clients[ci].add(id, .XdgSurface, o.link)
+    if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].xdg = id }
+}
+
+priv fn Server.xdg_surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.Args) {
+    if opcode == 0 { s.clients[ci].remove(o.id) }
+    if opcode == 1 {
+        let id = a.uint()
+        s.clients[ci].add(id, .Toplevel, o.link)
+        if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].toplevel = id }
+    }
+    if opcode == 2 { s.get_popup(ci, o, mut a) }
+    if opcode == 3 {
+        let g = policy.Rect { x: a.int(), y: a.int(), w: a.int(), h: a.int() }
+        if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].geometry = g }
+    }
+}
+
+priv fn Server.get_layer_surface(mut s: Server, ci: u64, mut a: wire.Args) {
+    let id = a.uint()
+    let surface = a.uint()
+    let _output = a.uint()
+    let layer = a.uint()
+    let .Some(o) = s.clients[ci].find(surface) else { return }
+    if o.kind != .Surface || layer > 3 {
+        s.clients[ci].fail(id, 0, "bad layer surface")
+        return
+    }
+    s.clients[ci].add(id, .LayerSurface, o.link)
+    if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+        s.clients[ci].surfaces[i].panel = .Some(Panel { object: id, layer })
+    }
+}
+
+priv fn Server.layer_surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: wire.Args) {
+    if opcode == 7 {
+        s.unmap(ci, o.link)
+        if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+            s.clients[ci].surfaces[i].panel = .None
+            s.clients[ci].surfaces[i].configured = false
+        }
+        s.clients[ci].remove(o.id)
+        return
+    }
+    let .Some(i) = s.clients[ci].surface_at(o.link) else { return }
+    let .Some(panel) = s.clients[ci].surfaces[i].panel else { return }
+    let next = panel
+    if opcode == 0 {
+        next.w = a.uint().cast_signed()
+        next.h = a.uint().cast_signed()
+    }
+    if opcode == 1 { next.anchor = a.uint() }
+    if opcode == 2 { next.zone = a.int() }
+    if opcode == 4 { next.keyboard = a.uint() }
+    s.clients[ci].surfaces[i].panel = .Some(next)
+}
+
+/// One side of the output for a panel of this length: stretched or centred unless anchored.
+priv fn along(anchored_low: bool, anchored_high: bool, length: i32, whole: i32) -> i32 {
+    if anchored_low && !anchored_high { return 0 }
+    if anchored_high && !anchored_low { return whole - length }
+    (whole - length) / 2
+}
+
+fn Server.recommit_panel(mut s: Server, ci: u64, i: u64) {
+    if s.clients[ci].surfaces[i].panel is Option.Some(panel) { s.commit_panel(ci, i, panel) }
+}
+
+priv fn Server.commit_panel(mut s: Server, ci: u64, i: u64, panel: Panel) {
+    let top = (panel.anchor & 1) != 0
+    let bottom = (panel.anchor & 2) != 0
+    let left = (panel.anchor & 4) != 0
+    let right = (panel.anchor & 8) != 0
+    if !s.clients[ci].surfaces[i].configured {
+        // A size of 0 asks to span the output between two anchors.
+        let w = if panel.w > 0 { panel.w } else { s.width }
+        let h = if panel.h > 0 { panel.h } else { s.height }
+        let words: [u32; 3] = [s.tick_serial(), w.cast_unsigned(), h.cast_unsigned()]
+        s.clients[ci].event(panel.object, 0, words)
+        s.clients[ci].surfaces[i].configured = true
+        return
+    }
+    if s.clients[ci].surfaces[i].image.is_none() { return }
+    // A panel that claims no room of its own keeps out of the others' room.
+    let room = if panel.zone == 0 { s.free } else { policy.Rect { w: s.width, h: s.height } }
+    s.clients[ci].surfaces[i].x = room.x + along(left, right, s.clients[ci].surfaces[i].w, room.w)
+    s.clients[ci].surfaces[i].y = room.y + along(top, bottom, s.clients[ci].surfaces[i].h, room.h)
+    if !s.clients[ci].surfaces[i].mapped {
+        s.clients[ci].surfaces[i].mapped = true
+        s.fit_area()
+    }
+}
+
+/// Gives the window policy what the panels leave free.
+fn Server.fit_area(mut s: Server) {
+    let x = 0i32
+    let y = 0i32
+    let w = s.width
+    let h = s.height
+    for c in s.clients {
+        for surface in c.surfaces {
+            if !surface.mapped { continue }
+            let .Some(panel) = surface.panel else { continue }
+            if panel.zone <= 0 { continue }
+            let zone = if panel.zone > s.height { s.height } else { panel.zone }
+            let edges = panel.anchor
+            // A zone counts on an edge the panel is against and does not also oppose.
+            if (edges & 3) == 1 { y += zone; h -= zone }
+            else if (edges & 3) == 2 { h -= zone }
+            else if (edges & 12) == 4 { x += zone; w -= zone }
+            else if (edges & 12) == 8 { w -= zone }
+        }
+    }
+    s.free = policy.Rect { x, y, w, h }
+    s.desk.set_area(s.free)
+}
+
+priv fn Server.draw_panels(mut s: Server, above: bool) needs { linux.Libc } {
+    for layer in 0..4u32 {
+        if (layer >= 2) != above { continue }
+        for c in s.clients {
+            for surface in c.surfaces {
+                let .Some(panel) = surface.panel else { continue }
+                if surface.mapped && panel.layer == layer { paint(mut s.screen, c, surface.key, surface.x, surface.y, 0) }
+            }
+        }
+    }
+}
+
+/// Draws every window, bottom to top, each with its subsurfaces.
+pub fn Server.compose(mut s: Server) needs { linux.Libc } {
+    s.screen.fill(0, 0, s.width, s.height, BACKGROUND)
+    s.draw_panels(false)
+    if s.desk.overview {
+        s.draw_overview()
+    } else {
+        for w in s.desk.shown() {
+            for c in s.clients {
+                let .Some(i) = c.surface_at(w.id) else { continue }
+                let at = c.surfaces[i]
+                paint(mut s.screen, c, w.id, at.x - at.geometry.x, at.y - at.geometry.y, 0)
+            }
+        }
+    }
+    s.draw_panels(true)
+    if s.desk.switching is .Some(_) { s.draw_switcher() }
+    for key in s.popups.clone() {
+        let (x, y): (i32, i32) = s.origin(key)
+        for c in s.clients {
+            let .Some(i) = c.surface_at(key) else { continue }
+            paint(mut s.screen, c, key, x - c.surfaces[i].geometry.x, y - c.surfaces[i].geometry.y, 0)
+        }
+    }
+}
+
+/// A surface and its subsurfaces onto `target`.
+fn paint(mut target: canvas.Image, c: Client, key: u64, x: i32, y: i32, depth: u32) {
+    if depth > 16 { return }
+    for surface in c.surfaces {
+        if surface.key == key && !surface.image.is_none() { target.blend(surface.image, x, y) }
+    }
+    for child in c.surfaces {
+        if child.parent == key { paint(mut target, c, child.key, x + child.dx, y + child.dy, depth + 1) }
+    }
+}
+
+/// Tells clients their last frame was shown, so they can draw the next.
+pub fn Server.frame_done(mut s: Server, time: u32) {
+    for ci in 0..s.clients.len() {
+        for i in 0..s.clients[ci].surfaces.len() {
+            let due: Vec<u32> = Vec.new()
+            for f in s.clients[ci].surfaces[i].frames { due.push(f) }
+            s.clients[ci].surfaces[i].frames = Vec.new()
+            for callback in due { s.clients[ci].done(callback, time) }
+        }
+    }
+}
+
+/// Frees everything a client that has gone away left behind.
+pub fn Server.drop_client(mut s: Server, ci: u64) needs { linux.Libc } {
+    let uid = s.clients[ci].uid
+    let held_clipboard = if s.selection is .Some(chosen) { chosen.client == uid } else { false }
+    let keys: Vec<u64> = Vec.new()
+    for surface in s.clients[ci].surfaces { keys.push(surface.key) }
+    for key in keys {
+        s.unmap(ci, key)
+        s.drop_surface(ci, key)
+    }
+    for p in s.clients[ci].pools { linux.close(p.fd) }
+    for fd in s.clients[ci].fds { linux.close(fd) }
+    linux.close(s.clients[ci].fd)
+    let kept: Vec<Client> = Vec.new()
+    let n = 0u64
+    for c in move std.mem.take(mut s.clients) {
+        if n != ci { kept.push(c) }
+        n += 1
+    }
+    s.clients = kept
+    if held_clipboard {
+        s.selection = .None
+        if s.focus_client() is .Some(focused) { s.offer_selection(focused) }
+    }
+}

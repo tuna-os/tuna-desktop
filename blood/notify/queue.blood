@@ -1,0 +1,139 @@
+/// Which notifications are waiting, and for how long each is shown. The newest is on screen.
+namespace notify
+
+/// A button on a notification: what is sent back, and what it says.
+pub struct Action { key: str, label: str }
+
+pub struct Note {
+    id: u32
+    app: str
+    summary: str
+    body: str
+    actions: Vec<Action>
+    /// When it goes away, in milliseconds on our clock; 0 to stay until closed.
+    until: u64 = 0
+}
+
+/// A notification that left the screen unanswered, kept for the calendar's list.
+pub struct Past { app: str, summary: str, body: str }
+
+pub struct Queue {
+    notes: Vec<Note>
+    /// The newest is last.
+    history: Vec<Past>
+    /// Do Not Disturb: only urgent ones are shown, the rest go straight to the history.
+    quiet: bool = false
+    last: u32 = 0
+}
+
+pub const SHOW_MS: u64 = 5000
+const MOST: u64 = 20
+
+pub fn Queue.new() -> Queue { Queue { notes: Vec.new(), history: Vec.new() } }
+
+priv fn Queue.remember(mut q: Queue, n: Note) {
+    q.history.push(Past { app: n.app.clone(), summary: n.summary.clone(), body: n.body.clone() })
+    q.trim()
+}
+
+/// Keeps the history to its newest.
+priv fn Queue.trim(mut q: Queue) {
+    if q.history.len() <= MOST { return }
+    let kept: Vec<Past> = Vec.new()
+    let skip = q.history.len() - MOST
+    let i = 0u64
+    for p in move std.mem.take(mut q.history) {
+        if i >= skip { kept.push(p) }
+        i += 1
+    }
+    q.history = kept
+}
+
+priv fn Queue.without(mut q: Queue, id: u32) -> bool {
+    let kept: Vec<Note> = Vec.new()
+    let found = false
+    for n in move std.mem.take(mut q.notes) {
+        if n.id == id { found = true } else { kept.push(n) }
+    }
+    q.notes = kept
+    found
+}
+
+/// Takes a notification in and answers its id. `replaces` keeps the id of one still there.
+/// `timeout` is the caller's: -1 for the usual time, 0 to stay.
+pub fn Queue.add(mut q: Queue, replaces: u32, move note: Note, timeout: i32, urgent: bool, now: u64) -> u32 {
+    let id = if replaces != 0 && q.without(replaces) {
+        replaces
+    } else {
+        q.last += 1
+        q.last
+    }
+    note.id = id
+    if q.quiet && !urgent {
+        q.remember(note)
+        return id
+    }
+    note.until = if urgent || timeout == 0 { 0 } else if timeout < 0 { now + SHOW_MS } else { now + timeout.cast_unsigned().to_u64() }
+    q.notes.push(note)
+    while q.notes.len() > MOST { q.without(q.notes[0].id) }
+    id
+}
+
+/// Removes one; false when it was not there.
+pub fn Queue.close(mut q: Queue, id: u32) -> bool { q.without(id) }
+
+/// Removes those whose time has passed, and answers their ids.
+pub fn Queue.expire(mut q: Queue, now: u64) -> Vec<u32> {
+    let gone: Vec<u32> = Vec.new()
+    for i in 0..q.notes.len() {
+        if q.notes[i].until == 0 || now < q.notes[i].until { continue }
+        gone.push(q.notes[i].id)
+        let past = Past { app: q.notes[i].app.clone(), summary: q.notes[i].summary.clone(), body: q.notes[i].body.clone() }
+        q.history.push(past)
+    }
+    q.trim()
+    for id in gone { q.without(id) }
+    gone
+}
+
+/// The one to show: its place, or none.
+pub fn Queue.top(q: Queue) -> Option<u64> {
+    if q.notes.len() == 0 { .None } else { .Some(q.notes.len() - 1) }
+}
+
+/// Bodies may carry a little markup, which is not drawn: tags go, and the five entities are read.
+pub fn plain(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<u8> = Vec.new()
+    let i = 0u64
+    while i < bytes.len() {
+        if bytes[i] == '<' {
+            while i < bytes.len() && bytes[i] != '>' { i += 1 }
+            i += 1
+            continue
+        }
+        if bytes[i] == '&' {
+            let end = i + 1
+            while end < bytes.len() && end < i + 7 && bytes[end] != ';' { end += 1 }
+            if end < bytes.len() && bytes[end] == ';' {
+                let name = std.text.from_utf8_lossy(bytes.view_of()[i + 1..end])
+                let found: u8 = match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    _ => 0,
+                }
+                if found != 0 {
+                    out.push(found)
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        out.push(if bytes[i] == '\n' { ' ' } else { bytes[i] })
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

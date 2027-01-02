@@ -1,0 +1,187 @@
+/// A 32-point top bar: Activities on the left, the clock in the middle, the battery on the right.
+///
+/// `tuna-blood-bar [--shot FILE.ppm]`
+namespace bar
+
+const HEIGHT: i32 = 32
+const WIDTH: i32 = 1280
+/// How often the battery is asked for, in seconds.
+const BATTERY_EVERY: u64 = 10
+
+pub struct Bar {
+    pub clock: str
+    /// Percent, or -1 for no battery.
+    pub battery: i32
+    pub overview: bool = false
+}
+
+/// `HH:MM` from a civil time.
+pub fn clock_text(hour: u64, minute: u64) -> str {
+    let h = if hour < 10 { "0$hour" } else { "$hour" }
+    let m = if minute < 10 { "0$minute" } else { "$minute" }
+    "$h:$m"
+}
+
+priv fn now_text() -> str needs { std.sys.Clock } {
+    let local = std.time.local(std.sys.Clock.wall()) catch { _ => { return "--:--" } }
+    clock_text(local.time.hour.to_u64(), local.time.minute.to_u64())
+}
+
+/// The percentage in a reply to `Properties.Get`, which is a variant holding a double.
+priv fn percent_in(reply: dbus.Message) -> i32 {
+    if reply.body.len() == 0 { return -1 }
+    match reply.body[0] {
+        .Variant(inner) => match inner.view() {
+            .Double(d) => (d + 0.5).to_i32(),
+            _ => -1,
+        },
+        _ => -1,
+    }
+}
+
+/// UPower's battery on the system bus, or -1.
+priv fn battery() -> i32 needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let address = std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? "unix:path=/run/dbus/system_bus_socket"
+    try {
+        let bus = dbus.Connection.open(address)?
+        let arguments: Vec<dbus.Value> = Vec.new()
+        arguments.push(.Str("org.freedesktop.UPower.Device"))
+        arguments.push(.Str("Percentage"))
+        let ask = dbus.Message.call("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.DBus.Properties", "Get", move arguments)
+        let percent = try {
+            percent_in(bus.call(move ask)?)
+        } catch {
+            std.sys.IoError { .. } => -1,
+            dbus.Bad { .. } => -1,
+        }
+        bus.close()
+        percent
+    } catch {
+        std.sys.IoError { .. } => -1,
+        dbus.Bad { .. } => -1,
+    }
+}
+
+/// Tells the compositor to show or hide the overview, over its control socket.
+priv fn toggle_overview() needs { linux.Libc, std.sys.Env } {
+    let path = std.sys.Env.var("TUNA_BLOOD_SOCK") ?? ""
+    if path == "" { return }
+    let fd = linux.connect(path)
+    if fd < 0 { return }
+    let _ = linux.send(fd, std.bytes.of_str("1").view_of())
+    linux.close(fd)
+}
+
+pub fn draw(s: Bar, mut ui: adwaita.Ui) {
+    let look = adwaita.Look.new(true, .Blue)
+    let ground = canvas.rgb(0x131315)
+    ui.begin(look, ground)
+    let w = ui.picture.w
+    let button = adwaita.Area { x: 4, y: 2, w: ui.text_width("Activities", adwaita.BODY, true) + 24, h: HEIGHT - 4 }
+    let fill = ui.state_colour("activities", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(button.x, button.y, button.w, button.h, 14, fill)
+    ui.text_centred("Activities", button, adwaita.BODY, true, look.fg)
+    ui.hit("activities", button)
+    let apps = adwaita.Area { x: button.x + button.w + 4, y: 2, w: ui.text_width("Apps", adwaita.BODY, true) + 24, h: HEIGHT - 4 }
+    let lit = ui.state_colour("apps", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(apps.x, apps.y, apps.w, apps.h, 14, lit)
+    ui.text_centred("Apps", apps, adwaita.BODY, true, look.fg)
+    ui.hit("apps", apps)
+    // The clock opens the calendar.
+    let cw = ui.text_width(s.clock, adwaita.BODY, true) + 24
+    let middle = adwaita.Area { x: (w - cw) / 2, y: 2, w: cw, h: HEIGHT - 4 }
+    let shade = ui.state_colour("clock", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(middle.x, middle.y, middle.w, middle.h, 14, shade)
+    ui.text_centred(s.clock, adwaita.Area { x: 0, y: 0, w, h: HEIGHT }, adwaita.BODY, true, look.fg)
+    ui.hit("clock", middle)
+    // The right end opens quick settings.
+    let level = if s.battery < 0 { "Menu" } else { "battery ${s.battery}%" }
+    let sw = ui.text_width(level, adwaita.BODY, false) + 24
+    let system = adwaita.Area { x: w - sw - 4, y: 2, w: sw, h: HEIGHT - 4 }
+    let dim = ui.state_colour("system", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(system.x, system.y, system.w, system.h, 14, dim)
+    ui.text_centred(level, system, adwaita.BODY, false, look.fg)
+    ui.hit("system", system)
+}
+
+/// Keeps the panel up until the compositor closes it.
+priv fn serve(mut s: Bar, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let panel = client.Client.open(.Panel { layer: 2, anchor: 13, zone: HEIGHT, name: "tuna-bar", keyboard: false }, WIDTH, HEIGHT)
+    if panel.failed != "" {
+        std.sys.Stdio.eprintln(panel.failed)
+        return 2
+    }
+    let dirty = true
+    let asked: u64 = 0
+    let closed = false
+    while !closed && panel.failed == "" {
+        let clock = now_text()
+        if clock != s.clock {
+            s.clock = clock
+            dirty = true
+        }
+        let now = linux.millis()
+        if asked == 0 || now - asked >= BATTERY_EVERY * 1000 {
+            asked = now
+            let level = battery()
+            if level != s.battery {
+                s.battery = level
+                dirty = true
+            }
+        }
+        if dirty {
+            ui.resize(panel.w, panel.h)
+            draw(s, mut ui)
+            dirty = !panel.present(ui.picture)
+        }
+        for event in panel.wait(if dirty { 5 } else { 1000 }) {
+            match event {
+                .Resize { .. } => dirty = true,
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
+                .Leave => { ui.leave(); dirty = true }
+                .Press { button } => { if button == 272 { ui.press(); dirty = true } }
+                .Release { button } => {
+                    let clicked = if button == 272 { ui.release() } else { "" }
+                    if clicked == "activities" {
+                        s.overview = !s.overview
+                        toggle_overview()
+                    }
+                    let display = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+                    if clicked == "apps" { linux.spawn("tuna-blood-launcher", display) }
+                    if clicked == "clock" { linux.spawn("tuna-blood-menu calendar", display) }
+                    if clicked == "system" { linux.spawn("tuna-blood-menu quick", display) }
+                    dirty = true
+                }
+                .Close => closed = true,
+                .Scroll { .. } => (),
+                .Key { .. } => (),
+                .Unfocus => (),
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux.Libc } {
+        let args = std.os.args()
+        let shot = ""
+        for i in 0..args.len() { if args[i] == "--shot" && i + 1 < args.len() { shot = args[i + 1].clone() } }
+        let .Some(ui) = adwaita.Ui.new(WIDTH, HEIGHT, adwaita.Look.new(true, .Blue)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        let state = Bar { clock: "--:--", battery: -1 }
+        if shot != "" {
+            state.clock = now_text()
+            state.battery = battery()
+            draw(state, mut ui)
+            let written = try {
+                std.sys.Fs.write_atomic(shot, ui.picture.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            return if written { 0 } else { 11 }
+        }
+        serve(mut state, mut ui)
+    }
+}

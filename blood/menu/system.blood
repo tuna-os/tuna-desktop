@@ -1,0 +1,156 @@
+/// What quick settings shows and changes. Each control is left out when the machine lacks it.
+namespace menu
+
+const UPOWER_PROFILES: str = "org.freedesktop.UPower.PowerProfiles"
+const PROFILES_PATH: str = "/org/freedesktop/UPower/PowerProfiles"
+const NOTIFY: str = "org.freedesktop.Notifications"
+const NOTIFY_PATH: str = "/org/freedesktop/Notifications"
+const NOTIFY_OURS: str = "org.tuna.blood.Notifications"
+
+/// What a shell line prints, through a file of our own.
+priv fn output(command: str) -> Vec<u8> needs { linux.Libc, std.sys.Env, std.sys.Fs } {
+    let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if dir == "" { return Vec.new() }
+    let file = "$dir/tuna-blood-menu.out"
+    if linux.run("$command > '$file' 2>/dev/null") != 0 { return Vec.new() }
+    try { std.sys.Fs.read(file)? } catch { std.sys.IoError { .. } => Vec.new(), }
+}
+
+/// The volume and whether it is muted, from PipeWire's `wpctl`.
+pub fn volume() -> Option<(i32, bool)> needs { linux.Libc, std.sys.Env, std.sys.Fs } {
+    parse_volume(output("wpctl get-volume @DEFAULT_AUDIO_SINK@").view_of())
+}
+
+pub fn set_volume(percent: i32) needs { linux.Libc } {
+    let _ = linux.run("wpctl set-volume @DEFAULT_AUDIO_SINK@ $percent% >/dev/null 2>&1")
+}
+
+/// A screen backlight: its name under `/sys/class/backlight`, and how bright in percent.
+pub struct Backlight { name: str, most: u32, percent: i32 }
+
+pub fn backlight() -> Option<Backlight> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list("/sys/class/backlight")? } catch { std.sys.IoError { .. } => Vec.new(), }
+    for entry in entries {
+        let folder = "/sys/class/backlight/${entry.name}"
+        let most = try { parse_number(std.sys.Fs.read("$folder/max_brightness")?.view_of()) } catch { std.sys.IoError { .. } => 0u32, }
+        let now = try { parse_number(std.sys.Fs.read("$folder/brightness")?.view_of()) } catch { std.sys.IoError { .. } => 0u32, }
+        if most == 0 { continue }
+        return .Some(Backlight { name: entry.name.clone(), most, percent: ((now.to_u64() * 100 + most.to_u64() / 2) / most.to_u64()).to_u32().cast_signed() })
+    }
+    .None
+}
+
+/// Whether GNOME's `color-scheme` asks for dark, or none when there is no `gsettings`.
+pub fn dark() -> Option<bool> needs { linux.Libc, std.sys.Env, std.sys.Fs } {
+    let said = output("gsettings get org.gnome.desktop.interface color-scheme")
+    if said.len() == 0 { return .None }
+    let text = std.text.from_utf8_lossy(said.view_of())
+    let found = false
+    let bytes = std.bytes.of_str(text)
+    let word = std.bytes.of_str("prefer-dark")
+    for at in 0..bytes.len() {
+        if at + word.len() > bytes.len() { break }
+        let same = true
+        for i in 0..word.len() { if bytes[at + i] != word[i] { same = false } }
+        if same { found = true }
+    }
+    .Some(found)
+}
+
+pub fn set_dark(on: bool) needs { linux.Libc } {
+    let value = if on { "prefer-dark" } else { "default" }
+    let _ = linux.run("gsettings set org.gnome.desktop.interface color-scheme $value >/dev/null 2>&1")
+}
+
+priv fn address(system: bool) -> str needs { std.sys.Env } {
+    if system { std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? "unix:path=/run/dbus/system_bus_socket" }
+    else { std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "" }
+}
+
+/// One method call and its answer, on a connection of its own. `.None` on any failure.
+priv fn call(system: bool, move m: dbus.Message) -> Option<dbus.Message> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    try {
+        let bus = dbus.Connection.open(address(system))?
+        let answer = try {
+            let got = bus.call(move m)?
+            if got.kind == dbus.RETURN { Option<dbus.Message>.Some(got) } else { Option<dbus.Message>.None }
+        } catch {
+            std.sys.IoError { .. } => Option<dbus.Message>.None,
+            dbus.Bad { .. } => Option<dbus.Message>.None,
+        }
+        bus.close()
+        answer
+    } catch {
+        std.sys.IoError { .. } => .None,
+        dbus.Bad { .. } => .None,
+    }
+}
+
+/// Sets the brightness through logind, which lets the user at the screen do it.
+pub fn set_brightness(light: Backlight, percent: i32) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    // Never all the way to black.
+    let wanted = if percent < 5 { 5 } else if percent > 100 { 100 } else { percent }
+    let value = (light.most.to_u64() * wanted.cast_unsigned().to_u64() / 100).to_u32()
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Str("backlight"))
+    body.push(.Str(light.name.clone()))
+    body.push(.Uint32(value))
+    let _ = call(true, dbus.Message.call("org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetBrightness", move body))
+}
+
+/// The active power profile, such as `balanced`, or empty when there is no such service.
+pub fn profile() -> str needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Str(UPOWER_PROFILES))
+    body.push(.Str("ActiveProfile"))
+    let answer = call(true, dbus.Message.call(UPOWER_PROFILES, PROFILES_PATH, "org.freedesktop.DBus.Properties", "Get", move body))
+    let .Some(m) = answer else { return "" }
+    if m.body.len() == 0 { return "" }
+    m.body[0].as_str()
+}
+
+pub fn set_profile(name: str) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Str(UPOWER_PROFILES))
+    body.push(.Str("ActiveProfile"))
+    body.push(.Variant(Box.new(dbus.Value.Str(name.clone()))))
+    let _ = call(true, dbus.Message.call(UPOWER_PROFILES, PROFILES_PATH, "org.freedesktop.DBus.Properties", "Set", move body))
+}
+
+priv fn ours(member: str, move body: Vec<dbus.Value>) -> Option<dbus.Message> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    call(false, dbus.Message.call(NOTIFY, NOTIFY_PATH, NOTIFY_OURS, member, move body))
+}
+
+/// A past notification, as the daemon keeps it.
+pub struct Entry { app: str, summary: str, body: str }
+
+/// The daemon's list, newest first. Empty when our daemon is not the one running.
+pub fn history() -> Vec<Entry> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let out: Vec<Entry> = Vec.new()
+    let .Some(m) = ours("History", Vec.new()) else { return out }
+    if m.body.len() == 0 { return out }
+    let .Array { items, .. } = m.body[0] else { return out }
+    for item in items {
+        let .Struct(fields) = item else { continue }
+        if fields.len() != 3 { continue }
+        out.push(Entry { app: fields[0].as_str(), summary: fields[1].as_str(), body: fields[2].as_str() })
+    }
+    out
+}
+
+pub fn clear_history() needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let _ = ours("Clear", Vec.new())
+}
+
+/// Do Not Disturb, or none when our notification daemon is not running.
+pub fn quiet() -> Option<bool> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let .Some(m) = ours("Quiet", Vec.new()) else { return .None }
+    if m.body.len() == 0 { return .None }
+    match m.body[0] { .Bool(on) => .Some(on), _ => .None }
+}
+
+pub fn set_quiet(on: bool) needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Bool(on))
+    let _ = ours("SetQuiet", move body)
+}
