@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOTE-TOUCH, V-REMOVABLE-MEDIA,
+V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENSHOT-MULTI, V-CAPTURE-SCREENSHOT-POINTER, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-SETTINGS-APPS, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOTE-TOUCH, V-REMOTE-CLIPBOARD, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -246,6 +246,13 @@ SHIFT_L, KEYSYM_TYPED, REAL_TYPED = 0xffe1, [[0x61, 0], [0x21, 1]], [0x63, 0]
 TOUCH_CASES = ("granted", "touches", "closed-refuses")
 TOUCH_CALLS = ("NotifyTouchDown", "NotifyTouchMotion", "NotifyTouchUp")
 TOUCH_MOVE, TOUCH_SETTLE = 40, 1
+
+# V-REMOTE-CLIPBOARD: its cases in order; the Clipboard calls a closed session's
+# caller tries, the one text type both sides use, and the text the caller offers
+# (tuna-vm-app-integration CLIPBOARD_TEXT), formatted with the caller's key.
+CLIPBOARD_CASES = ("granted", "remote-to-local", "local-to-remote", "closed-refuses")
+CLIPBOARD_CALLS = ("SetSelection", "SelectionRead", "SelectionWrite", "SelectionWriteDone")
+CLIPBOARD_MIME, CLIPBOARD_TEXT = "text/plain;charset=utf-8", "tuna-vm remote clipboard {}"
 
 
 # V-CLOUDDRIVE-MOUNT: sample files served by the guest GOA/WebDAV stand-in
@@ -3980,6 +3987,127 @@ class Lane:
         self.remote_focus_click(shared)
         return []
 
+    # ---- V-REMOTE-CLIPBOARD ---------------------------------------------
+    def run_remote_clipboard(self):
+        """A consented RemoteDesktop session's clipboard hands text to a real
+        GTK 4 window and takes the window's text, and its closed session is
+        refused and leaves the window's clipboard alone."""
+        return self.run_lock_cases("remote-clipboard", CLIPBOARD_CASES, (
+            self.clipboard_granted, self.clipboard_to_local, self.clipboard_to_remote,
+            self.clipboard_closed_refuses), cleanup_with=self.clipboard_cleanup)
+
+    def clipboard_cleanup(self, shared):
+        failures = self.capture_cleanup(shared)
+        if shared.get("app"):
+            try:
+                self.app("app-x11-app-stop", "wayland", shared["key"])
+            except (RuntimeError, OSError) as error:
+                failures.append(f"cleanup: {error}")
+        return failures
+
+    def clipboard_window(self, shared):
+        """The test window's state: its copy, its pastes, and the focus."""
+        return self.app("app-x11-app-state", "wayland", shared["key"])
+
+    def clipboard_focus(self, shared):
+        """A real click gives the window the focus the consent dialog took."""
+        def focused():
+            value = self.clipboard_window(shared)
+            return value if value["window"] and value["scene"]["focused"] == value["window"]["id"] else None
+        value = focused()
+        if value is None:
+            self.qmp.click(*(int(v) for v in center(self.clipboard_window(shared)["window"]["rect"])))
+            value = wait_for(focused, 10, "a real click never focused the test window")
+        return value["client"]
+
+    def clipboard_paste(self, shared, detail, key):
+        """A real `v` in the focused window: what it pasted."""
+        pasted = len(self.clipboard_focus(shared)["pasted"])
+        self.qmp.keys("v")
+        try:
+            wait_for(lambda: len(self.clipboard_window(shared)["client"]["pasted"]) > pasted, 15, "")
+        except AppError:
+            return None
+        detail[key] = self.clipboard_window(shared)["client"]["pasted"][pasted:]
+        return detail[key]
+
+    def clipboard_granted(self, shared, detail):
+        rows = detail["identity"] = self.app("app-screencast-identity")
+        problems = remote_identity_problems(rows)
+        if problems:
+            return problems
+        shared["app"] = True
+        detail["window"] = self.app("app-x11-app-start", "wayland", shared["key"], timeout=60)["window"]
+        answer = self.remote_request(shared, detail, "granted", self.remote_allow,
+                                     "app-screencast-clipboard", "remote-clipboard")
+        if (answer["response"], answer["devices"], answer.get("clipboard_enabled")) != (0, 1, True):
+            return [f"Start answered {answer['response']} with devices {answer['devices']} and clipboard_enabled "
+                    f"{answer.get('clipboard_enabled')}, not 0 with 1 and true"]
+        wait_for(lambda: self.capture_state(shared)["stage"] == "injecting", 20, "the clipboard caller never got ready")
+        return []
+
+    def clipboard_to_local(self, shared, detail):
+        text = CLIPBOARD_TEXT.format(shared["client"])
+        self.clipboard_focus(shared)
+        attempt = detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        if attempt["offer"] != {"SetSelection": None}:
+            return [f"the portal refused SetSelection of a granted session: {attempt['offer']}"]
+        pasted = self.clipboard_paste(shared, detail, "pasted")
+        try:  # the caller ends the transfer after the window has its text
+            wait_for(lambda: self.capture_state(shared)["served"], 10, "")
+        except AppError:
+            pass  # judged below
+        state = detail["state"] = self.capture_state(shared)
+        if pasted is None:
+            return [f"the window's paste of the session's selection never finished: {state['transfers']}"]
+        problems = []
+        if pasted != [text]:
+            problems.append(f"the window pasted {pasted}, not the session's {text!r}")
+        served = [(row["mime"], row["ok"], row["error"]) for row in state["served"]]
+        if not state["transfers"] or served != [(CLIPBOARD_MIME, True, None)]:
+            problems.append(f"SelectionTransfer, SelectionWrite and SelectionWriteDone ended as {served} "
+                            f"for the transfers {state['transfers']}")
+        return problems
+
+    def clipboard_to_remote(self, shared, detail):
+        self.clipboard_focus(shared)
+        before = self.capture_state(shared)["owners"]
+        copied = self.clipboard_window(shared)["client"]["copied"]
+        self.qmp.keys("c")
+        text = wait_for(lambda: (lambda c: c if c != copied else None)(self.clipboard_window(shared)["client"]["copied"]),
+                        10, "a real key never made the window copy")
+        detail["copied"] = text
+        try:
+            detail["owner"] = wait_for(lambda: (lambda o: o[-1] if len(o) > len(before) else None)(
+                self.capture_state(shared)["owners"]), 15, "")
+        except AppError:
+            return ["the session was never told of the window's selection (SelectionOwnerChanged)"]
+        problems = []
+        if detail["owner"]["session_is_owner"] is not False or CLIPBOARD_MIME not in detail["owner"]["mime_types"]:
+            problems.append(f"SelectionOwnerChanged said {detail['owner']}, not another owner with {CLIPBOARD_MIME}")
+        read = detail["attempt"] = self.app("app-screencast-read", shared["client"])["read"]
+        if read["SelectionRead"] is not None or read["text"] != text:
+            problems.append(f"SelectionRead returned {read}, not the window's {text!r}")
+        return problems
+
+    def clipboard_closed_refuses(self, shared, detail):
+        copied = self.clipboard_window(shared)["client"]["copied"]
+        before = detail["before"] = self.capture_state(shared)
+        self.app("app-screencast-close-session", shared["client"])
+        answers = detail["attempt"] = self.app("app-screencast-probe", shared["client"])["probe"]
+        problems = []
+        live = unrefused(answers, CLIPBOARD_CALLS)
+        if live:
+            problems.append(f"the portal did not refuse {', '.join(live)} after Close: {answers}")
+        pasted = self.clipboard_paste(shared, detail, "pasted")
+        after = detail["after"] = self.capture_state(shared)
+        if after["transfers"] != before["transfers"]:
+            problems.append(f"the compositor asked a closed session for data: {after['transfers']}")
+        # The window's own text is still what it pastes, so the calls changed nothing.
+        if pasted != [copied]:
+            problems.append(f"the window pasted {pasted} after Close, not its own {copied!r}")
+        return problems
+
     # ---- a portal service's own dialog ----------------------------------
     def only_window(self, app_id):
         """(scene, window) for the app's one mapped window, else None."""
@@ -5591,12 +5719,22 @@ class Lane:
                     record["tree"] = self.settings_apps_banner_shown(title)
                     self.frame("settings-apps-notification.png")
                 else:
-                    # A refusal by the portal is enforcement too; the shell must show nothing either way.
+                    # A refusal by the portal is enforcement too, but only one of AddNotification itself:
+                    # a failed connection or an unreadable reply says nothing about the store.
+                    if reply.get("event") == "refused" and reply.get("stage") != "AddNotification":
+                        raise AppError(f"AddNotification was not answered by the portal: {reply}")
+                    if reply.get("event") not in ("notify", "refused"):
+                        raise AppError(f"AddNotification gave an unexpected answer: {reply}")
+                    # The shell must show nothing either way.
                     record["trees_read"] = self.settings_apps_banner_absent(title)
         finally:
             for ident in sent:
                 try:
-                    control.setdefault("removed", {})[ident] = self.app("app-settings-apps-unnotify", ident)
+                    removed = control.setdefault("removed", {})[ident] = self.app("app-settings-apps-unnotify", ident)
+                    if removed.get("event") != "unnotify" or removed.get("id") != ident:
+                        problems.append(f"RemoveNotification {ident} was not done: {removed}")
+                    elif removed.get("sandboxed") is not True:
+                        problems.append(f"RemoveNotification {ident} was not called from inside a Flatpak sandbox")
                 except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
                     problems.append(f"RemoveNotification {ident}: {type(error).__name__}: {error}")
             try:
@@ -6715,7 +6853,7 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-CAST-PIXELS",
          "V-CAPTURE-CAST-MONITOR", "V-CAPTURE-SCREENSHOT", "V-CAPTURE-SCREENSHOT-MULTI", "V-CAPTURE-SCREENSHOT-POINTER",
          "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK", "V-REMOTE-KEYSYM", "V-REMOTE-TOUCH",
-         "V-GLOBAL-SHORTCUTS",
+         "V-REMOTE-CLIPBOARD", "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, DEFAULT_HANDLERS_GATE,
          "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
@@ -7009,6 +7147,15 @@ def run(qmp, connect, out, record, display_bus):
                "contact down, move it and lift it by NotifyTouch* on a test window, at the asked window positions "
                "and nothing else; once the session is closed the portal refuses every call and the window receives "
                "nothing, while a real click still reaches it (app-integration/remote-touch.json)")
+        clipboard = lane.run_remote_clipboard()
+        record("V-REMOTE-CLIPBOARD", not clipboard,
+               "; ".join(clipboard)[:900] if clipboard else
+               "a RemoteDesktop session that asked for the clipboard before Start and was given it with real keys in "
+               "the GNOME consent dialog offers text by SetSelection, which a real key pastes in a GTK 4 Wayland "
+               "window through SelectionTransfer, SelectionWrite and SelectionWriteDone; text the window copies with "
+               "a real key reaches the session as SelectionOwnerChanged (another owner) and SelectionRead returns "
+               "it exactly; once the session is closed the portal refuses every clipboard call and the window "
+               "still pastes its own text (app-integration/remote-clipboard.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else
