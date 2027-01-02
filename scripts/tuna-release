@@ -209,6 +209,8 @@ install -Dm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
 # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
 install -Dm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml \
     "$STAGE/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"
+install -Dm0644 share/switchblade/providers.d/tuna-desktop.toml \
+    "$STAGE/usr/share/switchblade/providers.d/tuna-desktop.toml"
 # Image construction adds Tuna to the pristine vendor GeoClue agent list
 # (dpkg backend); never changes live administrator policy or app consent.
 install -m0755 packaging/marlin/tuna-geoclue-agent-policy \
