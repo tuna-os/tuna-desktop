@@ -766,6 +766,57 @@ def switch_workspace(chord, index):
                        and (s.get("workspace_slide") or {}).get("in_flight") is None)
 
 
+def login_orca():
+    """Orca reads GDM's login screen by keys and does not say the password typed there."""
+    ask_to("Log Out…", "Log Out", "Log Out")
+    until("the session ends", lambda: "user" not in classes(), 60, 1)
+    until("GDM's login screen", lambda: "greeter" in classes(), 120, 1)
+    until("it is drawn", lambda: drawn(picture("greeter")), 90, 2)
+    time.sleep(5)
+    service = "org.gnome.Orca1.Service"
+
+    def running():
+        return service in greeter("busctl --user list --no-legend", check=False)
+
+    def reader():
+        return greeter("pgrep -x orca; true", check=False).strip()
+    if running():
+        raise Failed("Orca runs at the login screen before it is asked to")
+    uid = greeter("id -u").strip()
+    log = f"/run/user/{uid}/orca-greeter"
+    heard = lambda: guest.sh(f"cat {log} 2>/dev/null; true")
+    qmp.keys("meta_l", "alt", "s")
+    try:
+        until("Orca runs at the login screen", running, 60, 1)
+        time.sleep(5)
+        said = greeter(f"busctl --user call {service} /org/gnome/Orca1/Service/SpeechPresenter "
+                       "org.gnome.Orca1.SpeechPresenter SetLogFileForTesting ss "
+                       f"\"$(cat /run/user/{uid}/tuna-vm-orca-token)\" {log}")
+        if "b true" not in said:
+            raise Failed(f"Orca writes down nothing at the login screen: {said}")
+        walks(heard, "Not listed?", presses=12)
+        qmp.keys("ret")
+        until("Orca reads the question", lambda: "assword" in heard(), 20)
+        qmp.type_text(wrong)
+        time.sleep(2)
+        qmp.keys("ret")
+        until("Orca reads that it was wrong", lambda: any(word in heard() for word in ("ncorrect", "didn", "ailed")), 30)
+        qmp.keys("esc")
+        time.sleep(2)
+        everything = heard()
+        spoken = [json.dumps(json.loads(line)) for line in everything.splitlines()]
+        alone = [line for line in spoken if any(f'"{c}"' in line for c in set(right + wrong))]
+        if right in everything or wrong in everything or alone:
+            raise Failed(f"Orca said what was typed at the login screen: {len(alone)} letters")
+    finally:
+        (out / "orca-greeter.jsonl").write_text(heard(), encoding="utf-8")
+    qmp.keys("meta_l", "alt", "s")
+    until("Orca goes", lambda: not running(), 30, 1)
+    until("no Orca is left", lambda: not reader(), 30, 1)
+    log_in()
+    return f"{len(spoken)} things said at the login screen, nothing of what was typed; Orca stops on Super+Alt+S"
+
+
 def workspace_settings():
     desktop()
     try:
@@ -1009,19 +1060,20 @@ def passkey():
     return "a wrong PIN and an untouched key refused, PIN and touch taken by GDM and pam_u2f, the password works beside it"
 
 
+def greeter(line, **more):
+    """Runs a line in the login screen's own session."""
+    name = guest.sh("for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
+                    "[ $(loginctl show-session $s -p Class --value) = greeter ] && "
+                    "loginctl show-session $s -p Name --value; done; true").split()
+    if not name:
+        return ""
+    return guest.sh(f"u=$(id -u {name[0]}); setpriv --reuid $u --regid $(id -g {name[0]}) --clear-groups env "
+                    f"HOME=/run/user/$u XDG_RUNTIME_DIR=/run/user/$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus {line}",
+                    **more)
+
+
 def passkey_login():
     """From GDM's login screen with the key that passkey() added."""
-    def greeter(line, **more):
-        """Runs a line in the login screen's own session."""
-        name = guest.sh("for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do "
-                        "[ $(loginctl show-session $s -p Class --value) = greeter ] && "
-                        "loginctl show-session $s -p Name --value; done; true").split()
-        if not name:
-            return ""
-        return guest.sh(f"u=$(id -u {name[0]}); setpriv --reuid $u --regid $(id -g {name[0]}) --clear-groups env "
-                        f"HOME=/run/user/$u XDG_RUNTIME_DIR=/run/user/$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus {line}",
-                        **more)
-
     def shows(text):
         return text in greeter("/usr/libexec/runa-vm words", check=False)
 
@@ -1431,7 +1483,8 @@ STEPS = {
     reads_calendar: "V-RUNA-ORCA-CALENDAR", reads_search: "V-RUNA-ORCA-SEARCH",
     reads_switcher: "V-RUNA-ORCA-SWITCHER", reads_banner: "V-RUNA-ORCA-NOTIFY",
     reads_run_dialog: "V-RUNA-ORCA-DIALOG", reads_log_out: "V-RUNA-ORCA-LOGOUT",
-    reads_keyring: "V-RUNA-ORCA-KEYRING", workspace_settings: "V-RUNA-WORKSPACES-SETTINGS",
+    reads_keyring: "V-RUNA-ORCA-KEYRING", login_orca: "V-RUNA-LOGIN-ORCA",
+    workspace_settings: "V-RUNA-WORKSPACES-SETTINGS",
     apps_and_edges: "V-RUNA-MULTITASKING-SETTINGS-APPS-EDGES", screen_time: "V-RUNA-SCREEN-TIME", logs: "V-RUNA-NO-SECRETS", restart: "V-RUNA-RESTART",
     power_off: "V-RUNA-POWER-OFF",
 }

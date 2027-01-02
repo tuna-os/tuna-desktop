@@ -7,7 +7,11 @@
 # speech-consuming extension. The root lane probe reads the runtime copy. One
 # secret per login: a manager reload reuses it.
 set -eu
-[[ "$(id -un)" == tuna-test ]] || exit 0
+# The GDM greeter's users take it too, for the login-screen Orca gate.
+case "$(id -un)" in
+    tuna-test | gdm | gdm-greeter*) ;;
+    *) exit 0 ;;
+esac
 token="/run/user/$(id -u)/tuna-vm-orca-token"
 if [[ ! -s "$token" ]]; then
     umask 077
