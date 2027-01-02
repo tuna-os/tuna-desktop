@@ -11,6 +11,8 @@ pub struct Win {
     at: Rect
     /// Where it was before it was maximized. A width of 0 means it is not.
     saved: Rect = Rect {}
+    /// Which workspace it is on, from 0.
+    ws: u32 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -36,6 +38,8 @@ pub const KEY_Q: u32 = 0x71
 pub const KEY_E: u32 = 0x65
 pub const KEY_O: u32 = 0x6f
 pub const KEY_SPACE: u32 = 0x20
+pub const KEY_PAGE_UP: u32 = 0xff55
+pub const KEY_PAGE_DOWN: u32 = 0xff56
 pub const KEY_ISO_LEFT_TAB: u32 = 0xfe20
 
 /// Windows in stacking order: the last one is on top and has focus.
@@ -46,14 +50,75 @@ pub struct Desk {
     placed: u64
     /// While the window switcher is up: how far down from the top window the choice is.
     switching: Option<u64> = .None
+    /// The workspace on the screen.
+    current: u32 = 0
 }
 
 pub fn Desk.new() -> Desk {
     Desk { wins: Vec.new(), area: Rect { w: 1280, h: 800 }, overview: false, placed: 0 }
 }
 
+/// The top window of the workspace on the screen, or 0.
 pub fn Desk.focused(d: Desk) -> u64 {
-    if d.wins.len() == 0 { 0u64 } else { d.wins[d.wins.len() - 1].id }
+    let found = 0u64
+    for w in d.wins { if w.ws == d.current { found = w.id } }
+    found
+}
+
+/// The windows on the screen, bottom to top.
+pub fn Desk.shown(d: Desk) -> Vec<Win> {
+    let out: Vec<Win> = Vec.new()
+    for w in d.wins { if w.ws == d.current { out.push(w) } }
+    out
+}
+
+/// How many workspaces there are: those with windows, the one on screen, and an empty one after
+/// the last with windows.
+pub fn Desk.workspaces(d: Desk) -> u32 {
+    let past = 0u32
+    for w in d.wins { if w.ws + 1 > past { past = w.ws + 1 } }
+    let count = past + 1
+    if d.current + 1 > count { d.current + 1 } else { count }
+}
+
+/// Closes up empty workspaces, but never the one on screen.
+priv fn Desk.compact(mut d: Desk) {
+    let n = d.workspaces()
+    let next = 0u32
+    let current = d.current
+    let moved: Vec<u32> = Vec.new()
+    for ws in 0..n {
+        let used = false
+        for w in d.wins { if w.ws == ws { used = true } }
+        moved.push(next)
+        if used || ws == d.current {
+            if ws == d.current { current = next }
+            next += 1
+        }
+    }
+    for i in 0..d.wins.len() { d.wins[i].ws = moved[d.wins[i].ws.to_u64()] }
+    d.current = current
+}
+
+/// Shows another workspace. Its top window becomes the most recently used.
+pub fn Desk.switch_workspace(mut d: Desk, to: u32, mut out: Vec<Effect>) {
+    if to >= d.workspaces() || to == d.current { return }
+    d.current = to
+    d.compact()
+    d.switching = .None
+    let id = d.focused()
+    if id != 0 { d.activate(id, mut out) } else { out.push(Effect.Focus { id }) }
+}
+
+/// Takes the focused window one workspace back or on, and follows it.
+priv fn Desk.carry(mut d: Desk, back: bool, mut out: Vec<Effect>) {
+    let id = d.focused()
+    if id == 0 || (back && d.current == 0) { return }
+    let to = if back { d.current - 1 } else { d.current + 1 }
+    for i in 0..d.wins.len() { if d.wins[i].id == id { d.wins[i].ws = to } }
+    d.current = to
+    d.compact()
+    d.activate(id, mut out)
 }
 
 pub fn Desk.map(mut d: Desk, id: u64, w: i32, h: i32, mut out: Vec<Effect>) {
@@ -69,7 +134,7 @@ pub fn Desk.map(mut d: Desk, id: u64, w: i32, h: i32, mut out: Vec<Effect>) {
         h: height
     }
     let kept = Rect { x: if at.x < d.area.x { d.area.x } else { at.x }, y: if at.y < d.area.y { d.area.y } else { at.y }, w: at.w, h: at.h }
-    d.wins.push(Win { id, at: kept })
+    d.wins.push(Win { id, at: kept, ws: d.current })
     out.push(Effect.Place { id, at: kept })
     out.push(Effect.Focus { id })
     d.overview = false
@@ -79,6 +144,7 @@ pub fn Desk.unmap(mut d: Desk, id: u64, mut out: Vec<Effect>) {
     let kept: Vec<Win> = Vec.new()
     for w in d.wins { if w.id != id { kept.push(w) } }
     d.wins = kept
+    d.compact()
     out.push(Effect.Focus { id: d.focused() })
     if d.switching is .Some(choice) {
         d.switching = if d.wins.len() == 0 { .None } else { .Some(choice % d.wins.len()) }
@@ -95,6 +161,8 @@ pub fn Desk.activate(mut d: Desk, id: u64, mut out: Vec<Effect>) {
     if found is .Some(w) {
         kept.push(w)
         d.wins = kept
+        d.current = w.ws
+        d.compact()
         out.push(Effect.Focus { id })
     }
 }
@@ -166,7 +234,8 @@ pub fn Desk.chosen(d: Desk) -> u64 {
 priv fn Desk.step_switcher(mut d: Desk, back: bool) {
     let n = d.wins.len()
     if n == 0 { return }
-    let now = match d.switching { .Some(c) => c, .None => 0 }
+    // From an empty workspace the window used last is the first choice, not the one before it.
+    let now = match d.switching { .Some(c) => c, .None => if d.focused() == 0 && !back { n - 1 } else { 0 } }
     d.switching = .Some(if back { (now + n - 1) % n } else { (now + 1) % n })
 }
 
@@ -193,6 +262,13 @@ pub fn Desk.key(mut d: Desk, sym: u32, mods: u32, mut out: Vec<Effect>) -> bool 
         return true
     }
     if (mods & SUPER) == 0 { return false }
+    if sym == KEY_PAGE_UP || sym == KEY_PAGE_DOWN {
+        let back = sym == KEY_PAGE_UP
+        if (mods & SHIFT) != 0 { d.carry(back, mut out) }
+        else if !back { d.switch_workspace(d.current + 1, mut out) }
+        else if d.current > 0 { d.switch_workspace(d.current - 1, mut out) }
+        return true
+    }
     match sym {
         k if k == KEY_RETURN => { out.push(Effect.Terminal); true }
         k if k == KEY_SPACE => { out.push(Effect.Launcher); true }

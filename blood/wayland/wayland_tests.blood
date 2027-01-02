@@ -245,7 +245,11 @@ test "the overview leaves windows their size, and a click on one picks it" {
         let before = s.desk.wins[0].at
         s.control("1")
         assert s.desk.overview && s.clients[0].surfaces[0].x == before.x
-        let spot = s.spots()[0]
+        // The workspaces come first: one with the window, and an empty one.
+        let spots = s.spots()
+        assert spots.len() == 4 && spots[1].target == Target.Workspace(1)
+        let spot = spots[2]
+        assert spot.target == Target.Window(s.desk.focused())
         s.control("move ${spot.at.x + spot.at.w / 2} ${spot.at.y + spot.at.h / 2}")
         assert s.pointed == 0
         s.control("click")

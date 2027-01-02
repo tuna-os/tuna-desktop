@@ -13,6 +13,8 @@ const KEY_LEFTSHIFT: u32 = 42
 const KEY_RIGHTSHIFT: u32 = 54
 const KEY_LEFTALT: u32 = 56
 const KEY_SPACE: u32 = 57
+const KEY_PAGEUP: u32 = 104
+const KEY_PAGEDOWN: u32 = 109
 const KEY_CAPSLOCK: u32 = 58
 const KEY_RIGHTCTRL: u32 = 97
 const KEY_RIGHTALT: u32 = 100
@@ -47,6 +49,8 @@ priv fn keysym_of(code: u32) -> u32 {
     else if code == KEY_E { policy.KEY_E }
     else if code == KEY_O { policy.KEY_O }
     else if code == KEY_SPACE { policy.KEY_SPACE }
+    else if code == KEY_PAGEUP { policy.KEY_PAGE_UP }
+    else if code == KEY_PAGEDOWN { policy.KEY_PAGE_DOWN }
     else { 0 }
 }
 

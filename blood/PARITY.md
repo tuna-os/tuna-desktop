@@ -6,13 +6,13 @@ Blood desktop is. "Part" means the row below says what is there.
 | Surface | Blood | What is there, or what is missing |
 |---|---|---|
 | Top bar | part | Activities, Apps, clock, battery. No workspace dots, input source, system menu or tray |
-| Overview | part | Window previews with titles and close buttons. No workspaces, dash or app grid |
+| Overview | part | Window previews with titles and close buttons, and the workspaces. No dash or app grid, no dragging |
 | Search | part | Installed applications. No system actions or search providers |
 | Alt+Tab | part | All windows by last use, also Super+Tab. Not grouped by application, no arrow keys |
 | Banners | part | Summary, body, up to three buttons, urgency. No pictures, links, replies or sound |
 | Calendar and notification list | no | |
 | Quick settings | no | |
-| Workspaces | no | |
+| Workspaces | part | Added as they fill, by keys or from the overview. No names, animation or dragging between them |
 | Window menu | no | |
 | Wallpaper and its menu | no | |
 | On-screen display | no | |

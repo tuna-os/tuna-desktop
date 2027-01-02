@@ -10,6 +10,7 @@ const DIM: u32 = 0xffb0b3ba
 const SEARCH_W: i32 = 360
 const ROW_H: i32 = 40
 const ROWS: u64 = 8
+const PILL_W: i32 = 40
 
 /// Something in the overview or switcher that can be pressed.
 @derive(Copy, Eq, Show)
@@ -18,6 +19,7 @@ pub enum Target {
     Window(u64)
     Shut(u64)
     App(u64)
+    Workspace(u32)
 }
 
 @derive(Copy)
@@ -94,19 +96,27 @@ pub fn Server.spots(s: Server) -> Vec<Spot> {
         }
         return out
     }
-    let n = s.desk.wins.len().to_i32()
+    // The workspaces along the bottom.
+    let count = s.desk.workspaces()
+    let pills = count.to_i32() * (PILL_W + 8) - 8
+    for ws in 0..count {
+        let at = policy.Rect { x: (s.width - pills) / 2 + ws.to_i32() * (PILL_W + 8), y: s.desk.area.y + s.desk.area.h - 44, w: PILL_W, h: 28 }
+        out.push(Spot { target: .Workspace(ws), at })
+    }
+    let shown_windows = s.desk.shown()
+    let n = shown_windows.len().to_i32()
     if n == 0 { return out }
     let cols = 1i32
     while cols * cols < n { cols += 1 }
     let rows = (n + cols - 1) / cols
     let gap = 32i32
     let area_y = top + 64
-    let area_h = s.desk.area.y + s.desk.area.h - area_y - 16
+    let area_h = s.desk.area.y + s.desk.area.h - area_y - 64
     let cw = (s.width - gap * (cols + 1)) / cols
     let ch = (area_h - gap * (rows - 1)) / rows
-    for k in 0..s.desk.wins.len() {
+    for k in 0..shown_windows.len() {
         let i = k.to_i32()
-        let id = s.desk.wins[k].id
+        let id = shown_windows[k].id
         let cell = policy.Rect { x: gap + (i % cols) * (cw + gap), y: area_y + (i / cols) * (ch + gap), w: cw, h: ch - 28 }
         let (w, h): (i32, i32) = s.window_size(id)
         let shown = fitted(w, h, cell)
@@ -154,6 +164,7 @@ pub fn Server.shell_click(mut s: Server) {
         }
         .Shut(id) => out.push(policy.Effect.Close { id }),
         .App(i) => s.start_app(i),
+        .Workspace(ws) => s.desk.switch_workspace(ws, mut out),
         // A click on the empty background leaves.
         .Nothing => { if s.query == "" { s.leave_shell() } }
     }
@@ -259,6 +270,10 @@ pub fn Server.draw_overview(mut s: Server) needs { linux.Libc } {
                 let chosen = s.selected < found.len() && found[s.selected] == i
                 s.screen.round_rect(r.x, r.y, r.w, r.h, 12, if chosen { CHOSEN } else { SHELL_PANEL })
                 s.label(s.apps[i].name, r.x + 16, r.y + r.h / 2, r.w - 32, false, INK)
+            }
+            .Workspace(ws) => {
+                s.screen.round_rect(r.x, r.y, r.w, r.h, 14, if ws == s.desk.current { CHOSEN } else { SHELL_PANEL })
+                s.label("${ws + 1}", r.x + r.w / 2, r.y + r.h / 2, r.w, true, INK)
             }
             .Nothing => (),
         }

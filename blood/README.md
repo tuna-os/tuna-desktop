@@ -29,6 +29,7 @@ maximize it there, and copy and paste between applications.
 | Super+Return | terminal (foot) |
 | Super+Q | close the window |
 | Super+O | the overview |
+| Super+PageUp, PageDown | another workspace; with Shift, take the window there |
 | Alt+Tab | switch windows (also Super+Tab; Shift goes back) |
 | Super+E | quit |
 

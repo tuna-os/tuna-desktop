@@ -52,10 +52,11 @@ priv fn Server.hit(s: Server, x: i32, y: i32) -> Option<(u64, i32, i32, u64)> {
     }
     // The overview and switcher are the compositor's own: windows get no pointer there.
     if s.shell_up() { return .None }
-    let n = s.desk.wins.len()
+    let shown = s.desk.shown()
+    let n = shown.len()
     while n > 0 {
         n -= 1
-        let window = s.desk.wins[n].id
+        let window = shown[n].id
         for c in s.clients {
             let .Some(i) = c.surface_at(window) else { continue }
             let left = c.surfaces[i].x - c.surfaces[i].geometry.x

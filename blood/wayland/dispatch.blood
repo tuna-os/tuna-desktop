@@ -724,7 +724,7 @@ pub fn Server.compose(mut s: Server) needs { linux.Libc } {
     if s.desk.overview {
         s.draw_overview()
     } else {
-        for w in s.desk.wins {
+        for w in s.desk.shown() {
             for c in s.clients {
                 let .Some(i) = c.surface_at(w.id) else { continue }
                 let at = c.surfaces[i]
