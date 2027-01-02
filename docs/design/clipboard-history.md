@@ -445,6 +445,42 @@ may pick on Tuna; Compass never requires it.
 - **What Tuna does not depend on.** Tuna never relies on Compass. The
   interface is general, and any granted client may use it the same way.
 
+### Switchblade and other clipboard managers
+
+Switchblade (anomalyco/switchblade) keeps its own persistent clipboard
+store and takes outside copies through its `clipboard.ingest` control
+op. Tuna offers no `ext-data-control` to clients, so on Tuna Switchblade
+cannot watch the clipboard while its panel is hidden
+(anomalyco/switchblade#2193). The direction is **Tuna to the manager
+only**: Tuna stays the capture authority, and nothing is written back
+into Tuna's history. Any external manager follows the same rules.
+
+- **The feeder lives outside this repo.** A Switchblade-side D-Bus
+  client subscribes to `Changed`, calls `List` and `Get` for new
+  entries, and sends each text entry to `clipboard.ingest`. Tuna ships
+  no forwarder and adds no content-bearing signal: `Changed` stays
+  content-free.
+- **Grant.** The manager needs `read-clipboard-history` like any client:
+  its app id in `clipboard-history-allowed-clients` (or the one-time
+  prompt). Ohio may pre-grant it in its override, as for Compass.
+- **Identity.** The app id comes from a Flatpak `[Application] name` or
+  a systemd `app-<launcher>-<app id>-<random>.scope`. A plain host
+  process with neither is refused with `NotAllowed` and no prompt, so
+  Switchblade must run under one of them.
+- **Flatpak.** A sandboxed manager also needs
+  `--talk-name=org.tuna.Shell.ClipboardHistory`.
+- **Feed rules for the client.** These follow from what the API serves:
+  - feed only new entries, and drop anything queued on `Locked`,
+    `Disabled` or `NotAllowed` rather than delivering it later;
+  - sensitive entries are never listed, so they never reach the feed;
+  - skip text over the manager's own cap (256 KiB for Switchblade)
+    instead of truncating it, and log skips by id only;
+  - image entries are not served over D-Bus, so images do not sync;
+  - stay under 20 calls a second (`TooBusy`).
+- **Asymmetry.** Deleting or clearing in Tuna does not delete the
+  manager's copy, and clearing in the manager does not touch Tuna's
+  history. Entries also outlive Tuna's `max-age` in the manager.
+
 ## Mockup element → implementation
 
 | Mockup element | Implementation | Slice |
