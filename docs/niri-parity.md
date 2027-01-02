@@ -262,7 +262,8 @@ wheel or an up or down swipe; no sideways swipe slides them
 ([ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md)). A vertical swipe
 takes niri's 300 touchpad units per workspace. In the overview's window picker a sideways
 wheel or two-finger scroll pans the active card's row of previews, as niri
-scrolls the hovered workspace's columns; a sideways touchpad swipe there moves
+scrolls the hovered workspace's columns, and the preview that comes to the
+middle is the selected, hovered one; a sideways touchpad swipe there moves
 nothing yet.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
@@ -837,6 +838,9 @@ gsettings set org.tuna.shell.strip window-rules \
   text, as in PaperWM. An X11 window's app id comes from its `WM_CLASS`.
   GVariant text needs each backslash doubled (`\\.` for `\.`); keep the whole
   value in single quotes, as above, or the shell removes one of the two.
+- Deliberate deviation from niri: a window rule's `default-column-width` wins over the
+  last width the user gave that app's column (remembered on close, as a
+  work-area proportion, never when full width, floated or after leaving scroll mode), which wins over the key.
 - `default-column-width`: as the key of that name, a fraction of the work-area
   width from 0 to 1, where 0 lets the window choose.
 - `open-maximized`: `<true>` opens the window as a full-width column, as

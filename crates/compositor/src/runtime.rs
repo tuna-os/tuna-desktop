@@ -5428,23 +5428,18 @@ impl Runtime {
             search: self.overview_search,
             secondary: self.swipe_over_secondary(self.manager.pointer_pos()),
         };
-        if let Some((sideways, source, stop, time)) = sideways_scroll(input) {
-            if !overview_scroll_allowed(&self.manager, &mut self.state, gate) {
-                return false;
-            }
-            let steps = self.overview_pan_wheel.feed(sideways, source, stop, time);
-            if steps != 0 {
-                self.pan_overview_row(steps);
-            }
-            return true;
-        }
-        overview_wheel_step(
+        let (consumed, pan) = overview_wheel_route(
             &mut self.overview_wheel,
+            &mut self.overview_pan_wheel,
             &mut self.manager,
             &mut self.state,
             gate,
             input,
-        )
+        );
+        if pan != 0 {
+            self.pan_overview_row(pan);
+        }
+        consumed
     }
 
     /// Pans the active card's row of previews `steps` columns, and selects
@@ -17448,6 +17443,7 @@ fn run_loop(
     let hardware = false;
     if (hardware && !session.greeter) || crate::window_memory::forced() {
         runtime.manager.start_window_memory();
+        runtime.manager.start_width_memory();
         if runtime.manager.window_memory_deadline().is_some() {
             crate::session_manager::reopen_windows(&runtime.socket_name);
         }
@@ -17725,6 +17721,49 @@ fn overview_scroll_allowed(
     let pos = manager.pointer_pos();
     crate::layer::topmost_layer_at(state, pos.x as i32, pos.y as i32).is_none()
         && manager.popup_at(state, pos).is_none()
+}
+
+/// Forgets the distance a scroll gesture had gathered once its fingers
+/// lift. A touchpad ends a gesture with an axis event of no distance and
+/// `stop` set, which neither [`sideways_scroll`] nor the dash, a popup or
+/// the app grid under the pointer lets through to the wheels, so two
+/// short gestures could add up to one step.
+fn end_scroll_gestures(
+    vertical: &mut crate::overview::WheelSteps,
+    sideways: &mut crate::overview::WheelSteps,
+    input: &ManagerInput,
+) {
+    if let ManagerInput::Axis { stop, .. } = *input {
+        if stop.vertical {
+            vertical.reset();
+        }
+        if stop.horizontal {
+            sideways.reset();
+        }
+    }
+}
+
+/// What the overview does with a scroll: the whole decision
+/// [`Runtime::overview_wheel_input`] makes, on the state it holds. Whether
+/// the scroll was consumed, and the columns the active card's row pans
+/// (`0` for none). A scroll that lifts the fingers first clears the
+/// distance its gesture gathered ([`end_scroll_gestures`]).
+fn overview_wheel_route(
+    wheel: &mut crate::overview::WheelSteps,
+    pan_wheel: &mut crate::overview::WheelSteps,
+    manager: &mut WindowManager,
+    state: &mut State,
+    gate: OverviewWheelGate,
+    input: &ManagerInput,
+) -> (bool, i32) {
+    end_scroll_gestures(wheel, pan_wheel, input);
+    if let Some((sideways, source, stop, time)) = sideways_scroll(input) {
+        if !overview_scroll_allowed(manager, state, gate) {
+            return (false, 0);
+        }
+        return (true, pan_wheel.feed(sideways, source, stop, time));
+    }
+    (overview_wheel_step(wheel, manager, state, gate, input), 0)
 }
 
 /// A scroll that goes more sideways than up or down: how far, from what,

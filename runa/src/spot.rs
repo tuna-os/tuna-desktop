@@ -2,6 +2,7 @@
 //! puts what names none; a dock and what belongs to it can be on another.
 
 use rune::{Display, DisplayTarget};
+use tuna_shell_control::OutputInfo;
 
 /// A monitor that surfaces can be put on.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +36,13 @@ pub struct Spot {
     pub size: (f32, f32),
     /// The top bar is on another one.
     pub bare: bool,
+}
+
+/// Where the primary monitor is, or where the compositor puts the shell until it is known.
+pub fn primary_target(outputs: &[OutputInfo], screens: &[Screen]) -> DisplayTarget {
+    let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+    let known = primary.and_then(|o| screens.iter().find(|s| s.name == o.name));
+    known.map_or_else(DisplayTarget::default, |s| s.target.clone())
 }
 
 impl Spot {

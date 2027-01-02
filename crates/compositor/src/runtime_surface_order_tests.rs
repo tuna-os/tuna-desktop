@@ -2629,6 +2629,185 @@ mod overview_wheel {
     }
 }
 
+/// A touchpad ends a scroll gesture with an axis event of no distance and
+/// `stop` set (#4159). These go through [`overview_wheel_route`], the
+/// decision the runtime makes for every scroll, so they fail when the
+/// lift stops clearing the distance the gesture gathered: two separate
+/// 30 px gestures must not add up to one 60 px step.
+mod overview_gesture_end {
+    use super::*;
+    use crate::overview::WheelSteps;
+    use crate::windows::{AxisStop, ManagerInput, ScrollSource, SessionMode};
+
+    const OPEN: OverviewWheelGate = OverviewWheelGate {
+        overview_open: true,
+        app_grid: false,
+        search: false,
+        secondary: false,
+    };
+    const VERTICAL_LIFT: AxisStop = AxisStop {
+        horizontal: false,
+        vertical: true,
+    };
+    const SIDEWAYS_LIFT: AxisStop = AxisStop {
+        horizontal: true,
+        vertical: false,
+    };
+
+    fn scroll_session() -> Session {
+        let mut s = Session::new();
+        s.manager.apply_workspace_policy(
+            &mut s.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                dynamic: false,
+                fixed_count: 4,
+                ..Default::default()
+            },
+        );
+        s.manager.set_scroll(&mut s.comp.state, true);
+        assert_eq!(s.manager.session_mode(), SessionMode::Scroll);
+        s
+    }
+
+    fn finger(horizontal: f64, vertical: f64, stop: AxisStop, time: u32) -> ManagerInput {
+        ManagerInput::Axis {
+            horizontal,
+            vertical,
+            source: ScrollSource::Finger,
+            inverted: false,
+            stop,
+            time,
+        }
+    }
+
+    /// The two wheels of the runtime and what one scroll did: whether it
+    /// was consumed, and the columns it panned.
+    struct Wheels {
+        session: Session,
+        vertical: WheelSteps,
+        pan: WheelSteps,
+    }
+
+    impl Wheels {
+        fn new() -> Self {
+            Self {
+                session: scroll_session(),
+                vertical: WheelSteps::default(),
+                pan: WheelSteps::default(),
+            }
+        }
+
+        fn route(&mut self, gate: OverviewWheelGate, input: ManagerInput) -> (bool, i32) {
+            let s = &mut self.session;
+            overview_wheel_route(
+                &mut self.vertical,
+                &mut self.pan,
+                &mut s.manager,
+                &mut s.comp.state,
+                gate,
+                &input,
+            )
+        }
+
+        fn workspace(&self) -> u32 {
+            self.session.manager.workspace_popup().0
+        }
+    }
+
+    #[test]
+    fn a_sideways_lift_clears_the_partial_pan() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        // The lift carries no distance, so it is no sideways scroll.
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 0.0, SIDEWAYS_LIFT, 1010)),
+            (true, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1500)),
+            (true, 0),
+            "the first 30 px did not carry over"
+        );
+        // Without a lift in between, the same two halves make one step.
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 2000)),
+            (true, 1)
+        );
+        assert_eq!(w.workspace(), 0, "a pan is not a workspace step");
+    }
+
+    #[test]
+    fn a_vertical_lift_clears_the_partial_step_the_overview_did_not_get() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 30.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        // The fingers lift while the app grid has the scroll: the wheel
+        // does not see the lift, the runtime still clears it.
+        let grid = OverviewWheelGate {
+            app_grid: true,
+            ..OPEN
+        };
+        assert_eq!(
+            w.route(grid, finger(0.0, 0.0, VERTICAL_LIFT, 1010)),
+            (false, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 30.0, AxisStop::NONE, 1500)),
+            (true, 0),
+            "the first 30 px did not carry over"
+        );
+        assert_eq!(w.workspace(), 0);
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 30.0, AxisStop::NONE, 2000)),
+            (true, 0)
+        );
+        assert_eq!(w.workspace(), 1, "without the lift the halves make a step");
+    }
+
+    #[test]
+    fn a_sideways_lift_clears_the_partial_pan_the_overview_did_not_get() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        let search = OverviewWheelGate {
+            search: true,
+            ..OPEN
+        };
+        assert_eq!(
+            w.route(search, finger(0.0, 0.0, SIDEWAYS_LIFT, 1010)),
+            (false, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1500)),
+            (true, 0)
+        );
+    }
+
+    #[test]
+    fn a_lift_on_the_other_axis_leaves_the_partial_pan_alone() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 0.0, VERTICAL_LIFT, 1010)),
+            (true, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1500)),
+            (true, 1)
+        );
+    }
+}
+
 /// The rounded-corner proofs (`G-ROUND-CORNERS`) set
 /// `TUNA_REQUIRE_ROUND_CORNER_GL`, so a runner without surfaceless EGL
 /// cannot pass them by skipping.
@@ -3585,6 +3764,74 @@ mod session_strip {
                 .expect("a snapshot");
             assert_eq!(now.strip, saved[index].strip, "window {index}");
         }
+    }
+
+    /// #4178: a window its session puts back keeps the width it was saved
+    /// with, not the one remembered for its app, when its first commit
+    /// settles its column.
+    #[test]
+    fn a_restored_column_keeps_its_width_over_the_one_remembered_for_its_app() {
+        use crate::xdg_session::{StripHeight, StripPlace, StripState};
+        let store =
+            std::env::temp_dir().join(format!("tuna-widths-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&store).unwrap();
+        let file = store.join("widths.json");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"widths":[{"app-id":"org.example.Restored","width":0.7}]}"#,
+        )
+        .unwrap();
+        for (proportion, full) in [(400_000, false), (500_000, false), (500_000, true)] {
+            let (before, ids) = scrolling(1);
+            let mut saved = before
+                .manager
+                .test_session_snapshot(&before.comp.state, ids[0])
+                .expect("a snapshot");
+            let place = StripPlace {
+                column: 0,
+                tile: 0,
+                tiles: 1,
+                tabbed: false,
+                fullscreen: false,
+                proportion,
+                preset: None,
+                fixed: None,
+                full,
+                height: StripHeight::Auto(1000),
+            };
+            saved.strip = Some(StripState::Column(place));
+
+            let mut after = Session::new();
+            after.manager.start_width_memory_at(file.clone());
+            after.manager.set_scroll(&mut after.comp.state, true);
+            // Restored after the toplevel exists and before its first
+            // commit, as a session asks for a window already mapped.
+            let surface = after.app.surface();
+            let base = after.app.globals.xdg_base.clone().unwrap();
+            let xdg = base.get_xdg_surface(&surface, &after.app.qh, ());
+            xdg.get_toplevel(&after.app.qh, ())
+                .set_app_id("org.example.Restored".into());
+            after.roundtrip();
+            after.pump(|s| s.manager.window_ids().count() == 1);
+            let id = after.manager.window_ids().next().expect("a window");
+            after
+                .manager
+                .test_session_restore(&mut after.comp.state, id, &saved);
+            surface.commit();
+            after.roundtrip();
+            after.app.draw(&surface, 64, 48);
+            after.roundtrip();
+            let now = after
+                .manager
+                .test_session_snapshot(&after.comp.state, id)
+                .expect("a snapshot");
+            assert_eq!(
+                now.strip,
+                Some(StripState::Column(place)),
+                "proportion {proportion}, full {full}"
+            );
+        }
+        std::fs::remove_dir_all(store).ok();
     }
 }
 

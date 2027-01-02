@@ -1435,13 +1435,19 @@ fn focused_window(windows: &[Window]) -> Option<u64> {
     windows.iter().find(|w| w.focused).map(|w| w.id)
 }
 
+/// Puts the docks and the overview dash on the monitors that are there.
+fn place_docks(dock: &mut Dock, session: &mut Session, outputs: &[OutputInfo], screens: &[Screen]) {
+    dock.place(outputs, screens, session.screen);
+    session.follow_primary(outputs, screens);
+}
+
 /// Has the dock come or go.
 fn follow_dock(core: &Shared, c: &mut Core) {
     if let Some(timer) = c.dock_timer.take() {
         timer.remove();
     }
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
-    c.dock.place(outputs, &c.screens, c.session.screen);
+    place_docks(&mut c.dock, &mut c.session, outputs, &c.screens);
     follow_previews(c);
     let focused = focused_window(&c.session.windows);
     c.dock
@@ -5080,6 +5086,34 @@ mod tests {
     fn labels(menu: &WindowMenu) -> Vec<&str> {
         let label = |row: &Option<WindowRow>| row.as_ref().map_or("", |r| r.label);
         menu.rows.iter().map(label).collect()
+    }
+
+    #[test]
+    fn the_docks_placement_brings_the_dash_back_to_the_primary_monitor() {
+        let output = |name: &str, primary| OutputInfo {
+            name: name.into(),
+            width: 1280,
+            height: 800,
+            primary,
+        };
+        let screen = |name: &str, id| Screen {
+            name: name.into(),
+            target: rune::DisplayTarget::Id(rune::DisplayId::from_raw(id)),
+            at: [0.0, 0.0],
+        };
+        let both = [screen("HEADLESS-1", 1), screen("HEADLESS-2", 2)];
+        let (mut dock, mut session) = (Dock::default(), Session::default());
+        let mut place = |outputs: &[OutputInfo], screens: &[Screen]| {
+            place_docks(&mut dock, &mut session, outputs, screens);
+            session.dash_spot().target
+        };
+        let first = [output("HEADLESS-1", true), output("HEADLESS-2", false)];
+        assert_eq!(place(&first, &both), rune::DisplayTarget::Primary);
+        assert_eq!(
+            place(&[output("HEADLESS-2", true)], &both[1..]),
+            both[1].target
+        );
+        assert_eq!(place(&first, &both), both[0].target);
     }
 
     #[test]
