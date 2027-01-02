@@ -839,7 +839,7 @@ gsettings set org.tuna.shell.strip window-rules \
   value in single quotes, as above, or the shell removes one of the two.
 - Deliberate deviation from niri: a window rule's `default-column-width` wins over the
   last width the user gave that app's column (remembered on close, as a
-  work-area proportion, never when full width), which wins over the key.
+  work-area proportion, never when full width, floated or after leaving scroll mode), which wins over the key.
 - `default-column-width`: as the key of that name, a fraction of the work-area
   width from 0 to 1, where 0 lets the window choose.
 - `open-maximized`: `<true>` opens the window as a full-width column, as

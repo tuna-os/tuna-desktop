@@ -6015,6 +6015,9 @@ impl WindowManager {
     /// Remember the width of `id`'s column for its app, when the user set
     /// it and it is not the full width.
     fn remember_column_width(&mut self, state: &State, id: u64) {
+        if !self.takes_column(id) {
+            return;
+        }
         let Some(entry) = self.model.window(id) else {
             return;
         };
@@ -6031,7 +6034,6 @@ impl WindowManager {
             || width.awaits_client
             || (width.own_sets == 0 && width.preset.is_none())
             || self.transient_parent(id).is_some()
-            || self.is_launcher(id)
         {
             return;
         }

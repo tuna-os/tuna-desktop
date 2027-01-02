@@ -46,12 +46,13 @@ impl WidthMemory {
             .map(|(_, width)| *width)
     }
 
-    /// Remember `proportion` for `app_id`. Nothing is written when it
-    /// is already the one remembered.
+    /// Remember `proportion` for `app_id`, at most the full width. Nothing
+    /// is written when it is already the one remembered.
     pub(crate) fn set(&mut self, app_id: &str, proportion: f64) {
-        if app_id.is_empty() || !proportion.is_finite() || proportion <= 0.0 || proportion > 1.0 {
+        if app_id.is_empty() || !proportion.is_finite() || proportion <= 0.0 {
             return;
         }
+        let proportion = proportion.min(1.0);
         if self
             .get(app_id)
             .is_some_and(|w| (w - proportion).abs() < 1e-3)
@@ -140,11 +141,18 @@ mod tests {
     }
 
     #[test]
+    fn a_column_dragged_wider_than_the_work_area_keeps_the_full_width() {
+        let mut memory = WidthMemory::default();
+        memory.set("a", 0.4);
+        memory.set("a", 2.5);
+        assert_eq!(memory.get("a"), Some(1.0));
+    }
+
+    #[test]
     fn refuses_what_is_no_width() {
         let mut memory = WidthMemory::default();
         memory.set("", 0.5);
         memory.set("a", 0.0);
-        memory.set("a", 1.5);
         memory.set("a", f64::NAN);
         assert!(memory.widths.is_empty());
         assert!(parse("not json").is_empty());
