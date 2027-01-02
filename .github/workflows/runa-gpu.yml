@@ -281,7 +281,10 @@ jobs:
       - name: Docks on several monitors
         if: '!cancelled()'
         env: *programs
-        run: runa/checked session-report docks runa/docks bin/runa-tuna bin/examples/lock-says
+        # KEEP has the script's stop() copy its screenshots and logs into the uploaded report (#4131).
+        run: |
+          mkdir -p session-report/docks-shots
+          KEEP=$PWD/session-report/docks-shots runa/checked session-report docks runa/docks bin/runa-tuna bin/examples/lock-says
       - name: Fonts, icons and colours of the settings
         if: '!cancelled()'
         env: *programs
