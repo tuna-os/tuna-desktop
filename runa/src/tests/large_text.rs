@@ -782,6 +782,48 @@ fn elided(what: &str, all: &[ElementInfo], card: &str, cut: &[&str]) {
     }
 }
 
+/// Every place `text` is written in the element with this key, in a tile or row whose key starts with
+/// one of `tiles`: there it is a line too long for its place, so it ends in an ellipsis at both
+/// sizes, and all of it is in what is left of the tile when its padding is taken away, which is in
+/// the scope. Adwaita's tiles are a point short of the padding under a name, whatever the size.
+fn tiled(what: &str, all: &[ElementInfo], key: &str, tiles: &[&str], text: &str) {
+    let scope = all.iter().find(|e| key_of(e) == Some(key));
+    let scope = scope.unwrap_or_else(|| panic!("{what}: no {key:?}")).rect;
+    let written =
+        |e: &&ElementInfo| !e.exiting && e.text.as_deref() == Some(text) && within(all, e, key);
+    let mut found = all.iter().filter(written).peekable();
+    assert!(found.peek().is_some(), "{what}: {text:?} went");
+    for e in found {
+        assert!(
+            e.text_cut,
+            "{what}: {text:?} is not cut, so it is not long: {e:?}"
+        );
+        let up = std::iter::successors(e.parent, |at| all[*at].parent);
+        let mut above = up.map(|at| &all[at]);
+        let named = |t: &&ElementInfo| {
+            key_of(t).is_some_and(|k| tiles.iter().any(|tile| k.starts_with(tile)))
+        };
+        let held = above.find(named);
+        let held =
+            held.unwrap_or_else(|| panic!("{what}: {text:?} is in none of {tiles:?}: {e:?}"));
+        let [x, y, w, h] = held.rect;
+        let [left, top, right, bottom] = held.inset;
+        let room = [x + left, y + top, w - left - right, h - top - bottom + 1.0];
+        assert!(
+            inside(e.rect, room),
+            "{what}: {text:?} leaves the room {room:?} of {held:?}"
+        );
+        assert!(
+            inside(held.rect, scope),
+            "{what}: {held:?} leaves {scope:?}"
+        );
+        assert!(
+            inside(e.rect, e.visible),
+            "{what}: {text:?} is clipped: {e:?}"
+        );
+    }
+}
+
 /// Everything but the text that is cut.
 fn except<'a>(cut: &'a [&str]) -> impl Fn(&ElementInfo) -> bool + 'a {
     move |e| !e.text.as_deref().is_some_and(|t| cut.contains(&t))
@@ -1394,6 +1436,7 @@ fn the_overviews_search_results_fit_with_large_text() {
         // The results scroll, and so may be out of sight.
         check_card(what, all, "found", bounds, found, &[]);
         elided(what, all, "found", &cut);
+        tiled(what, all, "found", &["more-", "app-"], LONG_APP);
         // Each result's lines are in its row.
         for row in all
             .iter()
@@ -1421,11 +1464,69 @@ fn the_overviews_search_results_fit_with_large_text() {
     });
 }
 
-/// Sixty apps with long names on three pages, and the first of them a folder with a long name.
+#[test]
+fn a_lone_short_search_result_leaves_room_for_its_apps_tile() {
+    use crate::results::{Hit, Program, Section};
+    let s = || {
+        let mut s = on_screen(session());
+        s.searching = true;
+        s.apps = Same::new(vec![long_app("gimp"), app("calc", "Calculator")]);
+        s.launcher.results = Same::new(vec![Section {
+            program: Program::App(0),
+            app: "gimp".into(),
+            icon: None,
+            // Without a line about it, it is lower than the app's tile beside it.
+            hits: vec![Hit {
+                id: "one".into(),
+                name: "Colour".into(),
+                about: None,
+                icon: None,
+            }],
+        }]);
+        s
+    };
+    let check = |what: &str, all: &[ElementInfo]| {
+        on_the_screen(what, overview::search_size(&s()));
+        let list = all.iter().find(|e| e.label.as_deref() == Some("Results"));
+        let list = list.unwrap_or_else(|| panic!("{what}: no list")).rect;
+        let tile = all.iter().find(|e| key_of(e) == Some("more-0"));
+        let tile = tile.unwrap_or_else(|| panic!("{what}: no tile")).rect;
+        // The surface has the room for the tile and its padding, so that nothing scrolls.
+        assert!(
+            inside(tile, list),
+            "{what}: the tile {tile:?} leaves the list {list:?}"
+        );
+        let [_, y, _, h] = list;
+        assert!(
+            y + h <= overview::search_size(&s()).1 + HAIR,
+            "{what}: the list {list:?} is too low"
+        );
+        tiled(what, all, "found", &["more-", "app-"], LONG_APP);
+    };
+    grows_checked("a lone result", check, || {
+        let make = |session, cmds| {
+            let mut search = Search::new(cmds, Keys::default());
+            _ = search.set(session);
+            search
+        };
+        let mut search = Surface::new(make, overview::search, overview::search_size(&s()), s());
+        search.runtime.update(Search::focus);
+        search.settle();
+        type_in(&mut search, "e");
+        search.runtime.elements()
+    });
+}
+
+/// Sixty apps on three pages, every other one with a long name, and the first of them a folder with
+/// a long name.
 fn long_grid(folder_apps: usize) -> Session {
     let mut s = super::launcher::with_folder(folder_apps);
     s.screen = SCREEN;
-    s.apps = Same::new((0..60).map(|n| long_app(&super::launcher::id(n))).collect());
+    let named = |n: usize| match n % 2 {
+        0 => long_app(&super::launcher::id(n)),
+        _ => app(&super::launcher::id(n), &format!("App {n:02}")),
+    };
+    s.apps = Same::new((0..60).map(named).collect());
     s.launcher.pages = Same::new(
         s.launcher
             .pages
@@ -1454,7 +1555,9 @@ fn the_app_grids_labels_fit_with_large_text() {
         // The pages beside the one in sight are drawn too.
         let seen = |e: &ElementInfo| within(all, e, "page-0") && except(&cut)(e);
         check_card(what, all, "pages", bounds, seen, &["folder-tools"]);
-        elided(what, all, "pages", &[LONG_FOLDER]);
+        // The long ones end in an ellipsis, each in its own tile, which is in the page.
+        tiled(what, all, "page-0", &["app-"], LONG_APP);
+        tiled(what, all, "page-0", &["folder-"], LONG_FOLDER);
     };
     grows_checked("app grid", check, || {
         super::launcher::grid(long_grid(12)).runtime.elements()
@@ -1467,10 +1570,14 @@ fn an_open_folder_fits_with_large_text() {
     s.launcher.folder = Some("tools".into());
     let check = |what: &str, all: &[ElementInfo]| {
         let screen = [0.0, 0.0, SCREEN.0, SCREEN.1];
+        // The folder's name and button are above its pages, and its apps are in them.
         let cut = [LONG_APP, LONG_FOLDER];
-        let seen = |e: &ElementInfo| within(all, e, "page-0") && except(&cut)(e);
+        // The pages beside the one in sight are drawn too.
+        let beside = |e: &ElementInfo| (1..3).any(|n| within(all, e, &format!("page-{n}")));
+        let seen = |e: &ElementInfo| within(all, e, "card") && !beside(e) && except(&cut)(e);
         check_card(what, all, "card", screen, seen, &["rename"]);
         elided(what, all, "card", &[LONG_FOLDER]);
+        tiled(what, all, "page-0", &["app-"], LONG_APP);
     };
     grows_checked("open folder", check, || {
         super::launcher::sheet(s.clone()).runtime.elements()
@@ -1539,6 +1646,12 @@ fn the_recording_sources_fit_with_large_text() {
         let check = |what: &str, all: &[ElementInfo]| {
             let menu = |e: &ElementInfo| within(all, e, "sources-menu") && except(&cut)(e);
             check_card(what, all, "sources-menu", screen, menu, &[]);
+            // The device's name is the only long line in its row, and ends in an ellipsis.
+            let (row, name) = match picker {
+                "choose-camera" => ("camera-choice-", LONG_CAMERA),
+                _ => ("microphone-choice-", LONG_MIC),
+            };
+            tiled(what, all, "sources-menu", &[row], name);
         };
         grows_checked(what, check, || {
             shooting(true, &[clicks[0], clicks[1], picker])
