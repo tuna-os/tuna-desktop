@@ -73,6 +73,16 @@ SETTINGS_APPS_STORE_KEYS = ("background", "notifications", "camera", "microphone
 SETTINGS_APPS_REGISTER_TIMEOUT = 30
 SETTINGS_APPS_TIMEOUT = 30
 SETTINGS_APPS_TAB_LIMIT = 120
+# V-DEFAULT-HANDLERS: the page and Photos row of GNOME Settings 51.0's
+# Apps panel (cc-default-apps-page.blp), the two proof-only desktop apps that
+# tuna-vm-app-integration installs and the types the row sets.
+DEFAULT_HANDLERS_GATE = "V-DEFAULT-HANDLERS"
+DEFAULT_HANDLERS_PAGE = "Default Apps"
+DEFAULT_HANDLERS_ROW = "Photos"
+DEFAULT_HANDLERS_APPS = {"a": ("org.tuna.VmHandlerA.desktop", "Tuna VM handler A"),
+                         "b": ("org.tuna.VmHandlerB.desktop", "Tuna VM handler B")}
+DEFAULT_HANDLERS_TYPES = ("image/jpeg", "image/png")
+DEFAULT_HANDLERS_STEPS = 12
 # V-BACKGROUND-OUTPUTS: the second head's plugged mode and both scales; the
 # grid of points compared on each head; how far, in physical pixels, a point
 # keeps from a colour's edge; how many points a head must compare, and how many
@@ -5699,6 +5709,117 @@ class Lane:
             self.save("settings-apps.json", evidence)
         return failures
 
+    # ---- V-DEFAULT-HANDLERS ----------------------------------------------
+    def open_default_apps_page(self):
+        """Open Settings > Apps and click through to its Default Apps page;
+        returns the page's nodes."""
+        self.app("wm-settings", "open", self.settings_key, "applications")
+        self.focus_settings_apps()
+        point, _, _ = self.settings_apps_bring(
+            lambda nodes: default_apps_entry(nodes), DEFAULT_HANDLERS_PAGE, f"the {DEFAULT_HANDLERS_PAGE!r} row")
+        self.qmp.click(*point)
+        return wait_for(lambda: (n := self.settings_apps_tree()) and default_apps_row(n) is not None and n,
+                        SETTINGS_APPS_TIMEOUT, f"the Default Apps page never showed its {DEFAULT_HANDLERS_ROW!r} row")
+
+    def default_handler_check(self, state, key, what):
+        """`state` names app `key` as the default of every Photos type, in
+        xdg-mime and in mimeapps.list."""
+        want = DEFAULT_HANDLERS_APPS[key][0]
+        for mime in DEFAULT_HANDLERS_TYPES:
+            for source in ("defaults", "mimeapps"):
+                if state[source].get(mime) != want:
+                    raise AppError(f"{what}: {source} says {state[source].get(mime)!r} for {mime}, not {want!r}")
+
+    def default_handler_opens(self, key, what):
+        """Opening the fixture through GIO starts app `key` once, on the fixture."""
+        state = self.app("app-default-handlers", "open", timeout=40)
+        if state["opened"] != [[key, state["fixture"]]]:
+            raise AppError(f"{what}: opening the fixture launched {state['opened']!r}, "
+                           f"not {key!r} once on {state['fixture']!r}")
+        return state
+
+    def default_handler_choose(self, key):
+        """Open the Photos row's list with a real click and choose app `key`
+        with real keys; returns once the row shows it."""
+        name = DEFAULT_HANDLERS_APPS[key][1]
+        point, _, _ = self.settings_apps_bring(
+            default_apps_row, DEFAULT_HANDLERS_ROW, f"the {DEFAULT_HANDLERS_ROW!r} row")
+        self.qmp.click(*point)
+        wait_for(lambda: default_apps_list_labels(self.settings_apps_tree()) is not None, 10,
+                 f"the {DEFAULT_HANDLERS_ROW!r} row's list did not open")
+        for _ in range(DEFAULT_HANDLERS_STEPS):
+            labels = default_apps_list_labels(self.settings_apps_tree())
+            if labels is not None and name in labels:
+                self.qmp.keys("ret")
+                break
+            self.qmp.keys("down")
+            time.sleep(0.3)
+        else:
+            raise AppError(f"the {DEFAULT_HANDLERS_ROW!r} row's list never focused {name!r}")
+        wait_for(lambda: default_apps_row_shows(self.settings_apps_tree(), name), 10,
+                 f"the {DEFAULT_HANDLERS_ROW!r} row did not show {name!r} after Return")
+
+    def run_default_handlers(self):
+        """GNOME Settings' Default Apps page switches a type's handler, and
+        GIO opens a file with it (#361, P-ST-09)."""
+        failures, evidence = [], {"apps": DEFAULT_HANDLERS_APPS, "types": DEFAULT_HANDLERS_TYPES}
+        self.settings_key = secrets.token_hex(8)
+        prepared = False
+        errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
+                  subprocess.SubprocessError)
+        try:
+            prepared = True
+            evidence["prepare"] = self.app("app-default-handlers", "prepare", timeout=60)
+            self.default_handler_check(evidence["prepare"], "a", "baseline")
+            evidence["baseline_open"] = self.default_handler_opens("a", "baseline")
+
+            nodes = self.open_default_apps_page()
+            if not default_apps_row_shows(nodes, DEFAULT_HANDLERS_APPS["a"][1]):
+                raise AppError(f"the {DEFAULT_HANDLERS_ROW!r} row does not start on {DEFAULT_HANDLERS_APPS['a'][1]!r}")
+            self.default_handler_choose("b")
+            self.frame("default-handlers.png")
+            evidence["switched"] = wait_for(
+                lambda: (s := self.app("app-default-handlers", "state"))
+                and s["defaults"].get(DEFAULT_HANDLERS_TYPES[0]) == DEFAULT_HANDLERS_APPS["b"][0] and s,
+                15, "choosing the handler in Settings did not change xdg-mime's default")
+            self.default_handler_check(evidence["switched"], "b", "after the switch")
+            evidence["switched_open"] = self.default_handler_opens("b", "after the switch")
+
+            self.app("wm-settings", "close", self.settings_key)
+            self.settings_key = secrets.token_hex(8)
+            nodes = self.open_default_apps_page()
+            if not default_apps_row_shows(nodes, DEFAULT_HANDLERS_APPS["b"][1]):
+                raise AppError(f"after reopening Settings the {DEFAULT_HANDLERS_ROW!r} row lost "
+                               f"{DEFAULT_HANDLERS_APPS['b'][1]!r}")
+            self.frame("default-handlers-restarted.png")
+            evidence["restarted"] = self.app("app-default-handlers", "state")
+            self.default_handler_check(evidence["restarted"], "b", "after reopening Settings")
+
+            # Negative control: the original handler, set outside Settings, launches again.
+            evidence["restored"] = self.app("app-default-handlers", "set", "a")
+            self.default_handler_check(evidence["restored"], "a", "after restoring")
+            evidence["restored_open"] = self.default_handler_opens("a", "after restoring")
+        except errors as error:
+            failures.append(f"{type(error).__name__}: {error}")
+            try:
+                evidence["failure_scene"] = self.app("app-scene")
+                self.frame("default-handlers-failure.png")
+            except errors as diagnostic:
+                evidence["failure_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
+        finally:
+            steps = [lambda: self.app("wm-settings", "close", self.settings_key)]
+            if prepared:
+                steps.append(lambda: evidence.__setitem__("cleanup", self.app("app-default-handlers", "cleanup")))
+            for step in steps:
+                try:
+                    step()
+                except errors as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            if evidence.get("cleanup", {}).get("left"):
+                failures.append(f"cleanup: the proof apps {evidence['cleanup']['left']} are still installed")
+            self.save("default-handlers.json", evidence)
+        return failures
+
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
         """Capture one virtio-gpu head's scanout via QMP screendump (PPM)."""
@@ -6424,6 +6545,46 @@ def apps_focus_on(nodes, title):
     return False
 
 
+def default_apps_entry(nodes):
+    """The label of the Apps list's row that opens the Default Apps page."""
+    return next((node for node in nodes if node["role"] == "label"
+                 and node["name"].replace("_", "") == DEFAULT_HANDLERS_PAGE), None)
+
+
+def default_apps_row(nodes):
+    """The Default Apps page's one combo row for Photos, or None."""
+    rows = [node for node in nodes if node["role"] == "combo box"
+            and node["name"].replace("_", "") == DEFAULT_HANDLERS_ROW]
+    if len(rows) > 1:
+        raise GateError(f"{len(rows)} rows are called {DEFAULT_HANDLERS_ROW!r}")
+    return rows[0] if rows else None
+
+
+def default_apps_row_shows(nodes, name):
+    """Whether the Photos row itself, not its open list, shows app `name`."""
+    for index, node in enumerate(nodes):
+        if node["role"] == "combo box" and node["name"].replace("_", "") == DEFAULT_HANDLERS_ROW:
+            shown, listed = [], None
+            for inner in nodes[index + 1:]:
+                if inner["depth"] <= node["depth"]:
+                    break
+                if listed is not None and inner["depth"] > listed:
+                    continue
+                listed = inner["depth"] if inner["role"] == "list item" else None
+                if inner["role"] == "label":
+                    shown.append(inner["name"])
+            return name in shown
+    return False
+
+
+def default_apps_list_labels(nodes):
+    """The labels of the focused item of an open app list, or None."""
+    for index, node in enumerate(nodes):
+        if node["role"] == "list item" and node.get("focused"):
+            return labels_under(nodes, index)
+    return None
+
+
 def apps_switch_row(nodes, title, subtitle=None):
     """The one switch of the row with `title` (or `subtitle`), or None."""
     targets = {title} | ({subtitle} if subtitle else set())
@@ -6472,7 +6633,8 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-CAPTURE-SCREENCAST", "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK", "V-REMOTE-KEYSYM", "V-REMOTE-TOUCH",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
+         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, SETTINGS_APPS_GATE, DEFAULT_HANDLERS_GATE,
+         "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA",
          "V-CLOUDDRIVE-MOUNT", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
 
 
@@ -6833,6 +6995,15 @@ def run(qmp, connect, out, record, display_bus):
                "restores both Run in Background and Notifications; a RequestBackground call from inside that app's "
                "sandbox is refused with its background entry at no and granted at yes "
                "(app-integration/settings-apps.json, settings-apps*.png)")
+        default_handlers = lane.run_default_handlers()
+        record(DEFAULT_HANDLERS_GATE, not default_handlers,
+               "; ".join(default_handlers)[:900] if default_handlers else
+               "two proof-only desktop apps claim image/jpeg and image/png: GNOME Settings' Default Apps page, opened "
+               "from the Apps panel, starts on the first, and a real click and real keys on its Photos row switch it "
+               "to the second, so that xdg-mime and mimeapps.list name it for both types, a GIO open of a fixture "
+               "PNG starts it once and the row still shows it in a new Settings; setting the first back outside "
+               "Settings starts the first again, and the proof apps and mimeapps.list are put back "
+               "(app-integration/default-handlers.json, default-handlers*.png)")
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
