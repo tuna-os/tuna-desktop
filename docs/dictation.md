@@ -100,3 +100,95 @@ With the Flatpak, `hex` is `flatpak run io.github.anomalyco.Hex`.
 - [`runa/dictation`](../runa/dictation): the same in a session of Runa.
 
 Neither uses a microphone or a real Hex.
+
+## Known issue: Hex's listener does not start on Ohio
+
+Report for the Hex project (`io.github.anomalyco.Hex`, FlatPark). Not fixed in
+Tuna: the call is in Hex, not in `crates/dictation`.
+
+Evidence: tuna-os/ohio run 53294485631, artifact `plain-e2e-dictation-stable`
+(`dictation-proof.log` lines 81-84, `hex-status.json`, `journal.log` lines
+355, 376 and 384), diagnosis in tuna-os/ohio commit 23002a54. `hex-status.json`
+has `listener.running=false` with the portal error
+`Could not register app ID: Can't manually register a org.flatpak application.`
+
+The failing call: in anomalyco/hex (default branch `dev`; there is no `main`)
+at commit `22b192e6b59465c42bb35f363516351450855cdf`, `src/linux/portal.rs`
+(about lines 294-318) always calls
+`org.freedesktop.host.portal.Registry.Register` with `APP_ID` `anomaly.hex`
+after it opens the portal bus. If the error is anything other than
+`org.freedesktop.DBus.Error.Unknown*`, it returns
+`Err("the desktop portal could not identify Hex ...")`. Inside the
+`io.github.anomalyco.Hex` Flatpak, xdg-desktop-portal refuses that call ("Can't
+manually register a flatpak application"), so portal setup fails and the
+listener never starts. Tuna only spawns `flatpak run io.github.anomalyco.Hex`
+(`hex.rs`) and makes no portal `Registry` call.
+
+Proposed patch for `src/linux/portal.rs`: skip the call when `/.flatpak-info`
+exists, because the portal already knows a sandboxed app's ID. Behaviour outside
+Flatpak is unchanged. No process spawning, no new dependencies.
+
+```diff
+diff --git a/src/linux/portal.rs b/src/linux/portal.rs
+index 1494140..709e41e 100644
+--- a/src/linux/portal.rs
++++ b/src/linux/portal.rs
+@@ -136,6 +136,12 @@ fn triggers(shortcuts: Vec<(String, Results)>) -> HashMap<String, Option<String>
+         .collect()
+ }
+ 
++/// Inside Flatpak the portal already knows the app's ID and refuses
++/// `Registry.Register` from sandboxed callers.
++fn sandboxed(flatpak_info: &Path) -> bool {
++    flatpak_info.exists()
++}
++
+ /// An unknown method or interface: an older portal without that call.
+ fn unknown(error: &zbus::Error) -> bool {
+     let name = match error {
+@@ -294,7 +300,9 @@ impl PortalBus {
+         let written = ensure_desktop_entry()?;
+         // Host apps have no sandbox identity; older portals without the
+         // registry derive one from the systemd unit instead.
+-        if let Err(error) = bus.call::<_, ()>(
++        if sandboxed(Path::new("/.flatpak-info")) {
++            tracing::debug!("sandboxed: the portal already knows the app id");
++        } else if let Err(error) = bus.call::<_, ()>(
+             DESKTOP_PATH,
+             "org.freedesktop.host.portal.Registry",
+             "Register",
+@@ -1321,6 +1329,17 @@ pub(crate) fn readable_trigger(description: &str) -> String {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn flatpak_info_marks_a_sandbox() {
++        let dir = std::env::temp_dir().join(format!("hex-sandboxed-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let info = dir.join(".flatpak-info");
++        assert!(!sandboxed(&info));
++        std::fs::write(&info, "").unwrap();
++        assert!(sandboxed(&info));
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
++
+     /// A session the desktop already ended answers Close with UnknownMethod
+     /// or UnknownObject (GNOME 46, #739); Hex counts it as closed.
+     #[test]
+```
+
+Commands run in a scratch clone of `https://github.com/anomalyco/hex` (branch
+`dev`, commit above):
+
+- `rustfmt --check --edition 2024 src/linux/portal.rs`: clean.
+- `cargo test --locked --bin hex flatpak_info`: could not finish here. The
+  build fails in `alsa-sys` (`Package 'alsa' not found`), and this container
+  has no `apt-get` to install `libasound2-dev`. Hex's CI runs
+  `cargo clippy --locked --bin hex -- -D warnings`, which needs the same
+  libraries.
+- Instead, the helper and the test were copied verbatim into a standalone file
+  and run with `rustc --edition 2024 --test t.rs && ./t`:
+  `test tests::flatpak_info_marks_a_sandbox ... ok`, 1 passed.
+
+Owner step: send this report to the Hex project (anomalyco/hex). tuna-os/ohio#715
+then needs its pin bumped once a fix ships.
