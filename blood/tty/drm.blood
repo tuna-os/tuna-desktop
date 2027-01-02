@@ -1,0 +1,160 @@
+/// One screen through the kernel's mode setting: find a connected display, make a buffer the CPU
+/// can write, and scan it out. This is what libdrm wraps.
+namespace tty
+
+/// `_IOWR('d', nr, size)`.
+priv fn drm(nr: u64, size: u64) -> u64 { 0xC000_0000 | (size << 16) | (0x64 << 8) | nr }
+
+const GETRESOURCES: u64 = 0xA0
+const SETCRTC: u64 = 0xA2
+const GETENCODER: u64 = 0xA6
+const GETCONNECTOR: u64 = 0xA7
+const ADDFB: u64 = 0xAE
+const DIRTYFB: u64 = 0xB1
+const CREATE_DUMB: u64 = 0xB2
+const MAP_DUMB: u64 = 0xB3
+const CONNECTED: u32 = 1
+/// `struct drm_mode_modeinfo` is 68 bytes.
+const MODE_WORDS: u64 = 17
+
+pub struct Screen {
+    fd: i32
+    pub w: i32
+    pub h: i32
+    /// Bytes from one row to the next in the buffer.
+    pitch: u64
+    map: u64
+    framebuffer: u32
+}
+
+/// What to show, and where.
+priv struct Output {
+    connector: u32
+    encoder: u32
+    crtcs: Vec<u32>
+    mode: Vec<u32>
+}
+
+/// The first connected display and its preferred mode, which the kernel lists first.
+priv fn find_output(fd: i32) -> Option<Output> needs { Device } {
+    // The first call counts, the second fills.
+    let res = record(16)
+    if Device.ioctl(fd, drm(GETRESOURCES, 64), mut res.view_of_mut()) != 0 { return .None }
+    let crtc_count = res[9]
+    let connector_count = res[10]
+    if crtc_count == 0 || connector_count == 0 || crtc_count > 32 || connector_count > 32 { return .None }
+    let crtcs = record(crtc_count.to_u64())
+    let connectors = record(connector_count.to_u64())
+    let again = record(16)
+    point(mut again, 2, mut crtcs)
+    point(mut again, 4, mut connectors)
+    again[9] = crtc_count
+    again[10] = connector_count
+    if Device.ioctl(fd, drm(GETRESOURCES, 64), mut again.view_of_mut()) != 0 { return .None }
+    for id in connectors {
+        let info = record(20)
+        info[12] = id
+        if Device.ioctl(fd, drm(GETCONNECTOR, 80), mut info.view_of_mut()) != 0 { continue }
+        let modes = info[8]
+        if info[15] != CONNECTED || modes == 0 || modes > 256 { continue }
+        let list = record(modes.to_u64() * MODE_WORDS)
+        let ask = record(20)
+        point(mut ask, 2, mut list)
+        ask[8] = modes
+        ask[12] = id
+        if Device.ioctl(fd, drm(GETCONNECTOR, 80), mut ask.view_of_mut()) != 0 { continue }
+        let mode: Vec<u32> = Vec.new()
+        for i in 0..MODE_WORDS { mode.push(list[i]) }
+        return .Some(Output { connector: id, encoder: ask[11], crtcs, mode })
+    }
+    .None
+}
+
+/// The display controller behind the connector's encoder, or else the first there is.
+priv fn controller(fd: i32, output: Output) -> u32 needs { Device } {
+    if output.encoder != 0 {
+        let info = record(5)
+        info[0] = output.encoder
+        if Device.ioctl(fd, drm(GETENCODER, 20), mut info.view_of_mut()) == 0 && info[2] != 0 { return info[2] }
+    }
+    output.crtcs[0]
+}
+
+/// Takes over the display on `path`, or `.None` when it has none or another program holds it.
+pub fn Screen.open(path: str) -> Option<Screen> needs { Device } {
+    let fd = open_device(path)
+    if fd < 0 { return .None }
+    let .Some(output) = find_output(fd) else {
+        let _ = Device.close(fd)
+        return .None
+    }
+    // hdisplay and vdisplay are the 16 bits after the clock and after htotal and hskew.
+    let w = output.mode[1] & 0xffff
+    let h = output.mode[3] >> 16
+    let dumb = record(8)
+    dumb[0] = h
+    dumb[1] = w
+    dumb[2] = 32
+    if Device.ioctl(fd, drm(CREATE_DUMB, 32), mut dumb.view_of_mut()) != 0 {
+        let _ = Device.close(fd)
+        return .None
+    }
+    let handle = dumb[4]
+    let pitch = dumb[5]
+    let size = dumb[6].to_u64() | (dumb[7].to_u64() << 32)
+    let fb = record(7)
+    fb[1] = w
+    fb[2] = h
+    fb[3] = pitch
+    fb[4] = 32
+    fb[5] = 24
+    fb[6] = handle
+    let place = record(4)
+    place[0] = handle
+    if Device.ioctl(fd, drm(ADDFB, 28), mut fb.view_of_mut()) != 0 || Device.ioctl(fd, drm(MAP_DUMB, 16), mut place.view_of_mut()) != 0 {
+        let _ = Device.close(fd)
+        return .None
+    }
+    let offset = place[2].to_u64() | (place[3].to_u64() << 32)
+    // Readable and writable, shared with the device.
+    let map = Device.mmap(0, size, 3, 1, fd, offset.cast_signed())
+    if map == 0xffff_ffff_ffff_ffff {
+        let _ = Device.close(fd)
+        return .None
+    }
+    let screen = Screen { fd, w: w.cast_signed(), h: h.cast_signed(), pitch: pitch.to_u64(), map, framebuffer: fb[0] }
+    // `struct drm_mode_crtc`: the connectors, then the controller, buffer and mode.
+    let connectors = record(1)
+    connectors[0] = output.connector
+    let set = record(9)
+    point(mut set, 0, mut connectors)
+    set[2] = 1
+    set[3] = controller(fd, output)
+    set[4] = screen.framebuffer
+    set[8] = 1
+    for word in output.mode { set.push(word) }
+    if Device.ioctl(fd, drm(SETCRTC, 104), mut set.view_of_mut()) != 0 || connectors[0] == 0 {
+        let _ = Device.close(fd)
+        return .None
+    }
+    .Some(screen)
+}
+
+/// Puts `picture`, which must be the screen's size, on the display.
+pub fn Screen.show(s: Screen, picture: canvas.Image) needs { Device } {
+    if picture.w != s.w || picture.h != s.h { return }
+    let row = s.w.cast_unsigned().to_u64()
+    if s.pitch == row * 4 {
+        let _ = Device.copy(s.map, picture.px.view_of(), s.pitch * s.h.cast_unsigned().to_u64())
+    } else {
+        let line: Vec<u32> = record(row)
+        for y in 0..s.h.cast_unsigned().to_u64() {
+            for x in 0..row { line[x] = picture.px[y * row + x] }
+            let _ = Device.copy(s.map + y * s.pitch, line.view_of(), row * 4)
+        }
+    }
+    // Displays that are not scanned out of memory, such as a virtual machine's, are told.
+    let dirty = record(6)
+    dirty[0] = s.framebuffer
+    let _ = Device.ioctl(s.fd, drm(DIRTYFB, 24), mut dirty.view_of_mut())
+}

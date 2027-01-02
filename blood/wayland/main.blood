@@ -1,6 +1,7 @@
-/// `tuna-blood-server [--window] [--seconds N] [--shot FILE.ppm] [COMMAND]` serves Wayland
-/// clients. With `--window` its screen is a window on the desktop it runs in, which gives it a
-/// real mouse and keyboard. Without, the screen exists only in memory. A control socket,
+/// `tuna-blood-server [--window | --tty] [--seconds N] [--shot FILE.ppm] [COMMAND]` serves
+/// Wayland clients. With `--window` its screen is a window on the desktop it runs in; with
+/// `--tty` it is the computer's own display, mouse and keyboard, from a text console. With
+/// neither, the screen exists only in memory. A control socket,
 /// `$XDG_RUNTIME_DIR/tuna-blood.sock`, can drive input.
 namespace wayland
 
@@ -15,24 +16,26 @@ fn number(text: str) -> u64 {
 }
 
 /// Waits for input, `wait` milliseconds at most, and handles what arrived from clients and the
-/// control socket. `host` is the window's socket, or -1, watched so its input wakes us.
-priv fn pump(mut s: Server, listener: i32, control: i32, host: i32, wait: i32) needs { linux.Libc } {
+/// control socket. `others` are the window's socket or the input devices, watched so that their
+/// input wakes us.
+priv fn pump(mut s: Server, listener: i32, control: i32, others: Vec<i32>, wait: i32) needs { linux.Libc } {
     let fds: Vec<i32> = Vec.new()
     fds.push(listener)
     fds.push(control)
-    fds.push(host)
+    for fd in others { fds.push(fd) }
+    let first = fds.len()
     for c in s.clients { fds.push(c.fd) }
     let ready: [u8; 64] = [0; 64]
     let _ = linux.poll(fds.view_of(), mut ready, wait)
     let waiting = fds.len()
     // Clients first, from the last, so that dropping one leaves the others' places alone.
     let n = if waiting > 64 { 64u64 } else { waiting }
-    while n > 3 {
+    while n > first {
         n -= 1
-        if ready[n] == 1 { read(mut s, n - 3) }
+        if ready[n] == 1 { read(mut s, n - first) }
     }
     if ready[1] == 1 { command(mut s, control) }
-    if ready[0] == 1 && s.clients.len() < 61 {
+    if ready[0] == 1 && s.clients.len() < 30 {
         let fd = linux.accept(listener)
         if fd >= 0 { s.accept(fd) }
     }
@@ -107,12 +110,39 @@ priv fn flush(mut s: Server) needs { linux.Libc } {
     }
 }
 
+/// Passes the computer's mouse and keyboard to the screen.
+priv fn from_devices(mut s: Server, inputs: tty.Inputs) needs { linux.Libc, tty.Device } {
+    for input in inputs.take() {
+        match input {
+            .Key { code, pressed } => s.key(code, pressed),
+            .Button { button, pressed } => s.button(button, pressed),
+            .Moved { dx, dy } => s.point_at(s.pointer_x + dx, s.pointer_y + dy),
+            .At { x, y } => {
+                let to_x = if x < 0 { s.pointer_x } else { (x.to_i64() * s.width.to_i64() / 65536).to_i32() }
+                let to_y = if y < 0 { s.pointer_y } else { (y.to_i64() * s.height.to_i64() / 65536).to_i32() }
+                s.point_at(to_x, to_y)
+            }
+            // A notch is 15 units, and the wheel turned away scrolls up.
+            .Wheel { notches } => s.scroll(0, -notches * 15 * 256),
+        }
+    }
+}
+
+/// Moves the pointer, keeping it on the screen.
+priv fn Server.point_at(mut s: Server, x: i32, y: i32) {
+    let cx = if x < 0 { 0 } else if x >= s.width { s.width - 1 } else { x }
+    let cy = if y < 0 { 0 } else if y >= s.height { s.height - 1 } else { y }
+    s.move_pointer(cx, cy)
+    s.damaged = true
+}
+
 /// How the program was asked to run.
 priv struct Options {
     seconds: u64 = 0
     shot: str = ""
     command: str = ""
     windowed: bool = false
+    console: bool = false
 }
 
 priv fn options(args: Vec<str>) -> Options {
@@ -122,6 +152,7 @@ priv fn options(args: Vec<str>) -> Options {
         if args[i] == "--seconds" && i + 1 < args.len() { i += 1; o.seconds = number(args[i]) }
         else if args[i] == "--shot" && i + 1 < args.len() { i += 1; o.shot = args[i].clone() }
         else if args[i] == "--window" { o.windowed = true }
+        else if args[i] == "--tty" { o.console = true }
         else { o.command = args[i].clone() }
         i += 1
     }
@@ -129,18 +160,20 @@ priv fn options(args: Vec<str>) -> Options {
 }
 
 /// Runs until asked to stop, showing the screen in `window` when there is one.
-priv fn run(mut s: Server, o: Options, mut window: client.Client, listener: i32, control: i32, name: str) needs { linux.Libc } {
-    let host = if o.windowed { window.descriptor() } else { -1 }
+priv fn run(mut s: Server, o: Options, mut window: client.Client, display: Option<tty.Screen>, inputs: tty.Inputs, listener: i32, control: i32, name: str) needs { linux.Libc, tty.Device } {
     let start = linux.millis()
     let last = start
     // A frame the window has not taken yet.
     let pending = false
     while !s.quit {
         let busy = s.damaged || pending
-        pump(mut s, listener, control, host, if busy { 4 } else { 200 })
+        let others = inputs.descriptors()
+        if o.windowed { others.push(window.descriptor()) }
+        pump(mut s, listener, control, others, if busy { 4 } else { 200 })
         let now = linux.millis()
         s.time = ((now - start) % 0xffffffff).to_u32()
         if o.windowed && from_host(mut s, mut window) { break }
+        from_devices(mut s, inputs)
         s.refocus()
         for program in std.mem.take(mut s.launch) { linux.spawn(program, name) }
         if now - last >= FRAME_MS && (s.damaged || pending) {
@@ -150,6 +183,10 @@ priv fn run(mut s: Server, o: Options, mut window: client.Client, listener: i32,
                 s.compose()
                 s.frame_done(s.time)
                 pending = o.windowed
+                if display is .Some(screen) {
+                    s.screen.arrow(s.pointer_x, s.pointer_y)
+                    screen.show(s.screen)
+                }
             }
             if pending { pending = !window.present(s.screen) }
         }
@@ -159,7 +196,7 @@ priv fn run(mut s: Server, o: Options, mut window: client.Client, listener: i32,
 }
 
 pub fn main() -> u8 {
-    provide { linux.Libc, std.sys.Host } {
+    provide { linux.Libc, tty.Device, std.sys.Host } {
         let o = options(std.os.args())
         // The window is opened first: it connects to the desktop this runs in, and `name`
         // is what programs started from here connect to.
@@ -180,9 +217,30 @@ pub fn main() -> u8 {
         }
         let control = linux.listen("tuna-blood.sock")
         if control < 0 { return 10 }
-        let s = Server.new(1280, 800)
+        // The display is taken last, so that a failure above leaves the console as it was.
+        let display: Option<tty.Screen> = .None
+        if o.console {
+            for card in 0..4u32 {
+                display = tty.Screen.open("/dev/dri/card$card")
+                if display is .Some(_) { break }
+            }
+            if !(display is .Some(_)) {
+                std.sys.Stdio.eprintln("no display to take: run from a text console, as root or in the video group")
+                return 4
+            }
+        }
+        let inputs = if o.console { tty.Inputs.open() } else { tty.Inputs.none() }
+        let s = match display {
+            .Some(screen) => Server.new(screen.w, screen.h),
+            .None => Server.new(1280, 800),
+        }
+        if o.console { tty.console_graphics(true) }
         linux.spawn(if o.command != "" { o.command } else { "tuna-blood-bar" }, name)
-        run(mut s, o, mut window, listener, control, name)
+        run(mut s, o, mut window, display, inputs, listener, control, name)
+        if o.console {
+            inputs.close()
+            tty.console_graphics(false)
+        }
         s.compose()
         if o.shot != "" {
             let written = try {

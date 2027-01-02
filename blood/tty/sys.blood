@@ -1,0 +1,39 @@
+/// The calls for device files. The kernel's structures are passed as arrays of words, which is
+/// what they are: every field is 32 bits, or 64 as two words, low one first.
+namespace tty
+
+pub extern service Device {
+    fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 = "open"
+    fn close(fd: i32) -> i32 = "close"
+    fn ioctl(fd: i32, request: u64, ...@ptr mut words: [u32]) -> i32 = "ioctl"
+    fn ioctl_value(fd: i32, request: u64, ...value: u64) -> i32 = "ioctl"
+    fn read(fd: i32, @ptr mut words: [u32], count: u64) -> i64 = "read"
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    fn copy(to: u64, @ptr from: [u32], bytes: u64) -> u64 = "memcpy"
+    /// `memset` of no bytes answers the address it was given, for a structure that points at
+    /// another.
+    fn address_of(@ptr mut words: [u32], byte: i32, count: u64) -> u64 = "memset"
+}
+
+const O_RDWR: i32 = 2
+const O_NONBLOCK_CLOEXEC: i32 = 0x80800
+
+fn open_device(path: str) -> i32 needs { Device } {
+    let bytes = std.bytes.of_str(path)
+    bytes.push(0)
+    Device.open(bytes.view_of(), O_RDWR | O_NONBLOCK_CLOEXEC, 0)
+}
+
+/// `words` zeros.
+fn record(words: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for _ in 0..words { out.push(0) }
+    out
+}
+
+/// Stores a pointer to `list` in the two words of `into` at `at`.
+fn point(mut into: Vec<u32>, at: u64, mut list: Vec<u32>) needs { Device } {
+    let address = Device.address_of(mut list.view_of_mut(), 0, 0)
+    into[at] = (address & 0xffff_ffff).to_u32()
+    into[at + 1] = (address >> 32).to_u32()
+}

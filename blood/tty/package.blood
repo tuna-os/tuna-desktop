@@ -1,0 +1,11 @@
+/// A screen and input devices without another desktop: kernel mode setting and evdev, by their
+/// ioctls. No libdrm, no libinput.
+Package {
+    name: "tty"
+    deps: [
+        Dep { name: "canvas" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["close", "ioctl", "memcpy", "memset", "mmap", "open", "read"]
+    } }
+}

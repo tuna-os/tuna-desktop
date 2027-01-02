@@ -28,7 +28,21 @@ maximize it there, and copy and paste between applications.
 
 Your own desktop usually keeps Super for itself. **Ctrl+Alt** does the same inside the window.
 
-The server can't drive a real screen yet, so this is not something to log in to.
+## On a screen of its own
+
+With `--tty` the server takes the computer's display, mouse and keyboard itself, through the
+kernel's mode setting and evdev. To try that safely, in a virtual machine
+(`qemu-system-x86`, `busybox-static`, `zstd`; the script says how to give it a readable kernel):
+
+    ./run-vm.sh
+
+On real hardware, from a text console, as root or a user in the `video` and `input` groups, after
+`./start.sh` has built it:
+
+    out/tuna-blood-server --tty
+
+That has only been tried in the virtual machine. While it runs it holds the keyboard, so you
+can't switch consoles: **Super+E** quits. Have another way in, such as SSH, the first time.
 
 ## What is here
 
@@ -38,6 +52,8 @@ The server can't drive a real screen yet, so this is not something to log in to.
 - `client/` a Wayland client for one window or panel.
 - `wire/` the Wayland message format, shared by both.
 - `linux/` the libc calls both need: sockets that pass descriptors, shared memory, `poll`.
+- `tty/` kernel mode setting and evdev by their ioctls: the work of libdrm and libinput, without
+  acceleration, gestures or hot-plugging.
 - `canvas/` pictures in memory: blending and anti-aliased rounded shapes.
 - `font/` TrueType outlines read and rasterized. No shaping, kerning or hinting.
 - `policy/` window policy, tested without a display.
@@ -68,8 +84,8 @@ take `--shot FILE.ppm` to draw without a compositor.
 
 ## Not done
 
-A real screen, popup menus (so most GTK and Qt apps will not work well), XWayland,
-drag and drop, middle-click paste, more than one monitor, screen reader support and a lock screen. In the text: shaping,
+Popup menus (so most GTK and Qt apps will not work well), GPU drawing, XWayland, drag and drop,
+middle-click paste, more than one monitor, console switching, plugging devices in while it runs, screen reader support and a lock screen. In the text: shaping,
 right-to-left, fallback fonts and CFF fonts (so not Adwaita Sans or Cantarell). In the toolkit:
 scrolling, entry, combo, slider and expander rows, popovers, dialogs and icons. The keyboard
 layout is always US.
