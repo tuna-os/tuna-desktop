@@ -17,6 +17,8 @@
 - cargo:focus_ring_width_changes_the_drawn_ring
 - cargo:focus_ring_colors_change_and_damage_the_drawn_ring
 - cargo:focus_ring_follows_the_accent_unless_overridden
+- cargo:focus_ring_radius_shapes_the_drawn_corner
+- cargo:focus_ring_rounds_with_the_window_corners
 - proof:G-SCROLL-FOCUS-RING-GRADIENT
 - cargo:focus_ring_gradient_keys_parse_strictly
 - cargo:focus_ring_gradient_runs_along_its_angle
@@ -129,6 +131,7 @@ layout and gesture snap points follow centering mode, and the default width (or,
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
 `edge` (PaperWM's edge focus mode) keeps the focused column at the nearer edge of the work area, also after a swipe.
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
+The focus ring's corners follow the window's clip radius (`round-all-corners`, #4157), with no setting; strip borders stay square.
 The focus ring's active colour follows GNOME's accent, live, unless `focus-ring-active-color` or `focus-ring-active-gradient` overrides it.
 `selection-border-radius` stays one setting for the selection's four corners, where PaperWM sets the top and bottom apart:
 a decision, not an open gap ([ruling on #2027](https://github.com/tuna-os/tuna-desktop/issues/2027#issuecomment-7979102149)).

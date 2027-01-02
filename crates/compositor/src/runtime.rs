@@ -14419,7 +14419,12 @@ fn focus_ring_elements(
                 };
                 look.map_or_else(Vec::new, |look| {
                     let width = manager.focus_ring().width;
-                    ring_elements(owner, rect, width, look, mark.alpha, view)
+                    // Concentric with the window's clip, past its border.
+                    let radius = match manager.round_corner_radius(mark.window) {
+                        0 => 0,
+                        window => window + manager.strip_border_width(mark.window),
+                    };
+                    rounded_ring_elements(owner, rect, width, radius, look, mark.alpha, view)
                 })
             }
             crate::windows::FocusIndicator::None => Vec::new(),
@@ -14852,6 +14857,21 @@ fn ring_elements(
     owner: RingOwner,
     rect: Rectangle<i32, Logical>,
     width: i32,
+    look: ([f32; 3], Option<crate::windows::Gradient>),
+    alpha: f32,
+    view: View,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    rounded_ring_elements(owner, rect, width, 0, look, alpha, view)
+}
+
+/// [`ring_elements`] with the ring's inner corners rounded to `radius`
+/// logical pixels and its outer corners to `radius + width`, concentric
+/// with a rounded window. 0 keeps the corners square.
+fn rounded_ring_elements(
+    owner: RingOwner,
+    rect: Rectangle<i32, Logical>,
+    width: i32,
+    radius: i32,
     (color, gradient): ([f32; 3], Option<crate::windows::Gradient>),
     alpha: f32,
     view: View,
@@ -14878,17 +14898,23 @@ fn ring_elements(
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
-    let sides = [
-        at(0, 0, w, b),
-        at(0, h - b, w, b),
-        at(0, b, b, h - 2 * b),
-        at(w - b, b, b, h - 2 * b),
-    ];
+    let sides: Vec<_> = if radius > 0 {
+        rounded_band(w, h, b, (f64::from(radius) * view.scale).round() as i32)
+            .into_iter()
+            .map(|(x, y, w, h)| (at(x, y, w, h), w >= h))
+            .collect()
+    } else {
+        vec![
+            (at(0, 0, w, b), true),
+            (at(0, h - b, w, b), true),
+            (at(0, b, b, h - 2 * b), false),
+            (at(w - b, b, b, h - 2 * b), false),
+        ]
+    };
     let pieces: Vec<_> = match gradient {
-        None => sides.into_iter().map(|side| (side, color)).collect(),
+        None => sides.into_iter().map(|(side, _)| (side, color)).collect(),
         Some(gradient) => sides
             .into_iter()
-            .zip([true, true, false, false])
             .flat_map(|(side, across)| gradient_segments(side, across, r, gradient))
             .map(|(side, color)| (side, color * alpha))
             .collect(),
@@ -14917,6 +14943,73 @@ fn ring_elements(
             })
             .collect()
     })
+}
+
+/// The band `b` thick inside a `w` by `h` rounded rectangle whose corners
+/// have radius `inner + b`, and outside the concentric rectangle of corner
+/// radius `inner`, as non-overlapping `(x, y, w, h)` rectangles in pixels
+/// from its corner. A pixel is in when its centre is. Rows that differ
+/// only at the arcs are cut at the arcs' ends and rows alike are merged,
+/// so the count follows the corners, not the window.
+fn rounded_band(w: i32, h: i32, b: i32, inner: i32) -> Vec<(i32, i32, i32, i32)> {
+    let half = f64::from(w.min(h)) / 2.0;
+    let outer_radius = (f64::from(inner + b)).min(half);
+    let inner_radius = f64::from(inner).min(outer_radius - f64::from(b)).max(0.0);
+    let cut = outer_radius.ceil() as i32;
+    // First pixel whose centre is inside a corner arc of `radius` centred
+    // `radius` from the edge at `edge`, in the row whose centre is `yc`.
+    let start = |edge: i32, radius: f64, yc: f64| -> i32 {
+        let top = f64::from(edge) + radius;
+        let bottom = f64::from(h - edge) - radius;
+        let dy = if yc < top {
+            top - yc
+        } else if yc > bottom {
+            yc - bottom
+        } else {
+            return edge;
+        };
+        let reach = (radius * radius - dy * dy).max(0.0).sqrt();
+        ((f64::from(edge) + radius - reach - 0.5).ceil() as i32).max(edge)
+    };
+    let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
+    // Rectangles that ended on the previous row, by x and width.
+    let mut open: std::collections::HashMap<(i32, i32), usize> = std::collections::HashMap::new();
+    for y in 0..h {
+        let yc = f64::from(y) + 0.5;
+        let x0 = start(0, outer_radius, yc);
+        let runs = if y < b || y >= h - b {
+            vec![(x0, w - 2 * x0)]
+        } else {
+            let x1 = start(b, inner_radius, yc).max(x0);
+            vec![(x0, x1 - x0), (w - x1, x1 - x0)]
+        };
+        let mut next = std::collections::HashMap::new();
+        for (x, width) in runs {
+            let end = x + width;
+            let mut bounds = vec![x];
+            bounds.extend([cut, w - cut].into_iter().filter(|c| *c > x && *c < end));
+            bounds.push(end);
+            for pair in bounds.windows(2) {
+                let key = (pair[0], pair[1] - pair[0]);
+                if key.1 <= 0 {
+                    continue;
+                }
+                let index = match open.get(&key) {
+                    Some(index) => {
+                        rects[*index].3 += 1;
+                        *index
+                    }
+                    None => {
+                        rects.push((key.0, y, key.1, 1));
+                        rects.len() - 1
+                    }
+                };
+                next.insert(key, index);
+            }
+        }
+        open = next;
+    }
+    rects
 }
 
 /// One side of a ring as adjoining solids, split along x (`across`) or y,
@@ -15057,6 +15150,70 @@ mod focus_ring_tests {
         // Diagonally, the ends are the corners.
         let diagonal = red_to_blue(135, (300, 200), VIEW);
         assert!(red(at(&diagonal, 192, 92)) && blue(at(&diagonal, 807, 507)));
+    }
+
+    /// A rounded ring is the band between concentric rounded rectangles:
+    /// the corner just inside the outer arc is bare, the square ring's is
+    /// not, and the straight sides and a gradient's segments are whole.
+    #[test]
+    fn focus_ring_radius_shapes_the_drawn_corner() {
+        let rect = Rectangle::new((100, 50).into(), (300, 200).into());
+        let draw = |radius, gradient| {
+            let look = (RED, gradient);
+            rounded_ring_elements(RingOwner::Focus, rect, 4, radius, look, 1.0, VIEW)
+        };
+        // The ring spans (192, 92) to (808, 508) physical; 5px inside its
+        // corner is past the 2 * (15 + 4) = 38px arc.
+        let square = draw(0, None);
+        let round = draw(15, None);
+        assert_eq!(at(&square, 197, 97).a(), 1.0);
+        assert!(round
+            .iter()
+            .all(|e| !e.geometry(1.0.into()).contains((197, 97))));
+        // Mid-side and mid-top are solid, the inside stays open, and the
+        // ring is symmetric.
+        for (x, y) in [(192, 300), (807, 300), (500, 92), (500, 507)] {
+            assert_eq!(at(&round, x, y).a(), 1.0, "{x},{y}");
+        }
+        assert!(round
+            .iter()
+            .all(|e| !e.geometry(1.0.into()).contains((500, 300))));
+        let covered = |x: i32, y: i32| {
+            round
+                .iter()
+                .filter(|e| e.geometry(1.0.into()).contains((x, y)))
+                .count()
+        };
+        for (x, y) in [(200, 100), (210, 96), (193, 120), (230, 93)] {
+            assert_eq!(covered(x, y), covered(999 - x, y), "{x},{y}");
+            assert_eq!(covered(x, y), covered(x, 599 - y), "{x},{y}");
+        }
+        // A gradient spans the rounded ring without overlap or gaps.
+        let gradient = Some(Gradient {
+            from: RED,
+            to: BLUE,
+            angle: 180,
+        });
+        let plain = draw(15, None);
+        let graded = draw(15, gradient);
+        let area = |elements: &[SolidColorRenderElement]| -> i32 {
+            elements
+                .iter()
+                .map(|e| e.geometry(1.0.into()).size)
+                .map(|size| size.w * size.h)
+                .sum()
+        };
+        assert_eq!(area(&graded), area(&plain));
+        assert!(area(&plain) < area(&square));
+        for element in &plain {
+            let side = element.geometry(1.0.into());
+            for x in side.loc.x..side.loc.x + side.size.w {
+                for y in side.loc.y..side.loc.y + side.size.h {
+                    at(&graded, x, y);
+                }
+            }
+        }
+        assert!(plain.len() < 400, "{} pieces", plain.len());
     }
 
     /// Every ring pixel lies in one segment, and nothing lies elsewhere.

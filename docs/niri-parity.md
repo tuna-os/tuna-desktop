@@ -26,6 +26,12 @@ and `selection-border-radius`, the radius of all four outer corners in
 logical pixels (0 is square; -1, the default, keeps them concentric with
 the window's 15px corners).
 
+The ring, unlike niri's, follows the window's rounded corners (for
+example with `round-all-corners`): its inner corners take the window's
+radius and its outer corners that plus the width, so it stays concentric
+with the window, with no setting. A square window gets a square ring, and
+the strip's `border-*` stays square (#4157).
+
 The ring takes niri's `focus-ring` options from the same schema, live:
 `focus-ring-width` (4 logical pixels; 0 draws none) and, as `#rrggbb`,
 `focus-ring-active-color` (empty, the default: GNOME's accent colour, where
