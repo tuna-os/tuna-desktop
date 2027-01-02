@@ -1,0 +1,9 @@
+# A test interface.
+interface org.tuna.blood
+
+type Mood (happy, busy)
+
+method Ping(ping: string) -> (pong: string)
+method Count(to: int) -> (n: int)
+method SetMood(mood: Mood, note: ?string) -> ()
+method Later() -> ()
