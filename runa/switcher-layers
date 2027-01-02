@@ -83,7 +83,7 @@ switch 1 alpha "off again, the list is by recency alone"    # [alpha] gamma [bet
 # that another command opens, and that the compositor reports focused.
 rules='[{"app-id": <"switchblade">, "open-floating": <true>}, {"app-id": <"org.gnome.Calculator">, "open-floating": <true>}]'
 loaded='org.tuna.shell.strip window-rules: loaded 2 rules of 2'
-logged() { agent logs --lines 400 | grep -q -e "$1"; }
+logged() { local out; out=$(agent logs --lines 400) && grep -q -e "$1" <<<"$out"; }
 opens_floating() {
     local app id
     for app in switchblade org.gnome.Calculator; do
