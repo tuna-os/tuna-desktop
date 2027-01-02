@@ -7968,8 +7968,10 @@ class DefaultHandlers(unittest.TestCase):
                 ('left behind', 'still installed'),
         ):
             with self.subTest(broken=broken):
-                failures, _, _ = self.drive(broken=broken)
+                failures, evidence, _ = self.drive(broken=broken)
                 self.assertIn(snippet, '; '.join(failures))
+                if broken == 'settings writes nothing':
+                    self.assertTrue(evidence.get('failure_tree') or evidence.get('failure_tree_diagnostic'))
 
     def test_choice_and_row_helpers_read_only_the_row_and_the_open_list(self):
         def node(role, name, depth, focused=False):
@@ -7978,9 +7980,11 @@ class DefaultHandlers(unittest.TestCase):
         nodes = [node('combo box', '_Photos', 1), node('label', 'Photos', 2), node('label', 'Image Viewer', 2),
                  node('list item', '', 2), node('label', 'Tuna VM handler B', 3)]
         self.assertTrue(app.default_apps_row_shows(nodes, 'Image Viewer'))
-        self.assertFalse(app.default_apps_row_shows(nodes, 'Tuna VM handler B'))
         self.assertIsNone(app.default_apps_list_labels(nodes))
+        # The current app is drawn in a list item, as AdwComboRow does.
+        self.assertTrue(app.default_apps_row_shows(nodes, 'Tuna VM handler B'))
         nodes[3]['focused'] = True
+        self.assertFalse(app.default_apps_row_shows(nodes, 'Tuna VM handler B'))
         self.assertEqual(app.default_apps_list_labels(nodes), ['Tuna VM handler B'])
         with self.assertRaises(app.GateError):
             app.default_apps_row(nodes + [node('combo box', 'Photos', 1)])

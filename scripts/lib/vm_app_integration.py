@@ -5806,6 +5806,10 @@ class Lane:
                 self.frame("default-handlers-failure.png")
             except errors as diagnostic:
                 evidence["failure_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
+            try:
+                evidence["failure_tree"] = self.settings_apps_tree(timeout=2)
+            except errors as diagnostic:
+                evidence["failure_tree_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
         finally:
             steps = [lambda: self.app("wm-settings", "close", self.settings_key)]
             if prepared:
@@ -6561,16 +6565,17 @@ def default_apps_row(nodes):
 
 
 def default_apps_row_shows(nodes, name):
-    """Whether the Photos row itself, not its open list, shows app `name`."""
+    """Whether the Photos row shows app `name`. AdwComboRow draws its current
+    app inside a list item, so labels in list items count, except while an
+    item of the row's open list has focus."""
     for index, node in enumerate(nodes):
         if node["role"] == "combo box" and node["name"].replace("_", "") == DEFAULT_HANDLERS_ROW:
-            shown, listed = [], None
+            shown = []
             for inner in nodes[index + 1:]:
                 if inner["depth"] <= node["depth"]:
                     break
-                if listed is not None and inner["depth"] > listed:
-                    continue
-                listed = inner["depth"] if inner["role"] == "list item" else None
+                if inner["role"] == "list item" and inner.get("focused"):
+                    return False
                 if inner["role"] == "label":
                     shown.append(inner["name"])
             return name in shown
