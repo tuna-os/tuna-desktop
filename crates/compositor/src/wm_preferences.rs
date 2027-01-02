@@ -772,6 +772,38 @@ fn schema_matches(schema: &gio::SettingsSchema, keys: &[(&str, &str)]) -> bool {
     })
 }
 
+/// Why `window-rules` cannot be read from `strip`, or `None` when it can.
+/// Without it every rule is dropped, so a rule that never takes effect
+/// leaves this line in the journal instead of nothing (#4164).
+fn window_rules_unreadable(strip: Option<&gio::SettingsSchema>) -> Option<String> {
+    let Some(strip) = strip else {
+        return Some(format!(
+            "{STRIP_SCHEMA} schema is not installed: window-rules are ignored"
+        ));
+    };
+    if !schema_matches(strip, &[(KEY_FOCUS_INDICATOR, "s")]) {
+        return Some(format!(
+            "{STRIP_SCHEMA} schema has no {KEY_FOCUS_INDICATOR} key of type s, so it is \
+             not read: window-rules are ignored"
+        ));
+    }
+    if !schema_matches(strip, &[(KEY_WINDOW_RULES, "aa{sv}")]) {
+        return Some(format!(
+            "{STRIP_SCHEMA} schema has no {KEY_WINDOW_RULES} key of type aa{{sv}}: \
+             window-rules are ignored"
+        ));
+    }
+    None
+}
+
+/// The line logged when the strip's window rules change: how many were
+/// loaded, and how many of `total` were skipped as invalid.
+pub(crate) fn window_rules_loaded(total: usize, skipped: usize) -> String {
+    let loaded = total.saturating_sub(skipped);
+    let plural = if loaded == 1 { "" } else { "s" };
+    format!("{STRIP_SCHEMA} {KEY_WINDOW_RULES}: loaded {loaded} rule{plural} of {total}")
+}
+
 /// Watch `settings` on the owned context. Any change re-reads, with no
 /// list of key names to keep in step with [`GioReader::read`]: a key left
 /// off one would silently stop being live (#1671). A change to a key not
@@ -1107,6 +1139,9 @@ impl GioReader {
         backend: Option<&gio::SettingsBackend>,
         shared: Weak<Shared>,
     ) {
+        if let Some(reason) = window_rules_unreadable(strip) {
+            eprintln!("tuna-compositor: {reason}");
+        }
         self.strip = strip
             .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -2698,6 +2733,62 @@ mod tests {
             assert_eq!(strip.animations, Some(AnimationKeys::default()));
             retire(&reader);
         }
+    }
+
+    /// A strip schema that cannot give window rules says so in a log line
+    /// that names the reason, instead of dropping every rule silently
+    /// (#4164).
+    #[test]
+    fn a_strip_schema_that_cannot_give_window_rules_says_why() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let without = |key: &str| {
+            let (before, rest) = shipped.split_once(&format!("<key name=\"{key}\"")).unwrap();
+            let (_, after) = rest.split_once("</key>").unwrap();
+            format!("{before}{after}")
+        };
+        let retyped = shipped.replacen(
+            "<key name=\"window-rules\" type=\"aa{sv}\">",
+            "<key name=\"window-rules\" type=\"as\">",
+            1,
+        );
+        assert_ne!(retyped, shipped);
+        let reason = |schema: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let schemas =
+                gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+            window_rules_unreadable(schemas.lookup(STRIP_SCHEMA, false).as_ref())
+        };
+        assert_eq!(reason(shipped), None);
+        let lacking = reason(&without("window-rules")).unwrap();
+        assert!(lacking.contains("window-rules") && lacking.contains("aa{sv}"));
+        let wrong_type = reason(&retyped).unwrap();
+        assert!(wrong_type.contains("window-rules") && wrong_type.contains("aa{sv}"));
+        let unmatched = reason(&without("focus-indicator")).unwrap();
+        assert!(unmatched.contains("focus-indicator") && unmatched.contains("not read"));
+        let absent = window_rules_unreadable(None).unwrap();
+        assert!(absent.contains("not installed") && absent.contains(STRIP_SCHEMA));
+    }
+
+    /// The line logged when the rules change counts those loaded.
+    #[test]
+    fn the_window_rules_loaded_line_counts_the_rules() {
+        assert_eq!(
+            window_rules_loaded(1, 0),
+            "org.tuna.shell.strip window-rules: loaded 1 rule of 1"
+        );
+        assert_eq!(
+            window_rules_loaded(3, 1),
+            "org.tuna.shell.strip window-rules: loaded 2 rules of 3"
+        );
+        assert_eq!(
+            window_rules_loaded(0, 0),
+            "org.tuna.shell.strip window-rules: loaded 0 rules of 0"
+        );
     }
 
     /// The switch of the strip's D-Bus interface (#2014) ships off, is
