@@ -22,25 +22,27 @@ test "closing the top window focuses the one below" {
     assert d.focused() == 1
 }
 
-test "overview tiles without overlap and restores positions" {
+test "the overview leaves windows where they are, and Escape closes it" {
     let out: Vec<Effect> = Vec.new()
     let d = two_windows(mut out)
-    let before = d.wins[0].at
-    let tiled: Vec<Effect> = Vec.new()
-    d.command(CMD_OVERVIEW, mut tiled)
-    assert tiled.len() == 2
-    let .Place { at: a, .. } = tiled[0] else { assert false; return }
-    let .Place { at: b, .. } = tiled[1] else { assert false; return }
-    assert a.x + a.w <= b.x
-    d.command(CMD_OVERVIEW, mut tiled)
-    assert d.wins[0].at == before
+    let quiet: Vec<Effect> = Vec.new()
+    d.command(CMD_OVERVIEW)
+    assert d.overview && d.key(KEY_ESCAPE, 0, mut quiet) && !d.overview
+    assert quiet.len() == 0
 }
 
-test "alt tab brings the bottom window up" {
+test "the switcher opens on the window used before, and letting go takes it" {
     let out: Vec<Effect> = Vec.new()
     let d = two_windows(mut out)
+    d.map(3, 600, 400, mut out)
     assert d.key(KEY_TAB, ALT, mut out)
-    assert d.focused() == 1
+    assert d.chosen() == 2 && d.focused() == 3
+    assert d.key(KEY_TAB, ALT, mut out) && d.chosen() == 1
+    assert d.key(KEY_TAB, ALT | SHIFT, mut out) && d.chosen() == 2
+    d.commit_switch(mut out)
+    assert d.focused() == 2 && d.chosen() == 0
+    assert d.key(KEY_TAB, SUPER, mut out) && d.chosen() == 3
+    assert d.key(KEY_ESCAPE, SUPER, mut out) && d.chosen() == 0 && d.focused() == 2
 }
 
 test "plain typing goes to the app" {

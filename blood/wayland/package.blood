@@ -7,6 +7,8 @@ Package {
         Dep { name: "linux", allow_ffi: true }
         Dep { name: "wire" }
         Dep { name: "canvas" }
+        Dep { name: "font" }
+        Dep { name: "apps" }
         Dep { name: "tty", allow_ffi: true }
         Dep { name: "client", allow_ffi: true }
     ]

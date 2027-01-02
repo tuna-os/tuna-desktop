@@ -50,6 +50,8 @@ priv fn Server.hit(s: Server, x: i32, y: i32) -> Option<(u64, i32, i32, u64)> {
             }
         }
     }
+    // The overview and switcher are the compositor's own: windows get no pointer there.
+    if s.shell_up() { return .None }
     let n = s.desk.wins.len()
     while n > 0 {
         n -= 1
@@ -153,6 +155,10 @@ pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
 pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
     if pressed { s.move_pointer(s.pointer_x, s.pointer_y) }
     let found = s.hit(s.pointer_x, s.pointer_y)
+    if pressed && s.shell_up() && s.grab == 0 && !(found is .Some(_)) {
+        if button == BUTTON_LEFT { s.shell_click() }
+        return
+    }
     // A press outside a grabbing popup closes the menu, and goes no further.
     if pressed && s.grab != 0 {
         let inside = match found { .Some((key, _, _, _)) => s.is_popup(key), .None => false }
@@ -222,7 +228,8 @@ pub fn Server.control(mut s: Server, message: str) {
     if words.len() == 0 { return }
     if words[0] == "1" {
         let out: Vec<policy.Effect> = Vec.new()
-        s.desk.command(policy.CMD_OVERVIEW, mut out)
+        s.desk.command(policy.CMD_OVERVIEW)
+        s.query = ""
         s.apply(out)
     }
     if words[0] == "click" { s.click() }

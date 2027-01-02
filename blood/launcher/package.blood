@@ -4,6 +4,7 @@ Package {
     entry: "launcher.main"
     deps: [
         Dep { name: "adwaita" }
+        Dep { name: "apps" }
         Dep { name: "canvas" }
         Dep { name: "client", allow_ffi: true }
         Dep { name: "linux", allow_ffi: true }

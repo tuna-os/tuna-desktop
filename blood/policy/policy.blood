@@ -36,6 +36,7 @@ pub const KEY_Q: u32 = 0x71
 pub const KEY_E: u32 = 0x65
 pub const KEY_O: u32 = 0x6f
 pub const KEY_SPACE: u32 = 0x20
+pub const KEY_ISO_LEFT_TAB: u32 = 0xfe20
 
 /// Windows in stacking order: the last one is on top and has focus.
 pub struct Desk {
@@ -43,6 +44,8 @@ pub struct Desk {
     area: Rect
     overview: bool
     placed: u64
+    /// While the window switcher is up: how far down from the top window the choice is.
+    switching: Option<u64> = .None
 }
 
 pub fn Desk.new() -> Desk {
@@ -69,7 +72,7 @@ pub fn Desk.map(mut d: Desk, id: u64, w: i32, h: i32, mut out: Vec<Effect>) {
     d.wins.push(Win { id, at: kept })
     out.push(Effect.Place { id, at: kept })
     out.push(Effect.Focus { id })
-    if d.overview { d.tile(mut out) }
+    d.overview = false
 }
 
 pub fn Desk.unmap(mut d: Desk, id: u64, mut out: Vec<Effect>) {
@@ -77,7 +80,9 @@ pub fn Desk.unmap(mut d: Desk, id: u64, mut out: Vec<Effect>) {
     for w in d.wins { if w.id != id { kept.push(w) } }
     d.wins = kept
     out.push(Effect.Focus { id: d.focused() })
-    if d.overview { d.tile(mut out) }
+    if d.switching is .Some(choice) {
+        d.switching = if d.wins.len() == 0 { .None } else { .Some(choice % d.wins.len()) }
+    }
 }
 
 /// Moves a window to the top of the stack and focuses it.
@@ -96,7 +101,7 @@ pub fn Desk.activate(mut d: Desk, id: u64, mut out: Vec<Effect>) {
 
 pub fn Desk.click(mut d: Desk, id: u64, mut out: Vec<Effect>) {
     d.activate(id, mut out)
-    if d.overview { d.leave_overview(mut out) }
+    d.overview = false
 }
 
 /// The part of the output that panels leave free.
@@ -134,53 +139,57 @@ pub fn Desk.maximize(mut d: Desk, id: u64, on: bool, mut out: Vec<Effect>) {
     }
 }
 
-/// Every window side by side in a grid, without forgetting where each one was.
-priv fn Desk.tile(d: Desk, mut out: Vec<Effect>) {
-    let n: i32 = d.wins.len().to_i32()
-    if n == 0 { return }
-    let cols = 1i32
-    while cols * cols < n { cols += 1 }
-    let rows = (n + cols - 1) / cols
-    let gap = 24i32
-    let cw = (d.area.w - gap * (cols + 1)) / cols
-    let ch = (d.area.h - gap * (rows + 1)) / rows
-    let i = 0i32
-    for w in d.wins {
-        let at = Rect {
-            x: d.area.x + gap + (i % cols) * (cw + gap)
-            y: d.area.y + gap + (i / cols) * (ch + gap)
-            w: cw
-            h: ch
-        }
-        out.push(Effect.Place { id: w.id, at })
-        i += 1
-    }
-}
-
-pub fn Desk.enter_overview(mut d: Desk, mut out: Vec<Effect>) {
+/// The overview only shows windows: they keep their places and sizes.
+pub fn Desk.enter_overview(mut d: Desk) {
     d.overview = true
-    d.tile(mut out)
+    d.switching = .None
 }
 
-pub fn Desk.leave_overview(mut d: Desk, mut out: Vec<Effect>) {
+pub fn Desk.leave_overview(mut d: Desk) {
     d.overview = false
-    for w in d.wins { out.push(Effect.Place { id: w.id, at: w.at }) }
 }
 
-pub fn Desk.command(mut d: Desk, cmd: i32, mut out: Vec<Effect>) {
+pub fn Desk.command(mut d: Desk, cmd: i32) {
     if cmd == CMD_OVERVIEW {
-        if d.overview { d.leave_overview(mut out) } else { d.enter_overview(mut out) }
+        if d.overview { d.leave_overview() } else { d.enter_overview() }
     }
+}
+
+/// The window the switcher has chosen, or 0. Windows count down from the top one.
+pub fn Desk.chosen(d: Desk) -> u64 {
+    let .Some(choice) = d.switching else { return 0 }
+    if choice >= d.wins.len() { return 0 }
+    d.wins[d.wins.len() - 1 - choice].id
+}
+
+/// Moves the switcher one window on, opening it on the window used before this one.
+priv fn Desk.step_switcher(mut d: Desk, back: bool) {
+    let n = d.wins.len()
+    if n == 0 { return }
+    let now = match d.switching { .Some(c) => c, .None => 0 }
+    d.switching = .Some(if back { (now + n - 1) % n } else { (now + 1) % n })
+}
+
+/// Takes the switcher's choice: the keys that held it up were let go, or it was clicked.
+pub fn Desk.commit_switch(mut d: Desk, mut out: Vec<Effect>) {
+    let id = d.chosen()
+    d.switching = .None
+    if id != 0 { d.activate(id, mut out) }
 }
 
 /// Returns true when the compositor keeps the key from the focused app.
 pub fn Desk.key(mut d: Desk, sym: u32, mods: u32, mut out: Vec<Effect>) -> bool {
-    if sym == KEY_TAB && (mods & ALT) != 0 {
-        if d.wins.len() > 1 { d.activate(d.wins[0].id, mut out) }
+    if (sym == KEY_TAB || sym == KEY_ISO_LEFT_TAB) && (mods & (ALT | SUPER)) != 0 {
+        d.overview = false
+        d.step_switcher((mods & SHIFT) != 0)
+        return true
+    }
+    if sym == KEY_ESCAPE && d.switching is .Some(_) {
+        d.switching = .None
         return true
     }
     if sym == KEY_ESCAPE && d.overview {
-        d.leave_overview(mut out)
+        d.leave_overview()
         return true
     }
     if (mods & SUPER) == 0 { return false }
@@ -191,7 +200,7 @@ pub fn Desk.key(mut d: Desk, sym: u32, mods: u32, mut out: Vec<Effect>) -> bool 
             if d.focused() != 0 { out.push(Effect.Close { id: d.focused() }) }
             true
         }
-        k if k == KEY_O => { d.command(CMD_OVERVIEW, mut out); true }
+        k if k == KEY_O => { d.command(CMD_OVERVIEW); true }
         k if k == KEY_E => { out.push(Effect.Quit); true }
         _ => false,
     }

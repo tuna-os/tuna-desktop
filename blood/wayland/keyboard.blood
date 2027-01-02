@@ -148,14 +148,45 @@ pub fn Server.key(mut s: Server, code: u32, pressed: bool) {
     if pressed { s.held.push(code) } else { s.held = without(s.held, code) }
     if pressed && code == KEY_CAPSLOCK { s.locked = s.locked ^ LOCK }
     let mods = s.modifiers()
+    // Super pressed and let go by itself opens or closes the overview.
+    let meta = code == KEY_LEFTMETA || code == KEY_RIGHTMETA
+    if pressed { s.super_alone = meta && mods == SUPER }
+    else if meta && s.super_alone {
+        s.super_alone = false
+        s.desk.command(policy.CMD_OVERVIEW)
+        s.query = ""
+        s.damaged = true
+    }
+    // The switcher takes its choice when the keys that held it up are let go.
+    if !pressed && s.desk.switching is .Some(_) && mods & (ALT | SUPER) == 0 {
+        let out: Vec<policy.Effect> = Vec.new()
+        s.desk.commit_switch(mut out)
+        s.apply(out)
+        s.refocus()
+    }
     if pressed {
+        // Escape first clears what was typed in the overview.
+        if code == KEY_ESC && s.desk.overview && s.query != "" {
+            s.query = ""
+            s.selected = 0
+            s.damaged = true
+            s.eaten.push(code)
+            return
+        }
         // Ctrl+Alt stands in for Super, which a desktop this runs inside keeps for itself.
         let bound = if mods & (CTRL | ALT) == (CTRL | ALT) { mods | SUPER } else { mods }
         let out: Vec<policy.Effect> = Vec.new()
         if s.desk.key(keysym_of(code), bound, mut out) {
             s.eaten.push(code)
+            if !s.desk.overview { s.query = "" }
             s.apply(out)
             s.refocus()
+            return
+        }
+        if s.desk.overview && modifier_of(code) == 0 && mods & (CTRL | ALT | SUPER) == 0 {
+            s.eaten.push(code)
+            s.overview_key(code, mods & SHIFT != 0)
+            s.apply(Vec.new())
             return
         }
     } else if contains(s.eaten, code) {

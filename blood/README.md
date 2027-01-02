@@ -17,7 +17,8 @@ The scripts build for any x86-64 processor (`BLOOD_CPU=generic`). Blood on its o
 set `BLOOD_CPU` if you build by hand or want a build for this machine (`native`).
 
 The desktop opens as a window, with your mouse and keyboard. **Apps** in the top bar finds and
-starts applications; **Activities** shows every window side by side. Drag a window by its title bar,
+starts applications; **Activities**, or a tap of Super, opens the overview: every window, and a search that
+starts applications as you type. Drag a window by its title bar,
 maximize it there, and copy and paste between applications.
 
 | Keys | What they do |
@@ -25,8 +26,8 @@ maximize it there, and copy and paste between applications.
 | Super+Space | applications |
 | Super+Return | terminal (foot) |
 | Super+Q | close the window |
-| Super+O | all windows side by side |
-| Alt+Tab | next window |
+| Super+O | the overview |
+| Alt+Tab | switch windows (also Super+Tab; Shift goes back) |
 | Super+E | quit |
 
 Your own desktop usually keeps Super for itself. **Ctrl+Alt** does the same inside the window.

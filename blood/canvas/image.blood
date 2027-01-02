@@ -100,3 +100,40 @@ pub fn Image.ppm(i: Image) -> Vec<u8> {
     }
     out
 }
+
+/// Draws `source` shrunk (or stretched) to `w` by `h` with its top left at (x, y). Each point is
+/// the average of the source points it covers, which keeps text readable when shrinking.
+pub fn Image.blend_scaled(mut i: Image, source: Image, x: i32, y: i32, w: i32, h: i32) {
+    if source.is_none() || w <= 0 || h <= 0 { return }
+    let small = Image.new(w, h)
+    if small.is_none() { return }
+    let sw = source.w.to_i64()
+    let sh = source.h.to_i64()
+    for row in 0..h.to_i64() {
+        let top = row * sh / h.to_i64()
+        let next_row = (row + 1) * sh / h.to_i64()
+        let bottom = if next_row > top { next_row } else { top + 1 }
+        for col in 0..w.to_i64() {
+            let left = col * sw / w.to_i64()
+            let next_col = (col + 1) * sw / w.to_i64()
+            let right = if next_col > left { next_col } else { left + 1 }
+            let a = 0u64
+            let r = 0u64
+            let g = 0u64
+            let b = 0u64
+            for sy in top..bottom {
+                for sx in left..right {
+                    let p = source.px[(sy * sw + sx).cast_unsigned()]
+                    a += (p >> 24).to_u64()
+                    r += ((p >> 16) & 255).to_u64()
+                    g += ((p >> 8) & 255).to_u64()
+                    b += (p & 255).to_u64()
+                }
+            }
+            let n = ((bottom - top) * (right - left)).cast_unsigned()
+            let pixel = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n)
+            small.px[(row * w.to_i64() + col).cast_unsigned()] = pixel.to_u32()
+        }
+    }
+    i.blend(small, x, y)
+}

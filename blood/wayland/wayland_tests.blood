@@ -235,7 +235,7 @@ test "the pointer enters the window under it, and a click raises that window" {
     }
 }
 
-test "the overview command tiles the windows" {
+test "the overview leaves windows their size, and a click on one picks it" {
     provide { linux.Libc } {
         let s = connected()
         window(mut s)
@@ -244,9 +244,57 @@ test "the overview command tiles the windows" {
         commit(mut s)
         let before = s.desk.wins[0].at
         s.control("1")
-        assert s.clients[0].surfaces[0].x != before.x
+        assert s.desk.overview && s.clients[0].surfaces[0].x == before.x
+        let spot = s.spots()[0]
+        s.control("move ${spot.at.x + spot.at.w / 2} ${spot.at.y + spot.at.h / 2}")
+        assert s.pointed == 0
+        s.control("click")
+        assert !s.desk.overview && s.desk.wins[0].at == before
+    }
+}
+
+test "typing in the overview searches the applications, and Enter starts one" {
+    provide { linux.Libc } {
+        let s = connected()
+        s.apps.push(apps.App { name: "Calculator", exec: "calc" })
+        s.apps.push(apps.App { name: "Files", exec: "files" })
         s.control("1")
-        assert s.clients[0].surfaces[0].x == before.x
+        s.key(33, true)
+        assert s.query == "f" && s.found().len() == 1
+        s.key(33, false)
+        s.key(28, true)
+        assert s.launch.len() == 1 && s.launch[0] == "files" && !s.desk.overview && s.query == ""
+    }
+}
+
+test "letting go of Alt takes the switcher's choice" {
+    provide { linux.Libc } {
+        let s = connected()
+        window(mut s)
+        commit(mut s)
+        attach(mut s, 10)
+        commit(mut s)
+        let first = s.desk.focused()
+        let out: Vec<policy.Effect> = Vec.new()
+        s.desk.map(999, 100, 100, mut out)
+        s.control("key 56 down")
+        s.control("key 15 down")
+        assert s.shell_up() && s.desk.chosen() == first && s.desk.focused() == 999
+        s.control("key 15 up")
+        s.control("key 56 up")
+        assert !s.shell_up() && s.desk.focused() == first
+    }
+}
+
+test "a tap of Super alone opens and closes the overview" {
+    provide { linux.Libc } {
+        let s = connected()
+        s.control("key 125 down")
+        s.control("key 125 up")
+        assert s.desk.overview
+        s.control("key 125 down")
+        s.control("key 125 up")
+        assert !s.desk.overview
     }
 }
 

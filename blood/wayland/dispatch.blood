@@ -159,6 +159,13 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: w
                 }
                 s.clients[ci].remove(object)
             }
+            if opcode == 2 {
+                let title = a.text()
+                if s.clients[ci].surface_at(o.link) is Option.Some(i) {
+                    s.clients[ci].surfaces[i].title = title
+                    if s.shell_up() { s.damaged = true }
+                }
+            }
             if opcode == 5 { s.start_drag(o.link, 0) }
             if opcode == 6 {
                 let _seat = a.uint()
@@ -701,7 +708,7 @@ priv fn Server.draw_panels(mut s: Server, above: bool) needs { linux.Libc } {
         for c in s.clients {
             for surface in c.surfaces {
                 let .Some(panel) = surface.panel else { continue }
-                if surface.mapped && panel.layer == layer { s.draw(c, surface.key, surface.x, surface.y, 0) }
+                if surface.mapped && panel.layer == layer { paint(mut s.screen, c, surface.key, surface.x, surface.y, 0) }
             }
         }
     }
@@ -711,30 +718,36 @@ priv fn Server.draw_panels(mut s: Server, above: bool) needs { linux.Libc } {
 pub fn Server.compose(mut s: Server) needs { linux.Libc } {
     s.screen.fill(0, 0, s.width, s.height, BACKGROUND)
     s.draw_panels(false)
-    for w in s.desk.wins {
-        for c in s.clients {
-            let .Some(i) = c.surface_at(w.id) else { continue }
-            let at = c.surfaces[i]
-            s.draw(c, w.id, at.x - at.geometry.x, at.y - at.geometry.y, 0)
+    if s.desk.overview {
+        s.draw_overview()
+    } else {
+        for w in s.desk.wins {
+            for c in s.clients {
+                let .Some(i) = c.surface_at(w.id) else { continue }
+                let at = c.surfaces[i]
+                paint(mut s.screen, c, w.id, at.x - at.geometry.x, at.y - at.geometry.y, 0)
+            }
         }
     }
     s.draw_panels(true)
+    if s.desk.switching is .Some(_) { s.draw_switcher() }
     for key in s.popups.clone() {
         let (x, y): (i32, i32) = s.origin(key)
         for c in s.clients {
             let .Some(i) = c.surface_at(key) else { continue }
-            s.draw(c, key, x - c.surfaces[i].geometry.x, y - c.surfaces[i].geometry.y, 0)
+            paint(mut s.screen, c, key, x - c.surfaces[i].geometry.x, y - c.surfaces[i].geometry.y, 0)
         }
     }
 }
 
-priv fn Server.draw(mut s: Server, c: Client, key: u64, x: i32, y: i32, depth: u32) needs { linux.Libc } {
+/// A surface and its subsurfaces onto `target`.
+fn paint(mut target: canvas.Image, c: Client, key: u64, x: i32, y: i32, depth: u32) {
     if depth > 16 { return }
     for surface in c.surfaces {
-        if surface.key == key && !surface.image.is_none() { s.screen.blend(surface.image, x, y) }
+        if surface.key == key && !surface.image.is_none() { target.blend(surface.image, x, y) }
     }
     for child in c.surfaces {
-        if child.parent == key { s.draw(c, child.key, x + child.dx, y + child.dy, depth + 1) }
+        if child.parent == key { paint(mut target, c, child.key, x + child.dx, y + child.dy, depth + 1) }
     }
 }
 

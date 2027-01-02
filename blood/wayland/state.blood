@@ -50,6 +50,8 @@ pub struct Surface {
     toplevel: u32 = 0
     /// Nonzero once the window policy knows this window.
     mapped: bool = false
+    /// The window's title, as its toplevel gave it.
+    title: str = ""
     x: i32 = 0
     y: i32 = 0
     /// The window inside the surface, from `xdg_surface.set_window_geometry`.
@@ -169,6 +171,15 @@ pub struct Server {
     popups: Vec<u64>
     grab: u64 = 0
     drag: Option<Drag> = .None
+    /// What has been typed in the overview, and which of the applications found is chosen.
+    query: str = ""
+    selected: u64 = 0
+    apps: Vec<apps.App>
+    apps_read: bool = false
+    /// The font the overview and switcher write with: one, or none.
+    faces: Vec<font.Font>
+    /// A Super key went down with nothing else since, so letting it go opens the overview.
+    super_alone: bool = false
     selection: Option<Selection> = .None
     quit: bool = false
 }
@@ -178,7 +189,7 @@ pub fn Server.new(width: i32, height: i32) -> Server {
     desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
     Server {
         clients: Vec.new(), desk, width, height, screen: canvas.Image.new(width, height)
-        held: Vec.new(), eaten: Vec.new(), launch: Vec.new(), popups: Vec.new()
+        held: Vec.new(), eaten: Vec.new(), launch: Vec.new(), popups: Vec.new(), apps: Vec.new(), faces: Vec.new()
     }
 }
 

@@ -1,5 +1,5 @@
 /// The applications a desktop lists: `.desktop` files.
-namespace launcher
+namespace apps
 
 pub struct App {
     pub name: str
@@ -93,6 +93,31 @@ pub fn matches(name: str, query: str) -> bool {
     false
 }
 
+/// Whether a word of `name` starts with `query`.
+pub fn starts_a_word(name: str, query: str) -> bool {
+    let hay = lower(name)
+    let needle = lower(query)
+    for at in 0..hay.len() {
+        if at > 0 && hay[at - 1] != ' ' && hay[at - 1] != '-' { continue }
+        if at + needle.len() > hay.len() { break }
+        let same = true
+        for i in 0..needle.len() { if hay[at + i] != needle[i] { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// The applications that match `query`, as places in `list`: those with a word that starts with
+/// it first, then those that only contain it. Each group keeps the list's order.
+pub fn search(list: Vec<App>, query: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..list.len() { if starts_a_word(list[i].name, query) { out.push(i) } }
+    for i in 0..list.len() {
+        if matches(list[i].name, query) && !starts_a_word(list[i].name, query) { out.push(i) }
+    }
+    out
+}
+
 /// Whether `a` sorts before `b`, ignoring ASCII case.
 priv fn before(a: str, b: str) -> bool {
     let x = lower(a)
@@ -127,4 +152,24 @@ pub fn installed(directories: Vec<str>) -> Vec<App> needs { std.sys.Fs } {
         }
     }
     found
+}
+
+/// Where applications are looked for, from the values of `HOME` and `XDG_DATA_DIRS`.
+pub fn folders(home: str, shared: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if home != "" { out.push("$home/.local/share") }
+    let list = if shared == "" { "/usr/local/share:/usr/share" } else { shared.clone() }
+    let bytes = std.bytes.of_str(list)
+    let start = 0u64
+    for i in 0..bytes.len() + 1 {
+        if i < bytes.len() && bytes[i] != ':' { continue }
+        if i > start { out.push(std.text.from_utf8_lossy(bytes.view_of()[start..i])) }
+        start = i + 1
+    }
+    out
+}
+
+/// The shell line that starts an application.
+pub fn App.command_line(a: App) -> str {
+    if a.terminal { "foot ${a.exec}" } else { a.exec.clone() }
 }

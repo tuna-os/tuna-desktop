@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.28"
-    members: ["policy", "linux", "wire", "canvas", "tty", "font", "client", "adwaita", "bar", "launcher", "settings", "wayland", "dbus", "dbusctl", "varlink"]
+    members: ["apps", "policy", "linux", "wire", "canvas", "tty", "font", "client", "adwaita", "bar", "launcher", "settings", "wayland", "dbus", "dbusctl", "varlink"]
 }

@@ -1,0 +1,282 @@
+/// What the compositor draws itself: the overview, with its search, and the window switcher.
+/// Both show windows shrunk; no window is asked to change size.
+namespace wayland
+
+const GROUND: u32 = 0xff1d1f24
+const SHELL_PANEL: u32 = 0xff303238
+const CHOSEN: u32 = 0xff3584e4
+const INK: u32 = 0xffffffff
+const DIM: u32 = 0xffb0b3ba
+const SEARCH_W: i32 = 360
+const ROW_H: i32 = 40
+const ROWS: u64 = 8
+
+/// Something in the overview or switcher that can be pressed.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Nothing
+    Window(u64)
+    Shut(u64)
+    App(u64)
+}
+
+@derive(Copy)
+pub struct Spot { target: Target, at: policy.Rect }
+
+/// Whether the compositor's own screen is up, so that windows get no input.
+pub fn Server.shell_up(s: Server) -> bool {
+    s.desk.overview || s.desk.switching is .Some(_)
+}
+
+/// The applications that match what has been typed, as places in the list.
+pub fn Server.found(s: Server) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    if s.query == "" { return out }
+    for i in apps.search(s.apps, s.query) {
+        if out.len() == ROWS { break }
+        out.push(i)
+    }
+    out
+}
+
+/// The size of a window as shown: its geometry, or the whole surface when it set none.
+priv fn Server.window_size(s: Server, id: u64) -> (i32, i32) {
+    for c in s.clients {
+        let .Some(i) = c.surface_at(id) else { continue }
+        let g = c.surfaces[i].geometry
+        let w = if g.w > 0 { g.w } else { c.surfaces[i].w }
+        let h = if g.h > 0 { g.h } else { c.surfaces[i].h }
+        return (w, h)
+    }
+    (0, 0)
+}
+
+/// `size` shrunk to fit `into`, never enlarged, and centred in it.
+priv fn fitted(w: i32, h: i32, into: policy.Rect) -> policy.Rect {
+    if w <= 0 || h <= 0 { return policy.Rect { x: into.x, y: into.y, w: 0, h: 0 } }
+    let by_width = into.w.to_i64() * h.to_i64() < into.h.to_i64() * w.to_i64()
+    let fw = if w <= into.w && h <= into.h { w } else if by_width { into.w } else { (into.h.to_i64() * w.to_i64() / h.to_i64()).to_i32() }
+    let fh = if w <= into.w && h <= into.h { h } else if by_width { (into.w.to_i64() * h.to_i64() / w.to_i64()).to_i32() } else { into.h }
+    policy.Rect { x: into.x + (into.w - fw) / 2, y: into.y + (into.h - fh) / 2, w: fw, h: fh }
+}
+
+/// The switcher's panel, and one cell for each window, the most recently used first.
+priv fn Server.switcher_cells(s: Server) -> (policy.Rect, Vec<Spot>) {
+    let out: Vec<Spot> = Vec.new()
+    let n = s.desk.wins.len().to_i32()
+    let gap = 16i32
+    let room = s.width - 64 - gap
+    let cw = if n * (200 + gap) > room && n > 0 { room / n - gap } else { 200 }
+    let total = n * (cw + gap) + gap
+    let panel = policy.Rect { x: (s.width - total) / 2, y: s.height / 2 - 100, w: total, h: 200 }
+    for k in 0..s.desk.wins.len() {
+        let id = s.desk.wins[s.desk.wins.len() - 1 - k].id
+        let at = policy.Rect { x: panel.x + gap + k.to_i32() * (cw + gap), y: panel.y + gap, w: cw, h: 168 }
+        out.push(Spot { target: .Window(id), at })
+    }
+    (panel, out)
+}
+
+/// Where everything in the overview is. Drawing and clicking both use this, so they agree.
+pub fn Server.spots(s: Server) -> Vec<Spot> {
+    let out: Vec<Spot> = Vec.new()
+    if s.desk.switching is .Some(_) {
+        let (_, cells): (policy.Rect, Vec<Spot>) = s.switcher_cells()
+        return cells
+    }
+    if !s.desk.overview { return out }
+    let top = s.desk.area.y + 24
+    if s.query != "" {
+        let found = s.found()
+        for n in 0..found.len() {
+            let at = policy.Rect { x: (s.width - SEARCH_W) / 2, y: top + 56 + n.to_i32() * (ROW_H + 4), w: SEARCH_W, h: ROW_H }
+            out.push(Spot { target: .App(found[n]), at })
+        }
+        return out
+    }
+    let n = s.desk.wins.len().to_i32()
+    if n == 0 { return out }
+    let cols = 1i32
+    while cols * cols < n { cols += 1 }
+    let rows = (n + cols - 1) / cols
+    let gap = 32i32
+    let area_y = top + 64
+    let area_h = s.desk.area.y + s.desk.area.h - area_y - 16
+    let cw = (s.width - gap * (cols + 1)) / cols
+    let ch = (area_h - gap * (rows - 1)) / rows
+    for k in 0..s.desk.wins.len() {
+        let i = k.to_i32()
+        let id = s.desk.wins[k].id
+        let cell = policy.Rect { x: gap + (i % cols) * (cw + gap), y: area_y + (i / cols) * (ch + gap), w: cw, h: ch - 28 }
+        let (w, h): (i32, i32) = s.window_size(id)
+        let shown = fitted(w, h, cell)
+        // The close button is listed after the window, so it wins where they overlap.
+        out.push(Spot { target: .Window(id), at: shown })
+        out.push(Spot { target: .Shut(id), at: policy.Rect { x: shown.x + shown.w - 14, y: shown.y - 14, w: 28, h: 28 } })
+    }
+    out
+}
+
+/// What is at a point of the screen.
+pub fn Server.target_at(s: Server, x: i32, y: i32) -> Target {
+    let hit: Target = .Nothing
+    for spot in s.spots() {
+        let r = spot.at
+        if x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h { hit = spot.target }
+    }
+    hit
+}
+
+/// Starts an application found by the search.
+priv fn Server.start_app(mut s: Server, i: u64) {
+    if i >= s.apps.len() { return }
+    s.launch.push(s.apps[i].command_line())
+    s.leave_shell()
+}
+
+/// Closes the overview and switcher.
+pub fn Server.leave_shell(mut s: Server) {
+    s.desk.leave_overview()
+    s.desk.switching = .None
+    s.query = ""
+    s.selected = 0
+    s.damaged = true
+}
+
+/// A click on the overview or switcher.
+pub fn Server.shell_click(mut s: Server) {
+    let out: Vec<policy.Effect> = Vec.new()
+    match s.target_at(s.pointer_x, s.pointer_y) {
+        .Window(id) => {
+            s.desk.switching = .None
+            s.desk.click(id, mut out)
+            s.query = ""
+        }
+        .Shut(id) => out.push(policy.Effect.Close { id }),
+        .App(i) => s.start_app(i),
+        // A click on the empty background leaves.
+        .Nothing => { if s.query == "" { s.leave_shell() } }
+    }
+    s.apply(out)
+}
+
+/// Typing in the overview searches the applications.
+pub fn Server.overview_key(mut s: Server, code: u32, shift: bool) {
+    s.damaged = true
+    if code == client.KEY_ENTER {
+        let found = s.found()
+        if s.selected < found.len() { s.start_app(found[s.selected]) }
+        return
+    }
+    if code == client.KEY_DOWN {
+        if s.selected + 1 < s.found().len() { s.selected += 1 }
+        return
+    }
+    if code == client.KEY_UP {
+        if s.selected > 0 { s.selected -= 1 }
+        return
+    }
+    if code == client.KEY_BACKSPACE {
+        let bytes = std.bytes.of_str(s.query)
+        if bytes.len() > 0 { s.query = std.text.from_utf8_lossy(bytes.view_of()[0..bytes.len() - 1]) }
+        s.selected = 0
+        return
+    }
+    let typed = client.text_of(code, shift)
+    if typed != "" && std.bytes.of_str(s.query).len() < 40 && !(s.query == "" && typed == " ") {
+        s.query.push(typed)
+        s.selected = 0
+    }
+}
+
+/// `text`, cut short with dots if it is wider than `room`.
+priv fn shortened(mut f: font.Font, text: str, size: f32, room: f32) -> str {
+    if f.width(text, size) <= room { return text.clone() }
+    let kept = ""
+    for c: u32 in text.chars() {
+        let next = kept.clone()
+        next.push_char(std.text.Char(c))
+        if f.width("$next...", size) > room { break }
+        kept = next
+    }
+    "$kept..."
+}
+
+/// Writes `text` with its middle at height `y`, starting at `x`, or centred on `x`.
+priv fn Server.label(mut s: Server, text: str, x: i32, y: i32, room: i32, centred: bool, colour: u32) {
+    if s.faces.len() == 0 || text == "" { return }
+    let size: f32 = 14.0
+    let shown = shortened(mut s.faces[0], text, size, room.to_f32())
+    let width = s.faces[0].width(shown, size)
+    let from = if centred { x.to_f32() - width / 2.0 } else { x.to_f32() }
+    let baseline = y + (s.faces[0].centre_to_baseline(size) + 0.5).to_i32()
+    let _ = s.faces[0].draw(mut s.screen, shown, from, baseline, size, colour)
+}
+
+priv fn Server.title_of(s: Server, id: u64) -> str {
+    for c in s.clients {
+        let .Some(i) = c.surface_at(id) else { continue }
+        return c.surfaces[i].title.clone()
+    }
+    ""
+}
+
+/// A window and its subsurfaces, shrunk into `at`.
+priv fn Server.preview(mut s: Server, id: u64, at: policy.Rect) needs { linux.Libc } {
+    if at.w <= 0 || at.h <= 0 { return }
+    let (w, h): (i32, i32) = s.window_size(id)
+    let picture = canvas.Image.new(w, h)
+    if picture.is_none() { return }
+    for c in s.clients {
+        let .Some(i) = c.surface_at(id) else { continue }
+        paint(mut picture, c, id, -c.surfaces[i].geometry.x, -c.surfaces[i].geometry.y, 0)
+    }
+    s.screen.blend_scaled(picture, at.x, at.y, at.w, at.h)
+}
+
+/// Draws the overview in place of the windows; panels and popups go on top of it.
+pub fn Server.draw_overview(mut s: Server) needs { linux.Libc } {
+    s.screen.fill(s.desk.area.x, s.desk.area.y, s.desk.area.w, s.desk.area.h, GROUND)
+    let top = s.desk.area.y + 24
+    s.screen.round_rect((s.width - SEARCH_W) / 2, top, SEARCH_W, 40, 20, SHELL_PANEL)
+    let typed = if s.query == "" { "Type to search" } else { s.query.clone() }
+    s.label(typed, (s.width - SEARCH_W) / 2 + 20, top + 20, SEARCH_W - 40, false, if s.query == "" { DIM } else { INK })
+    let spots = s.spots()
+    if s.query != "" && spots.len() == 0 { s.label("No applications found", s.width / 2, top + 76, SEARCH_W, true, DIM) }
+    for spot in spots {
+        let r = spot.at
+        match spot.target {
+            .Window(id) => {
+                s.preview(id, r)
+                s.label(s.title_of(id), r.x + r.w / 2, r.y + r.h + 16, r.w, true, INK)
+            }
+            .Shut(_) => {
+                s.screen.round_rect(r.x, r.y, r.w, r.h, r.w / 2, SHELL_PANEL)
+                s.label("x", r.x + r.w / 2, r.y + r.h / 2 - 1, r.w, true, INK)
+            }
+            .App(i) => {
+                let found = s.found()
+                let chosen = s.selected < found.len() && found[s.selected] == i
+                s.screen.round_rect(r.x, r.y, r.w, r.h, 12, if chosen { CHOSEN } else { SHELL_PANEL })
+                s.label(s.apps[i].name, r.x + 16, r.y + r.h / 2, r.w - 32, false, INK)
+            }
+            .Nothing => (),
+        }
+    }
+}
+
+/// Draws the window switcher in the middle of the screen.
+pub fn Server.draw_switcher(mut s: Server) needs { linux.Libc } {
+    let (panel, cells): (policy.Rect, Vec<Spot>) = s.switcher_cells()
+    if cells.len() == 0 { return }
+    s.screen.round_rect(panel.x, panel.y, panel.w, panel.h, 20, SHELL_PANEL)
+    let chosen = s.desk.chosen()
+    for cell in cells {
+        let .Window(id) = cell.target else { continue }
+        let r = cell.at
+        if id == chosen { s.screen.round_rect(r.x - 6, r.y - 6, r.w + 12, r.h + 12, 12, CHOSEN) }
+        let (w, h): (i32, i32) = s.window_size(id)
+        s.preview(id, fitted(w, h, policy.Rect { x: r.x, y: r.y, w: r.w, h: r.h - 28 }))
+        s.label(s.title_of(id), r.x + r.w / 2, r.y + r.h - 12, r.w - 8, true, INK)
+    }
+}

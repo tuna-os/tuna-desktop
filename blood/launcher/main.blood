@@ -7,7 +7,7 @@ const ROW: i32 = 40
 const SHOWN: u64 = 9
 
 pub struct State {
-    pub apps: Vec<App>
+    pub apps: Vec<apps.App>
     pub query: str = ""
     /// The chosen one, and the first on screen, counted among those that match.
     pub selected: u64 = 0
@@ -17,9 +17,7 @@ pub struct State {
 
 /// The applications that match what has been typed, as places in `apps`.
 pub fn State.matching(s: State) -> Vec<u64> {
-    let out: Vec<u64> = Vec.new()
-    for i in 0..s.apps.len() { if matches(s.apps[i].name, s.query) { out.push(i) } }
-    out
+    apps.search(s.apps, s.query)
 }
 
 pub fn draw(s: State, mut ui: adwaita.Ui) {
@@ -94,24 +92,8 @@ pub fn State.clicked(s: State, id: str) -> Next {
     .Stay
 }
 
-priv fn folders() -> Vec<str> needs { std.sys.Env } {
-    let out: Vec<str> = Vec.new()
-    let home = std.sys.Env.var("HOME") ?? ""
-    if home != "" { out.push("$home/.local/share") }
-    let shared = std.sys.Env.var("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
-    let bytes = std.bytes.of_str(shared)
-    let start = 0u64
-    for i in 0..bytes.len() + 1 {
-        if i < bytes.len() && bytes[i] != ':' { continue }
-        if i > start { out.push(std.text.from_utf8_lossy(bytes.view_of()[start..i])) }
-        start = i + 1
-    }
-    out
-}
-
-priv fn launch(app: App) needs { linux.Libc, std.sys.Env } {
-    let command = if app.terminal { "foot ${app.exec}" } else { app.exec.clone() }
-    linux.spawn(command, std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0")
+priv fn launch(app: apps.App) needs { linux.Libc, std.sys.Env } {
+    linux.spawn(app.command_line(), std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0")
 }
 
 priv fn serve(mut s: State, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Stdio } {
@@ -160,7 +142,9 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("no system font")
             return 3
         }
-        let state = State { apps: installed(folders()) }
+        let home = std.sys.Env.var("HOME") ?? ""
+        let shared = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+        let state = State { apps: apps.installed(apps.folders(home, shared)) }
         if shot != "" {
             draw(state, mut ui)
             let written = try {
