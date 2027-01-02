@@ -425,6 +425,96 @@ class MissingData(unittest.TestCase):
         self.assertIn("No timed upload step", text)
 
 
+class MergeQueueAndSteps(unittest.TestCase):
+    """Merge-group job tables, per-job queue wait and the steps of `check` (#3231)."""
+
+    @staticmethod
+    def section(report, title, event=None):
+        text = tool.markdown(report).split(f"\n## {title}\n")[1].split("\n## ")[0]
+        return text if event is None else text.split(f"\n### {event}\n")[1].split("\n### ")[0]
+
+    def test_merge_group_jobs_have_their_own_table(self):
+        report = build([run(1, event="merge_group"), run(2, event="pull_request")],
+                       {1: [job("check", 0, 12)], 2: [job("lane", 0, 20)]})
+        self.assertEqual(tool.JOB_SCOPES, ("push", "pull_request", "merge_group"))
+        self.assertIn("| `check` | 12.0 / 12.0 (1) | n/a | n/a | 0/1 | n/a |",
+                      self.section(report, "Job durations", "Event: merge_group"))
+        self.assertNotIn("`check`", self.section(report, "Job durations", "Event: pull_request"))
+        self.assertIn("12.0 / 12.0 (1)", tool.markdown(report))
+        self.assertEqual(list(scope([run(1, event="merge_group")], {1: [job("check", 0, 12)]},
+                                    name="merge_group")["job_durations"]), ["check"])
+
+    def test_job_queue_wait_is_kept_by_job_name_and_leaves_job_durations_alone(self):
+        waited = [job("a", 2, 10, created_at=clock(0)), job("a", 5, 10, created_at=clock(0)),
+                  job("b", 1, 10, created_at=clock(0)), job("b", None, None), job("c", 3, 10)]
+        measured = scope([run(1, event="merge_group")], {1: waited}, name="merge_group")
+        self.assertEqual(measured["job_queue_wait"], {
+            "a": {"n": 2, "median": 210, "p90": 300},
+            "b": {"n": 1, "median": 60, "p90": 60},
+            "c": {"n": 1, "median": 0, "p90": 0}})
+        self.assertEqual(set(measured["job_durations"]["a"]), {"seconds", "failed", "decided"})
+        self.assertEqual(scope([run(1)], {1: []})["job_queue_wait"], {})
+
+    def test_queue_wait_table_covers_pull_request_and_merge_group(self):
+        report = build(
+            [run(1, event="pull_request"), run(2, event="merge_group"),
+             run(3, "2026-12-23T10:00:00Z", event="merge_group")],
+            {1: [job("check", 3, 10, created_at=clock(0))], 2: [job("check", 6, 20, created_at=clock(0)),
+                                                                job("fast", 1, 2, created_at=clock(0))],
+             3: [job("check", 2, 9, created_at=clock(0))]})
+        text = self.section(report, "Job queue wait")
+        self.assertIn("| Job | Before p50 / p90 min (n) | After p50 / p90 min (n) | Change of the p50 |", text)
+        self.assertNotIn("Event: push", text)
+        self.assertIn("| `check` | 3.0 / 3.0 (1) | n/a | n/a |", self.section(report, "Job queue wait", "Event: pull_request"))
+        rows = self.section(report, "Job queue wait", "Event: merge_group").splitlines()
+        self.assertEqual([row for row in rows if row.startswith("| `")],
+                         ["| `check` | 6.0 / 6.0 (1) | 2.0 / 2.0 (1) | -66.7% |",
+                          "| `fast` | 1.0 / 1.0 (1) | n/a | n/a |"])
+
+    def test_check_steps_come_from_the_latest_successful_attempt_of_each_run(self):
+        first = job("check", 0, 10, run_attempt=1, steps=[step("Build", 0, 50, number=1)])
+        second = job("check", 20, 30, run_attempt=2, steps=[
+            step("Build", 0, 20, number=1), step("Test", 0, 40, number=2), step("Test", 0, 10, number=3),
+            step("Skipped", None, None, "skipped", number=4), step("Untimed", 0, None, number=5),
+            step("Cancelled", None, None, "cancelled", number=6)])
+        failed = job("check", 40, 41, "failure", run_attempt=3, steps=[step("Build", 0, 1, "failure")])
+        other = job("lane", 0, 5, steps=[step("Lane only", 0, 9)])
+        for listed in ([first, second, failed, other], [other, failed, second, first]):
+            measured = scope([run(1, event="merge_group")], {1: listed}, name="merge_group")["check_step_seconds"]
+            self.assertEqual(measured, {"Build": {"n": 1, "median": 20, "p90": 20},
+                                        "Test": {"n": 1, "median": 50, "p90": 50}})
+        self.assertEqual(scope([run(1)], {1: [failed]})["check_step_seconds"], {})
+
+    def test_check_steps_are_split_by_event_and_spread_over_runs(self):
+        runs = [run(1, event="pull_request"), run(2, event="pull_request"), run(3, event="merge_group")]
+        jobs = {n: [job("check", 0, 10, steps=[step("Build", 0, seconds)])]
+                for n, seconds in ((1, 10), (2, 30), (3, 60))}
+        report = build(runs, jobs)
+        window = report["windows"]["before"]["scopes"]
+        self.assertEqual(window["overall"]["check_step_seconds"]["Build"], {"n": 3, "median": 30, "p90": 60})
+        self.assertEqual(window["pull_request"]["check_step_seconds"]["Build"], {"n": 2, "median": 20, "p90": 30})
+        self.assertEqual(window["merge_group"]["check_step_seconds"]["Build"], {"n": 1, "median": 60, "p90": 60})
+        self.assertEqual(window["push"]["check_step_seconds"], {})
+
+    def test_step_table_is_sorted_slowest_first_and_placed_before_the_definitions(self):
+        runs = [run(1, event="merge_group"), run(2, "2026-12-23T10:00:00Z", event="merge_group")]
+        jobs = {1: [job("check", 0, 10, steps=[step("Fast", 0, 5), step("Grown", 0, 10), step("a|b", 0, 40)])],
+                2: [job("check", 0, 10, steps=[step("Fast", 0, 5), step("Grown", 0, 90), step("New", 0, 20)])]}
+        text = tool.markdown(build(runs, jobs))
+        titles = re.findall(r"^## (.*)$", text, re.M)
+        last_upload = max(at for at, title in enumerate(titles) if "slowest upload steps" in title)
+        self.assertEqual(titles[last_upload + 1:last_upload + 3], ["Step durations for check", "Definitions"])
+        rows = self.section(build(runs, jobs), "Step durations for check", "Event: merge_group").splitlines()
+        self.assertIn("| Step | Before median / p90 s (n) | After median / p90 s (n) | Change of the median |", rows)
+        self.assertEqual([row for row in rows if row.startswith("| `")], [
+            "| `Grown` | 10.0 / 10.0 (1) | 90.0 / 90.0 (1) | +800.0% |",
+            "| `a\\|b` | 40.0 / 40.0 (1) | n/a | n/a |",
+            "| `New` | n/a | 20.0 / 20.0 (1) | n/a |",
+            "| `Fast` | 5.0 / 5.0 (1) | 5.0 / 5.0 (1) | +0.0% |"])
+        empty = self.section(build([run(1)]), "Step durations for check", "Event: pull_request")
+        self.assertIn("No successful `check` job in the runs read.", empty)
+
+
 class Output(unittest.TestCase):
     def test_names_cannot_break_out_of_the_table(self):
         self.assertEqual(tool.code("a|b`@x`\nc"), "`a\\|b'@x' c`")
