@@ -2621,6 +2621,26 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    `G-CLOUDDRIVE-GDRIVE-PROBE`). With a GOA built with `google_files` and a
    freshly added account, record the scopes of the token and the answer to one
    `files.list`. Someone with such a system and account must run it.
+   **Done, against the GOA stand-in and a mock only**
+   (`crates/clouddrive/src/gdrive.rs`, `crates/clouddrive/src/gdrive/probe.rs`,
+   the example `gdrive-token-probe`, `crates/clouddrive/tests/gdrive.rs` and
+   `crates/clouddrive/tests/support/google.rs`; gate
+   `G-CLOUDDRIVE-GDRIVE-PROBE`): `Probe` gets one token from a `TokenSource`
+   (`goa_token_source` asks the `google` account's
+   `OAuth2Based.GetAccessToken`; the example can read standard input instead),
+   holds it in `Zeroizing` memory only and sends it to Google's `tokeninfo`
+   (in a form body, never an address) and, as a bearer token, to one Drive v3
+   `files.list` with `pageSize=1`. Plain `http` goes only to a loopback IP
+   address, as for `OneDrive::new`, and no redirect is followed: a `3xx` is
+   the answer. It records the two statuses, the scopes, how many files the
+   page held and whether there is a next page, and the `reason` code of a
+   refusal (such as `insufficientPermissions`); no file name or id, no message
+   of Google's, and no text that holds the token. The tests run it with a
+   token that has the Drive scope, one that lacks it and one that Google
+   refuses. It has not run on a system with a GOA built with `google_files`
+   and a freshly added Google account; someone with such a system must run
+   `gdrive-token-probe`, and until then it is unknown whether the token
+   reaches Drive, so sub-slice 6 does not start.
 6. **Google Drive engine and accounts, read-only**, only if 5 succeeds
    (`gdrive_lists_and_fetches`, `gdrive_keeps_a_local_change` for both cases
    of read-only above,

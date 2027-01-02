@@ -2293,6 +2293,24 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/onedrive-probe.log"
             exit 1
           fi
+      # The Google token probe (#1977, ADR 0020 slice 5, sub-slice 5), against
+      # the GOA stand-in on a private bus and a mock of Google's tokeninfo and
+      # Drive endpoints. Appends to the assertions of the steps above.
+      - name: Verify the Google token probe
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test gdrive > "$RUNNER_TEMP/clouddrive/gdrive-probe.log" 2>&1 \
+            && grep -q '^test gdrive_probe_reports_the_scopes ... ok' "$RUNNER_TEMP/clouddrive/gdrive-probe.log" \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/gdrive-probe.log"; then
+            cat "$RUNNER_TEMP/clouddrive/gdrive-probe.log"
+            printf '%s\n' 'G-CLOUDDRIVE-GDRIVE-PROBE pass The Google token probe takes the access token of a google account from the GOA stand-in, sends it to a mock of tokeninfo and of one read-only Drive v3 files.list (pageSize=1), and reports the granted scopes and each HTTP status: for a token with the Drive scope (one file listed, more pages), for one without it (403, insufficientPermissions) and for a refused one (400 and 401); it takes plain http only to a loopback IP address, follows no redirect (nothing reaches the address a 302 names), and the token is held in memory, goes in no address, and is in no report or error, also when the server echoes it. Ran against the GOA stand-in and a mock only: it still needs a run on a system with GOA built with google_files and a freshly added Google account, and there is no Google Drive engine' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/gdrive-probe.log"
+            exit 1
+          fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),
       # against a real Nextcloud of the recorded version. No share code runs
       # here; the step below runs the service's.

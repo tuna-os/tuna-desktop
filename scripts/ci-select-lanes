@@ -960,7 +960,10 @@ OWNED = [
     # (G-CLOUDDRIVE-ONEDRIVE), and its write probe (onedrive/probe.rs and the
     # example, G-CLOUDDRIVE-ONEDRIVE-PROBE) in the catch-all below. Its accounts (accounts.rs, accounts/follow.rs and
     # tests/follow.rs, G-CLOUDDRIVE-ONEDRIVE-ACCOUNT) are in the catch-all
-    # `crates/clouddrive/*` below, which selects the same lanes.
+    # `crates/clouddrive/*` below, which selects the same lanes. So do the
+    # Google token probe (gdrive.rs, gdrive/probe.rs, the example
+    # gdrive-token-probe.rs, tests/gdrive.rs and tests/support/google.rs,
+    # G-CLOUDDRIVE-GDRIVE-PROBE).
     ("crates/clouddrive/src/onedrive.rs",
      ["journey", "arch-package", "desktop-proofs", "orca-speech", "drm-smoke"]),
     ("crates/clouddrive/tests/onedrive.rs",

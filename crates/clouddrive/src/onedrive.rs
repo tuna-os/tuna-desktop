@@ -213,41 +213,44 @@ fn refused(status: u16) -> EngineError {
     }
 }
 
+/// A client for an API that takes the token: it follows no redirect, so the
+/// token cannot reach another address, and gives a status of 400 or more as an
+/// answer. Plain `http` (only to a loopback address, which the caller checks)
+/// goes around any proxy.
+pub(crate) fn agent(plain_http: bool, global: Option<Duration>) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .build();
+    let mut config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // The token must not reach another address, and a download is
+        // followed by hand.
+        .max_redirects(0)
+        .accept_encoding("identity")
+        .timeout_global(global)
+        .timeout_resolve(Some(CONNECT_TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_per_read(Some(STALL_TIMEOUT))
+        .timeout_per_write(Some(STALL_TIMEOUT))
+        .timeout_send_request(Some(STALL_TIMEOUT))
+        .timeout_recv_response(Some(STALL_TIMEOUT))
+        .timeout_recv_body(Some(TRANSFER_TIMEOUT))
+        .tls_config(tls)
+        .user_agent(concat!("tuna-clouddrive/", env!("CARGO_PKG_VERSION")));
+    if plain_http {
+        config = config.proxy(None);
+    }
+    ureq::Agent::new_with_config(config.build())
+}
+
 impl OneDrive {
     /// The drive behind a Graph address, such as `https://graph.microsoft.com/v1.0`.
     /// Plain `http` is allowed only to a loopback IP address. Sends nothing.
     pub fn new(graph_url: &str, token: TokenSource) -> Result<Self, InvalidAccount> {
         let url = checked_address(graph_url, "")?;
-        let tls = || {
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .unversioned_rustls_crypto_provider(Arc::new(
-                    rustls::crypto::aws_lc_rs::default_provider(),
-                ))
-                .build()
-        };
-        let agent = |global: Option<Duration>| {
-            let mut config = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                // The token must not reach another address, and a download
-                // is followed by hand.
-                .max_redirects(0)
-                .accept_encoding("identity")
-                .timeout_global(global)
-                .timeout_resolve(Some(CONNECT_TIMEOUT))
-                .timeout_connect(Some(CONNECT_TIMEOUT))
-                .timeout_per_read(Some(STALL_TIMEOUT))
-                .timeout_per_write(Some(STALL_TIMEOUT))
-                .timeout_send_request(Some(STALL_TIMEOUT))
-                .timeout_recv_response(Some(STALL_TIMEOUT))
-                .timeout_recv_body(Some(TRANSFER_TIMEOUT))
-                .tls_config(tls())
-                .user_agent(concat!("tuna-clouddrive/", env!("CARGO_PKG_VERSION")));
-            if url.scheme() == "http" {
-                config = config.proxy(None);
-            }
-            ureq::Agent::new_with_config(config.build())
-        };
+        let plain = url.scheme() == "http";
+        let agent = |global| agent(plain, global);
         Ok(Self {
             graph: agent(Some(METADATA_CAP)),
             download: agent(None),
