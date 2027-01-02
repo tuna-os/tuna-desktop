@@ -1498,6 +1498,8 @@ pub struct WindowManager {
     /// Windows kept across logins ([`crate::window_memory`]); none unless
     /// switched on.
     memory: Option<crate::window_memory::Memory>,
+    /// The last column width given to each app ([`crate::width_memory`]).
+    width_memory: crate::width_memory::WidthMemory,
     /// The saved place in the order of each window put back at login.
     remembered: HashMap<u64, usize>,
     /// Where restored windows stood in the strip, so that those that open
@@ -2505,6 +2507,7 @@ impl WindowManager {
             attention: Default::default(),
             mosaic: Default::default(),
             memory: None,
+            width_memory: Default::default(),
             remembered: HashMap::new(),
             strip_restored: HashMap::new(),
             sessions_frozen: false,
@@ -5999,6 +6002,49 @@ impl WindowManager {
         self.memory = crate::window_memory::Memory::start(std::time::Instant::now());
     }
 
+    /// Start remembering the column width each app was last given.
+    pub fn start_width_memory(&mut self) {
+        self.width_memory = crate::width_memory::WidthMemory::load_default();
+    }
+
+    /// [`Self::start_width_memory`] with the store at `path`.
+    pub fn start_width_memory_at(&mut self, path: std::path::PathBuf) {
+        self.width_memory = crate::width_memory::WidthMemory::load(path);
+    }
+
+    /// Remember the width of `id`'s column for its app, when the user set
+    /// it and it is not the full width.
+    fn remember_column_width(&mut self, state: &State, id: u64) {
+        let Some(entry) = self.model.window(id) else {
+            return;
+        };
+        let Some(app) = entry.app_id.clone().filter(|app| !app.is_empty()) else {
+            return;
+        };
+        let Some(column) = self.windows.get(&id).map(|w| w.strip_column) else {
+            return;
+        };
+        let Some(width) = self.strip_widths.get(&column).copied() else {
+            return;
+        };
+        if width.full
+            || width.awaits_client
+            || (width.own_sets == 0 && width.preset.is_none())
+            || self.transient_parent(id).is_some()
+            || self.is_launcher(id)
+        {
+            return;
+        }
+        let work_w = self.strip_work_area_of(state, id).size.w;
+        let gap = self.strip_layout_gap();
+        let proportion = match width.fixed {
+            Some(px) if work_w > gap => f64::from(px + gap) / f64::from(work_w - gap),
+            Some(_) => return,
+            None => self.strip_proportion(width),
+        };
+        self.width_memory.set(&app, proportion);
+    }
+
     /// When [`Self::keep_windows`] next has something to do.
     pub fn window_memory_deadline(&self) -> Option<std::time::Instant> {
         self.memory.as_ref().map(|memory| memory.deadline())
@@ -7120,6 +7166,7 @@ impl WindowManager {
             hidden.retain(|w| *w != id);
         }
         self.strip_restored.remove(&id);
+        self.remember_column_width(state, id);
         if let Some(window) = self.windows.remove(&id) {
             if *WINDOW_TRACE {
                 eprintln!("tuna-compositor: window {id} unmapped");
@@ -12863,12 +12910,15 @@ impl WindowManager {
     /// The width a column opening now for `id` starts with: its window
     /// rule's, else the default, under the full width if it opens maximized.
     fn new_column_width_for(&self, id: u64) -> ColumnWidth {
-        let width = self
-            .model
-            .window(id)
+        let entry = self.model.window(id);
+        let width = entry
             .and_then(|entry| {
                 self.window_rules
                     .default_column_width(entry.app_id.as_deref(), &entry.title)
+            })
+            .or_else(|| {
+                let app = entry?.app_id.as_deref()?;
+                self.width_memory.get(app)
             })
             .map_or_else(|| self.new_column_width(), Self::opening_width);
         ColumnWidth {

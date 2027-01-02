@@ -249,6 +249,7 @@ pub mod user_upgrade;
 mod wake;
 pub mod wallpaper;
 pub mod wellbeing_effects;
+mod width_memory;
 pub mod window_icons;
 pub mod window_lifecycle;
 mod window_memory;

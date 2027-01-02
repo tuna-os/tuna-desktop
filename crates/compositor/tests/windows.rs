@@ -19080,6 +19080,48 @@ mod client_resize {
         assert_eq!(client_d.configure_sizes.last(), Some(&(616, 736)));
     }
 
+    /// #4178: an app reopens at the width its last column was given; a
+    /// window rule, even 0, wins over it.
+    #[test]
+    fn strip_remembers_the_last_column_width_per_app() {
+        use tuna_shell_control::StripAction::SetColumnWidth;
+        let store = std::env::temp_dir().join(format!("tuna-widths-test-{}", std::process::id()));
+        let mut f = layout_windows();
+        f.manager.start_width_memory_at(store.join("widths.json"));
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+
+        let (conn, mut queue, mut client, id) = open_app(&mut f, "gamma", "org.tuna.Code");
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        assert!(f
+            .manager
+            .strip_action(&mut f.comp.state, SetColumnWidth { width: 700 }));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, id).0, 700);
+        client.toplevel.as_ref().unwrap().destroy();
+        client.xdg_surface.as_ref().unwrap().destroy();
+        client.surface.as_ref().unwrap().destroy();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.geometry(id).is_none());
+
+        let (_c, _q, _cl, again) = open_app(&mut f, "delta", "org.tuna.Code");
+        let opened = size(&f, again).0;
+        assert!(
+            (680..=720).contains(&opened),
+            "remembered, not 616: {opened}"
+        );
+        let (_c2, _q2, _cl2, other) = open_app(&mut f, "omega", "org.tuna.Other");
+        assert_eq!(size(&f, other).0, 616, "other apps keep the default");
+
+        set_rules(
+            &mut f,
+            "[{'app-id': <'org.tuna.Code'>, 'default-column-width': <0.25>}]",
+        );
+        let (_c3, _q3, _cl3, ruled) = open_app(&mut f, "zeta", "org.tuna.Code");
+        assert_eq!(size(&f, ruled).0, 300, "the window rule wins");
+        std::fs::remove_dir_all(store).ok();
+    }
+
     /// The compositor may see a new toplevel before the requests naming it:
     /// what the window is called at its first commit decides.
     #[test]
