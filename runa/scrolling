@@ -7,7 +7,7 @@
 # The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
 # map while Super is held; where the workspace popup is; the rows of the list of shortcuts; the offer
 # of the tour, its steps and its end; and an agent that opens in a terminal, as a desktop app on its
-# link, or can't. Takes about a minute.
+# link, or can't; and the shell's keys run by name over D-Bus. Takes about a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -225,3 +225,17 @@ rm "$dir/path/claude"
 set_key org.tuna.shell default-agent crush
 super_f8
 check "one that isn't installed is told of" shows 'Could not open Crush'
+
+# The compositor runs a shell key by name (org.tuna.Shell.Strip1.RunAction, which needs `scripting`),
+# and Runa does what the key does.
+runs_by_name() {
+    [ "$(agent run gdbus call --session --dest org.tuna.Shell.Strip --object-path /org/tuna/Shell/Strip \
+        --method org.tuna.Shell.Strip1.RunAction "$1" "$2" 2>&1)" = "()" ]
+}
+set_key org.tuna.shell.strip scripting true
+check "the list of shortcuts opens by name" runs_by_name org.tuna.shell.keybindings show-keyboard-shortcuts
+check "and is shown" shows 'Search shortcuts'
+close
+check "the clipboard history is asked for by name" runs_by_name org.tuna.shell.clipboard toggle-clipboard-history
+agent key Escape >/dev/null
+agent run gsettings reset org.tuna.shell.strip scripting >/dev/null

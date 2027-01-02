@@ -116,6 +116,7 @@ use crate::{
 };
 use tuna_read_aloud::reading::State;
 use tuna_shell_control::Feature as _;
+use tuna_shell_control::features::shell_action::ShellAction;
 use tuna_shell_control::features::super_tap_launcher::SuperTapLauncher;
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -2675,6 +2676,11 @@ fn handle(core: &Shared, message: Handled) {
         Handled::Feature { name, body } => {
             if name == SuperTapLauncher::NAME && !core.borrow().session.locked {
                 crate::super_tap::launch();
+            }
+            if name == ShellAction::NAME
+                && let Ok(action) = tuna_shell_control::features::decode::<ShellAction>(&body)
+            {
+                press(core, crate::shortcuts::does_shell_action(action));
             }
             let news = core.borrow_mut().auth.passkey(&name, &body);
             if news && core.borrow().auth.view().prompt {

@@ -1168,7 +1168,7 @@
 #                    mode only, with the switcher popup a column, and a
 #                    layout switch re-arranges an open overview (#2004)
 #   G-SCROLL-OVERVIEW-ORDER in scroll mode's open overview the previews
-#                    keep the strip's left-to-right order, and a wheel
+#                    stand in one row in the strip's left-to-right order, and a wheel
 #                    steps the workspace column one workspace without
 #                    moving a window (#3513)
 #   G-SCROLL-OVERVIEW-SWIPE in scroll mode's open overview a three-finger

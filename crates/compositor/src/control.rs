@@ -3977,6 +3977,20 @@ impl ControlHub {
         Ok(())
     }
 
+    /// Send a named feature's payload once, as [`ControlHub::send_feature`]
+    /// does, and say whether at least one shell that lists `F` got it.
+    pub fn send_feature_if_supported<F: Feature>(
+        &mut self,
+        value: &F,
+    ) -> Result<bool, DecodeError> {
+        let body = features::encode(value)?;
+        let mut sent = false;
+        for session in &mut self.sessions {
+            sent |= session.send_feature_body(F::NAME, &body).unwrap_or(false);
+        }
+        Ok(sent)
+    }
+
     /// Act on the shell's commands of the named feature `F` with `handler`,
     /// which gets the validated payload and whether the session is locked.
     /// Without a handler the shell is answered `UnknownCommand`; a payload
