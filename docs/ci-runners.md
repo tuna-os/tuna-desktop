@@ -786,8 +786,13 @@ before and after a change: job-minutes per day and per run, jobs per run, peak
 concurrent job slots, job queue wait (p50 and p90, from a job's creation to its
 start), wall critical path, failure rate and upload wall time, overall and by
 event, plus the slowest upload steps. A per-job table, "Job durations", compares
-each job of the push and pull-request runs by name: median and p90 of its
-successful runs, and how often it failed. `report.json` has it for every event.
+each job of the push, pull-request and merge-group runs by name: median and p90
+of its successful runs, and how often it failed. "Job queue wait" gives the
+per-job queue wait of pull-request and merge-group runs, and "Step durations for
+check" the median and p90 of each `check` step (overall and for those two
+events), slowest first, which shows the step to cut next
+([#3231](https://github.com/tuna-os/tuna-desktop/issues/3231)). `report.json`
+has them for every event.
 The script only reads the API. By default it
 compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
 already-compressed files stopped being compressed again
