@@ -349,6 +349,9 @@ pub struct OverviewLayout {
     /// The windows on a window picker row's neighbouring cards, each with
     /// its workspace: their previews are spread on those cards too.
     pub beside: Vec<(u32, SpreadWindow)>,
+    /// The active card's row of previews when it is wider than the card
+    /// and panned (scroll mode, see [`pan_row`]).
+    pub row: Option<RowPan>,
 }
 
 impl OverviewLayout {
@@ -467,8 +470,108 @@ pub fn hovered_at(layout: &OverviewLayout, pointer: Point<f64, Logical>) -> Opti
         .previews
         .iter()
         .rev()
-        .find(|p| p.active && p.rect.to_f64().contains(pointer))
+        .find(|p| {
+            p.active
+                && p.rect.to_f64().contains(pointer)
+                && p.clip.is_none_or(|clip| clip.to_f64().contains(pointer))
+        })
         .map(|p| p.id)
+}
+
+/// A scroll-mode card's row of previews that runs wider than the card, as
+/// [`pan_row`] panned it: niri's overview scrolls the row sideways, and
+/// the preview scrolled to the middle is the selected one (#4159).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowPan {
+    /// The row's windows, left to right (the strip's order).
+    pub ids: Vec<u64>,
+    /// The pan that brings each of `ids` to the middle of the card,
+    /// clamped to `0..=max`.
+    pub stops: Vec<i32>,
+    /// The selected window, the one the pan is on.
+    pub selected: u64,
+    /// How far the row is shifted left, in logical pixels.
+    pub offset: i32,
+    /// The pan that brings the row's right end to the card's.
+    pub max: i32,
+}
+
+impl RowPan {
+    /// The window `steps` columns from the selected one, stopping at the
+    /// row's ends.
+    pub fn step(&self, steps: i32) -> u64 {
+        let at = self.ids.iter().position(|id| *id == self.selected);
+        let to = at.unwrap_or(0) as i64 + i64::from(steps);
+        self.ids[to.clamp(0, self.ids.len() as i64 - 1) as usize]
+    }
+}
+
+/// Pans the active card's row of previews so that `selected` is in the
+/// middle, as far as the row's ends allow, and clips the previews to the
+/// card. Without a selection in the row, it rests at its left end.
+/// A row that fits its card is left alone. Only scroll mode's overview
+/// has a row to pan.
+pub fn pan_row(layout: &mut OverviewLayout, selected: Option<u64>) {
+    layout.row = None;
+    let Some(card) = layout.cards.iter().find(|c| c.active).map(|c| c.rect) else {
+        return;
+    };
+    if layout.axis != WorkspaceAxis::Column {
+        return;
+    }
+    let mut row: Vec<usize> = (0..layout.previews.len())
+        .filter(|i| layout.previews[*i].active)
+        .collect();
+    row.sort_by_key(|i| layout.previews[*i].rect.loc.x);
+    let (Some(first), Some(last)) = (row.first(), row.last()) else {
+        return;
+    };
+    let margin = PREVIEW_SPACING as i32;
+    let left = layout.previews[*first].rect.loc.x;
+    let right = row
+        .iter()
+        .map(|i| layout.previews[*i].rect.loc.x + layout.previews[*i].rect.size.w)
+        .max()
+        .unwrap_or(layout.previews[*last].rect.loc.x);
+    let span = right - left + 2 * margin;
+    if span <= card.size.w {
+        return;
+    }
+    let max = span - card.size.w;
+    let home = card.loc.x + margin - left;
+    let middle = card.loc.x + card.size.w / 2;
+    let stops: Vec<i32> = row
+        .iter()
+        .map(|i| {
+            let p = &layout.previews[*i].rect;
+            (p.loc.x + p.size.w / 2 + home - middle).clamp(0, max)
+        })
+        .collect();
+    let ids: Vec<u64> = row.iter().map(|i| layout.previews[*i].id).collect();
+    let chosen = selected.and_then(|id| ids.iter().position(|w| *w == id));
+    // Before anything is chosen the row rests at its left end, and the
+    // preview nearest the middle is the selected one.
+    let at = chosen.unwrap_or_else(|| {
+        let distance = |n: usize| {
+            let p = &layout.previews[row[n]].rect;
+            (p.loc.x + p.size.w / 2 + home - middle).abs()
+        };
+        (0..ids.len()).min_by_key(|n| distance(*n)).unwrap_or(0)
+    });
+    let offset = chosen.map_or(0, |at| stops[at]);
+    for i in &row {
+        let p = &mut layout.previews[*i];
+        p.rect.loc.x += home - offset;
+        p.exact.loc.x += f64::from(home - offset);
+        p.clip = Some(card);
+    }
+    layout.row = Some(RowPan {
+        selected: ids[at],
+        ids,
+        stops,
+        offset,
+        max,
+    });
 }
 
 /// The preview `pointer` hovers when `held` was hovered until now:
@@ -2306,6 +2409,9 @@ pub struct OverviewMotion {
     /// The window whose preview glides home from a drop onto nothing.
     snap_back: Option<u64>,
     revert: Option<(u64, Tween)>,
+    /// The window a scroll-mode card's row of previews is panned to, with
+    /// the workspace it is on (see [`pan_row`]).
+    row_selected: Option<(u32, u64)>,
 }
 
 impl Default for OverviewMotion {
@@ -2335,6 +2441,7 @@ impl Default for OverviewMotion {
             held: None,
             snap_back: None,
             revert: None,
+            row_selected: None,
         }
     }
 }
@@ -3064,8 +3171,24 @@ impl OverviewMotion {
         self.hover_left = false;
         self.revert = None;
         self.scroll = None;
+        self.row_selected = None;
         self.settle_swipes();
         self.drag_released();
+    }
+
+    /// Pans `workspace`'s row of previews in `scene` to the window the
+    /// scrolling chose, if it chose one there.
+    pub fn pan_row(&self, scene: &mut OverviewLayout, workspace: u32) {
+        let selected = self
+            .row_selected
+            .filter(|(w, _)| *w == workspace)
+            .map(|(_, id)| id);
+        pan_row(scene, selected);
+    }
+
+    /// Selects `window` on `workspace`: the row pans to it.
+    pub fn select_in_row(&mut self, workspace: u32, window: u64) {
+        self.row_selected = Some((workspace, window));
     }
 
     /// Forget a swipe's controls state and workspace scroll once its
@@ -3833,6 +3956,11 @@ const ICON_OVERHANG: f64 = (1.0 - 0.7) * 64.0 + 5.0;
 /// chrome's largest overhang (`_adjustSpacingAndPadding`): half the 42px
 /// close button and the hover growth, more than [`ICON_OVERHANG`].
 const PREVIEW_SPACING: f64 = 6.0 + 42.0 / 2.0 + 5.0;
+
+/// The narrowest a strip window's preview is drawn, as a fraction of the
+/// picker's width, before the row runs wider than the card and pans
+/// instead of shrinking further (niri's overview, #4159).
+const ROW_MIN_PREVIEW_WIDTH: f64 = 0.22;
 /// GNOME's layout tradeoff weights (`LAYOUT_SCALE_WEIGHT`, `_SPACE_`).
 const LAYOUT_SCALE_WEIGHT: f64 = 1.0;
 const LAYOUT_SPACE_WEIGHT: f64 = 0.1;
@@ -4041,6 +4169,21 @@ fn window_slots_along(
     let Some((rows, scale, _)) = best else {
         return Vec::new();
     };
+    // A strip's row is not shrunk to fit the card: past a least preview
+    // width it runs wider than the card, which pans (see [`pan_row`]).
+    let overflows = axis == WorkspaceAxis::Column;
+    let scale = if overflows {
+        let row = &rows[0];
+        let narrowest = windows
+            .iter()
+            .map(|(_, r)| f64::from(r.size.w) * window_scale(r))
+            .fold(f64::INFINITY, f64::min);
+        let tallest = room(wh, 0.0) / row.full_height;
+        let least = ROW_MIN_PREVIEW_WIDTH * f64::from(area.size.w) / narrowest;
+        scale.max(least.min(tallest).min(MAX_PREVIEW_SCALE))
+    } else {
+        scale
+    };
 
     // computeWindowSlots: fit the rows into the picker area.
     let (ax, ay, aw, ah) = (
@@ -4060,7 +4203,11 @@ fn window_slots_along(
     for r in &rows {
         let hs = (r.windows.len() as f64 - 1.0) * spacing;
         let without = row_width(r) - hs;
-        let add_h = (1.0f64).min(room(aw, hs) / without);
+        let add_h = if overflows {
+            1.0
+        } else {
+            (1.0f64).min(room(aw, hs) / without)
+        };
         let additional = if add_h < add_v {
             compensation += (add_v - add_h) * row_height(r);
             add_h
@@ -8932,7 +9079,8 @@ mod tests {
         // The active card spreads its windows; the others show the strip
         // as it is, in miniature.
         for active in [0, 1] {
-            let scene = layout_directed(output(), 32, &[0, 1], active, &windows, true, column);
+            let mut scene = layout_directed(output(), 32, &[0, 1], active, &windows, true, column);
+            pan_row(&mut scene, None);
             let mut previews: Vec<&Preview> = scene.previews.iter().filter(|p| p.active).collect();
             assert_eq!(previews.len(), order(active).len());
             previews.sort_by_key(|p| p.rect.loc.x);
@@ -8943,7 +9091,11 @@ mod tests {
                 "workspace {active} left the strip's order"
             );
             let card = scene.cards.iter().find(|c| c.active).unwrap().rect;
-            for p in previews {
+            // A row wider than the card pans, and is clipped to it.
+            for p in previews.iter().filter(|_| scene.row.is_some()) {
+                assert_eq!(p.clip, Some(card));
+            }
+            for p in previews.iter().filter(|_| scene.row.is_none()) {
                 assert!(
                     p.rect.loc.x >= card.loc.x - PICKER_PAD_X,
                     "{p:?} in {card:?}"
@@ -8963,6 +9115,134 @@ mod tests {
         );
         let first: Vec<&Preview> = gnome.previews.iter().filter(|p| p.active).collect();
         assert!(rows(&first) >= 2);
+    }
+
+    /// Nine windows are too many for one card at the least preview width:
+    /// the row runs past the card, pans from end to end with its ends
+    /// clamped, and steps the selection one column at a time, the
+    /// selected preview in the middle of the card and all of them
+    /// clipped to it (#4159).
+    #[test]
+    fn a_row_wider_than_its_card_pans_and_is_clamped_at_both_ends() {
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        let windows: Vec<_> = (0..9)
+            .map(|n| win(1 + n as u64, 0, 20 + 450 * n, 180, 400, 300))
+            .collect();
+        let base = layout_directed(output(), 32, &[0], 0, &windows, true, column);
+        let card = base.cards[0].rect;
+        let row_at = |selected: Option<u64>| {
+            let mut scene = base.clone();
+            pan_row(&mut scene, selected);
+            scene
+        };
+        let unpanned = row_at(None);
+        let row = unpanned.row.clone().expect("a row wider than the card");
+        assert_eq!(row.ids, (1..=9).collect::<Vec<u64>>());
+        assert!(row.max > 0);
+        let shown = |scene: &OverviewLayout| -> Vec<Preview> {
+            scene
+                .previews
+                .iter()
+                .filter(|p| p.active)
+                .copied()
+                .collect()
+        };
+        for p in shown(&unpanned) {
+            assert_eq!(p.clip, Some(card));
+            assert!(
+                p.rect.size.w as f64 >= 0.2 * f64::from(card.size.w),
+                "{p:?} shrank past the least width"
+            );
+        }
+        // The first preview starts at the card's left edge, and the
+        // last one's right end is inside the card at the far end.
+        let first = row_at(Some(1));
+        assert_eq!(first.row.as_ref().unwrap().offset, 0);
+        let left = shown(&first).iter().map(|p| p.rect.loc.x).min().unwrap();
+        assert!(left >= card.loc.x && left < card.loc.x + 2 * PREVIEW_SPACING as i32);
+        let last = row_at(Some(9));
+        let pan = last.row.as_ref().unwrap();
+        assert_eq!(pan.offset, pan.max);
+        let right = shown(&last)
+            .iter()
+            .map(|p| p.rect.loc.x + p.rect.size.w)
+            .max()
+            .unwrap();
+        assert!(right <= card.loc.x + card.size.w, "{right} past {card:?}");
+        assert!(right > card.loc.x + card.size.w - 2 * PREVIEW_SPACING as i32);
+        // The offsets only grow along the row, and the row stays in order.
+        assert!(row.stops.windows(2).all(|w| w[0] <= w[1]));
+        let order = |scene: &OverviewLayout| {
+            let mut previews = shown(scene);
+            previews.sort_by_key(|p| p.rect.loc.x);
+            previews.iter().map(|p| p.id).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&last), row.ids);
+        // Hovering goes by the card: a preview off it is not under the
+        // pointer there.
+        let off = shown(&last).into_iter().find(|p| p.id == 1).unwrap();
+        let outside = Point::from((
+            f64::from(off.rect.loc.x + off.rect.size.w / 2),
+            f64::from(off.rect.loc.y + off.rect.size.h / 2),
+        ));
+        assert!(!card.to_f64().contains(outside));
+        assert_eq!(hovered_at(&last, outside), None);
+    }
+
+    /// A pan step moves the selection a column, stops at the row's ends,
+    /// and the preview it selects is the one in the middle of the card.
+    #[test]
+    fn a_pan_step_moves_the_selection_and_keeps_it_on_the_card() {
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        let windows: Vec<_> = (0..9)
+            .map(|n| win(1 + n as u64, 0, 20 + 450 * n, 180, 400, 300))
+            .collect();
+        let base = layout_directed(output(), 32, &[0], 0, &windows, true, column);
+        let card = base.cards[0].rect;
+        let mut motion = OverviewMotion::default();
+        let mut selected = Vec::new();
+        for steps in [1, 1, 1, -1, 4, 40, -40] {
+            let mut scene = base.clone();
+            motion.pan_row(&mut scene, 0);
+            let to = scene.row.as_ref().unwrap().step(steps);
+            motion.select_in_row(0, to);
+            let mut scene = base.clone();
+            motion.pan_row(&mut scene, 0);
+            let row = scene.row.as_ref().unwrap();
+            assert_eq!(row.selected, to);
+            let chosen = scene.previews.iter().find(|p| p.id == to).unwrap();
+            let (left, right) = (chosen.rect.loc.x, chosen.rect.loc.x + chosen.rect.size.w);
+            assert!(left >= card.loc.x && right <= card.loc.x + card.size.w);
+            selected.push(to);
+        }
+        // Three to the right of the nearest to the middle, one back, four
+        // on, and the ends (no column goes past them).
+        assert_eq!(selected[3] + 1, selected[2]);
+        assert_eq!(selected[5], 9);
+        assert_eq!(selected[6], 1);
+        // A selection that left the workspace is forgotten.
+        let mut elsewhere = base.clone();
+        motion.pan_row(&mut elsewhere, 7);
+        assert_eq!(elsewhere.row.unwrap().offset, 0);
+        // GNOME's row never pans.
+        let gnome = layout_directed(
+            output(),
+            32,
+            &[0],
+            0,
+            &windows,
+            true,
+            Arrangement::default(),
+        );
+        let mut scene = gnome.clone();
+        pan_row(&mut scene, Some(3));
+        assert_eq!(scene, gnome);
     }
 
     /// A window more than half off its workspace has its miniature's

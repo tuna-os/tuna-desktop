@@ -260,8 +260,10 @@ strip on screen snaps to its start only. Workspaces are stacked vertically
 and slide by the output's height plus a tenth, as in niri, on a key, the
 wheel or an up or down swipe; no sideways swipe slides them
 ([ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md)). A vertical swipe
-takes niri's 300 touchpad units per workspace. In the overview a sideways
-swipe moves nothing, where niri scrolls the hovered workspace's columns.
+takes niri's 300 touchpad units per workspace. In the overview's window picker a sideways
+wheel or two-finger scroll pans the active card's row of previews, as niri
+scrolls the hovered workspace's columns; a sideways touchpad swipe there moves
+nothing yet.
 
 These were checked live on an Intel Arc laptop (Ohio, 1.0.0-beta.3+main)
 on 2026-12-04. Dialogs (windows with a parent, such as a file chooser or
@@ -944,7 +946,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); vertical slide ([ADR 0016](adr/0016-scroll-mode-vertical-workspaces.md), `G-SCROLL-VERTICAL-SLIDE`); strip on every output, a secondary one on every workspace while `workspaces-only-on-primary` is on, a vertical desktop swipe takes niri's 300 units; names from GNOME's `workspace-names`, the active one in the panel, kept while empty with `keep-named-workspaces`, apps opened on them with `open-on-workspace`, their own desktop picture with `workspace-backgrounds`, a directory that programs start in with `workspace-directories`, and the top bar hidden on them with `workspaces-without-top-bar` (see [Workspace names](#workspace-names)) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669), [#2006](https://github.com/tuna-os/tuna-desktop/issues/2006) |
 | Monitors | Mod+Shift+arrows focus, Mod+Shift+Ctrl+arrows move the column | Super+Shift+arrows focus on an axis with another monitor, Super+Shift+Ctrl+arrows move the column ([Multiple monitors](#multiple-monitors)) | [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | leaves the layout after 8px, without niri's longer start distance and rubber band (`move-leaves-layout` off keeps its slot); 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag scrolls sideways or moves; a right click or a touch second-tap toggles between the strip and the floating layer (`G-SCROLL-FLOAT`, `G-SCROLL-TOUCH-FLOAT`) | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
-| Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; a sideways swipe still switches workspaces, where niri scrolls the hovered workspace's columns | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
+| Overview | zoomed-out workspaces, stacked vertically | GNOME's overview, with the workspace cards and thumbnails in a column (see [Overview](#overview)), a vertical workspace swipe, a vertical switcher popup and working up/down workspace keys; the window picker's one row of previews pans with a sideways wheel or two-finger scroll, as niri scrolls the hovered workspace's columns, but not yet with a sideways touchpad swipe | [#2004](https://github.com/tuna-os/tuna-desktop/issues/2004) |
 
 ### Overview
 
@@ -959,16 +961,25 @@ there is only room for one row above the icons.
 
 A three-finger up or down swipe moves the column with the fingers
 (`workspace-swipe-fingers`; see [Touchpad swipes](#touchpad-swipes)). A
-sideways swipe moves nothing, where niri scrolls the hovered workspace's columns.
+sideways swipe does not move the row of previews, where niri scrolls the
+hovered workspace's columns; a sideways wheel or two-finger scroll does, as
+described below.
 
 A vertical mouse wheel or two-finger scroll over the window picker, away from
 the dash, steps the column one workspace per wheel click, or per 60 pixels of
 touchpad scroll, no faster than every 150 ms. The windows stay where they are
 in their cards. The active card lays its previews out in one row, left to
 right in the strip's column order, however many windows it holds, instead of
-GNOME's adaptive spread in the order of opening. The row is fitted to the
-card, so many windows make small previews; niri instead lets the row run
-past the card and scrolls it, which is not done yet
+GNOME's adaptive spread in the order of opening. A preview is drawn no
+narrower than a fifth of the card: a row that is wider than the card runs past
+it, is clipped to the card, and pans sideways, as niri scrolls a workspace's
+row. A sideways mouse wheel click or 60 pixels of sideways touchpad scroll over
+the window picker, away from the dash, pans it one column, no faster than every
+150 ms, and the preview that comes to the middle of the card is the selected
+one. A scroll that is more sideways than vertical never steps the workspaces.
+The row rests at its left end, and the ends of the pan are clamped to it. The
+keyboard's selection does not pan the row yet, and the previews off the card are
+left out of what the shell can reach with the arrow keys
 (`G-SCROLL-OVERVIEW-ORDER`, [#3513](https://github.com/tuna-os/tuna-desktop/issues/3513),
 [#4159](https://github.com/tuna-os/tuna-desktop/issues/4159)).
 

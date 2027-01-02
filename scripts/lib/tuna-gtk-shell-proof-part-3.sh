@@ -3713,18 +3713,20 @@ pass G-SCROLL-OVERVIEW "overview previews coexist with the strip, and its worksp
 # The overview of scroll mode keeps the strip's order: its previews stand
 # in one row, left to right as the columns do, and a wheel over the empty
 # card steps the workspace column one workspace without moving a window
-# (#3513, #4159).
+# (#3513, #4159). Enough windows to run past the card make the row pan: a
+# sideways wheel over it shifts the previews and selects the next one, and
+# the workspace stays.
 cstate '.active_workspace != null and (.overview_open | not) and .session_mode == "scroll"' "scroll overview order start" ||
     fail G-SCROLL-OVERVIEW-ORDER "the overview was open before the order check"
 scroll_order_ws="$(jq .active_workspace "$CSTATE")"
 scroll_order_next=$((scroll_order_ws + 1))
 scroll_order_count="$(jq '.windows | length' "$CSTATE")"
 scroll_order_cols_before="$(column_order)"
-# Open two temporary columns, which GNOME's spread would wrap into two
-# rows, and move the newest one to the front so strip order differs from
-# window-id order.
+# Open temporary columns, which GNOME's spread would wrap into rows and
+# which are too many for one card at the least preview width, and move the
+# newest one to the front so strip order differs from window-id order.
 SCROLL_ORDER_PIDS=""
-for order_n in 1 2; do
+for order_n in 1 2 3 4 5 6; do
     WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_APP_ID="tuna-test-overview-order-$order_n" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Overview Order $order_n" '#2ec27e' >"$ARTIFACTS/scroll-overview-order-$order_n.log" 2>&1 &
     SCROLL_ORDER_PIDS="$SCROLL_ORDER_PIDS $!"
     cstate "(.windows | length) == $((scroll_order_count + order_n)) and .focused_app_id == \"tuna-test-overview-order-$order_n\"" "overview order column $order_n" ||
@@ -3748,6 +3750,8 @@ cstate ".overview_open and .overview_progress == 1 and .session_mode == \"scroll
     (.previews | length) >= 2 and $scroll_order_settled and .overview_motion.morph == null" "scroll overview order" ||
     fail G-SCROLL-OVERVIEW-ORDER "the scroll-mode overview did not open with two or more previews"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order.json"
+jq -e '.overview_row != null and .overview_row.offset == 0 and .overview_row.max > 0 and (.overview_row.ids | length) >= 6' "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the row of previews did not run past the card and rest at its left end: $(jq -c .overview_row "$ARTIFACTS/scroll-overview-order.json")"
 jq -e "($scroll_order_rows | length) == 1 and (.previews | map(select(.active)) | length) >= 3" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
     fail G-SCROLL-OVERVIEW-ORDER "the previews did not stand in one row: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order.json")"
 jq -e "($scroll_order_strip) != ($scroll_order_strip | sort)" "$ARTIFACTS/scroll-overview-order.json" >/dev/null ||
@@ -3755,6 +3759,7 @@ jq -e "($scroll_order_strip) != ($scroll_order_strip | sort)" "$ARTIFACTS/scroll
 [ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json")" ] ||
     fail G-SCROLL-OVERVIEW-ORDER "the previews do not follow the strip's order: strip $(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order.json"), previews $(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order.json")"
 scroll_order_before="$(jq -c "$scroll_order_windows" "$ARTIFACTS/scroll-overview-order.json")"
+scroll_order_selected="$(jq .overview_row.selected "$ARTIFACTS/scroll-overview-order.json")"
 # A point on the active card that no preview covers.
 scroll_order_point="$(jq -r '(.workspace_cards[] | select(.active) | .rect) as $c | .previews as $p
     | [range(0; 9) as $i | range(0; 9) as $j | [($c[0] + 8 + ($c[2] - 16) * $i / 8 | floor), ($c[1] + 8 + ($c[3] - 16) * $j / 8 | floor)]]
@@ -3778,6 +3783,30 @@ cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scr
     $scroll_order_settled and .overview_motion.morph == null and
     ($scroll_order_windows) == $scroll_order_before" "scroll overview wheel up" ||
     fail G-SCROLL-OVERVIEW-ORDER "a wheel step up did not return the column to the workspace and leave the windows alone: $(jq -c "{active_workspace, scroll: .overview_motion.scroll, morph: .overview_motion.morph}" "$CSTATE")"
+# A sideways wheel over the active card pans its row: the previews shift, the
+# next preview is selected, and the workspace and the windows stay.
+scroll_order_pan='[.previews[] | select(.active) | .rect[0]]'
+sleep 0.5
+xdotool click 7
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
+    $scroll_order_settled and .overview_motion.morph == null and
+    .overview_row.offset > 0 and .overview_row.selected != $scroll_order_selected and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview pan right" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a sideways wheel did not pan the row, select another preview and leave the workspace and windows alone: $(jq -c "{active_workspace, overview_row}" "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-panned.json"
+[ "$(jq -c "$scroll_order_pan" "$ARTIFACTS/scroll-overview-order-panned.json")" != "$(jq -c "$scroll_order_pan" "$ARTIFACTS/scroll-overview-order.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the previews did not shift with the pan"
+jq -e "($scroll_order_rows | length) == 1" "$ARTIFACTS/scroll-overview-order-panned.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "the panned previews no longer stood in one row"
+[ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-panned.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-panned.json")" ] ||
+    fail G-SCROLL-OVERVIEW-ORDER "the panned previews lost the strip's order"
+sleep 0.5
+xdotool click 6
+cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
+    $scroll_order_settled and .overview_motion.morph == null and
+    .overview_row.offset == 0 and .overview_row.selected == $scroll_order_selected and
+    ($scroll_order_windows) == $scroll_order_before" "scroll overview pan left" ||
+    fail G-SCROLL-OVERVIEW-ORDER "a sideways wheel back did not return the row to where it began: $(jq -c "{active_workspace, overview_row}" "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-after.json"
 jq -e "($scroll_order_rows | length) == 1" "$ARTIFACTS/scroll-overview-order-after.json" >/dev/null ||
     fail G-SCROLL-OVERVIEW-ORDER "the previews no longer stood in one row after the wheel steps: $(jq -c "$scroll_order_rows" "$ARTIFACTS/scroll-overview-order-after.json")"
@@ -3791,7 +3820,7 @@ SCROLL_ORDER_PIDS=""
 cstate "(.windows | length) == $scroll_order_count and .active_workspace == $scroll_order_ws and .focused != null and
     $COLUMN_ORDER == $scroll_order_cols_before and (.strip_animating | not)" "overview order columns closed" ||
     fail G-SCROLL-OVERVIEW-ORDER "closing the gate's columns did not restore $scroll_order_cols_before"
-pass G-SCROLL-OVERVIEW-ORDER "in scroll mode's overview the previews stand in one row in the strip's left-to-right order, and a wheel step moves the workspace column one workspace down or up without moving any window"
+pass G-SCROLL-OVERVIEW-ORDER "in scroll mode's overview the previews stand in one row in the strip's left-to-right order, a wheel step moves the workspace column one workspace down or up without moving any window, and a row that runs past the card is clipped to it and pans with a sideways wheel, which selects the preview that comes to the middle and leaves the workspace alone"
 xdotool keydown Alt_L key Tab
 cstate '.session_mode == "scroll" and any(.layers[]; .namespace == "tuna-shell-switcher")' "scroll switcher" || fail G-SCROLL-SWITCHER "switcher changed mode"
 sleep 1
