@@ -156,7 +156,8 @@ pub fn shm_holds(fd: i32, size: i32) -> bool needs { Libc } {
 
 /// Runs `command` with a shell, in the background, pointed at this server.
 pub fn spawn(command: str, display: str) needs { Libc } {
-    let line = "export WAYLAND_DISPLAY='$display' TUNA_BLOOD_SOCK=\"$$XDG_RUNTIME_DIR/tuna-blood.sock\"; unset DISPLAY; {\n$command\n} &"
+    // The shell's parent is this program: what sits beside it can be started by name.
+    let line = "PATH=\"$$(dirname \"$$(readlink /proc/$$PPID/exe)\"):$$PATH\"; export PATH WAYLAND_DISPLAY='$display' TUNA_BLOOD_SOCK=\"$$XDG_RUNTIME_DIR/tuna-blood.sock\"; unset DISPLAY; {\n$command\n} &"
     let _ = Libc.system(nul_terminated(line).view_of())
 }
 

@@ -1,0 +1,11 @@
+/// Finds the installed applications and starts one: type to search, Enter or click to launch.
+Package {
+    name: "launcher"
+    entry: "launcher.main"
+    deps: [
+        Dep { name: "adwaita" }
+        Dep { name: "canvas" }
+        Dep { name: "client", allow_ffi: true }
+        Dep { name: "linux", allow_ffi: true }
+    ]
+}

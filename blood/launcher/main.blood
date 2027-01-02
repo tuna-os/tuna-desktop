@@ -1,0 +1,174 @@
+/// `tuna-blood-launcher [--shot FILE.ppm]`: a panel over the desktop that lists applications.
+namespace launcher
+
+const WIDTH: i32 = 520
+const HEIGHT: i32 = 456
+const ROW: i32 = 40
+const SHOWN: u64 = 9
+
+pub struct State {
+    pub apps: Vec<App>
+    pub query: str = ""
+    /// The chosen one, and the first on screen, counted among those that match.
+    pub selected: u64 = 0
+    pub first: u64 = 0
+    pub shift: bool = false
+}
+
+/// The applications that match what has been typed, as places in `apps`.
+pub fn State.matching(s: State) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for i in 0..s.apps.len() { if matches(s.apps[i].name, s.query) { out.push(i) } }
+    out
+}
+
+pub fn draw(s: State, mut ui: adwaita.Ui) {
+    let look = adwaita.Look.new(true, .Blue)
+    ui.begin(look, 0)
+    ui.picture.round_rect(0, 0, WIDTH, HEIGHT, 18, canvas.rgb(0x000000))
+    ui.picture.round_rect(1, 1, WIDTH - 2, HEIGHT - 2, 17, look.sidebar_bg)
+    ui.picture.round_rect(16, 16, WIDTH - 32, 40, 12, look.card_bg)
+    if s.query == "" { ui.text("Type to search", 30, 36, adwaita.BODY, false, look.dimmed) }
+    else { ui.text(s.query, 30, 36, adwaita.BODY, false, look.fg) }
+    ui.picture.rect(30 + ui.text_width(s.query, adwaita.BODY, false) + 1, 26, 2, 20, look.accent_bg)
+    let found = s.matching()
+    if found.len() == 0 { ui.text("No applications found", 30, 88, adwaita.BODY, false, look.dimmed) }
+    for n in 0..SHOWN {
+        let at = s.first + n
+        if at >= found.len() { break }
+        let area = adwaita.Area { x: 16, y: 72 + n.to_i32() * (ROW + 2), w: WIDTH - 32, h: ROW }
+        let id = "app/$at"
+        let rest = if at == s.selected { look.accent_bg } else { look.sidebar_bg }
+        let lit = if at == s.selected { rest } else { look.tint(look.sidebar_bg, 7) }
+        ui.picture.round_rect(area.x, area.y, area.w, area.h, adwaita.BUTTON_RADIUS, ui.state_colour(id, rest, lit, lit))
+        ui.text(s.apps[found[at]].name, area.x + 14, area.y + ROW / 2, adwaita.BODY, at == s.selected, look.fg)
+        ui.hit(id, area)
+    }
+}
+
+/// What the program should do after an input.
+@derive(Copy, Eq) pub enum Next { Stay, Leave, Launch(u64) }
+
+priv fn State.choose(mut s: State, to: u64) {
+    s.selected = to
+    if to < s.first { s.first = to }
+    if to >= s.first + SHOWN { s.first = to - SHOWN + 1 }
+}
+
+/// A key went down or came up.
+pub fn State.key(mut s: State, code: u32, pressed: bool) -> Next {
+    if code == client.KEY_LEFTSHIFT || code == client.KEY_RIGHTSHIFT {
+        s.shift = pressed
+        return .Stay
+    }
+    if !pressed { return .Stay }
+    let found = s.matching()
+    if code == client.KEY_ESC { return .Leave }
+    if code == client.KEY_ENTER {
+        return if s.selected < found.len() { .Launch(found[s.selected]) } else { .Stay }
+    }
+    if code == client.KEY_DOWN {
+        if s.selected + 1 < found.len() { s.choose(s.selected + 1) }
+    } else if code == client.KEY_UP {
+        if s.selected > 0 { s.choose(s.selected - 1) }
+    } else {
+        let typed = client.text_of(code, s.shift)
+        if code == client.KEY_BACKSPACE {
+            let bytes = std.bytes.of_str(s.query)
+            if bytes.len() > 0 { s.query = std.text.from_utf8_lossy(bytes.view_of()[0..bytes.len() - 1]) }
+        } else if typed != "" {
+            s.query.push(typed)
+        } else {
+            return .Stay
+        }
+        s.selected = 0
+        s.first = 0
+    }
+    .Stay
+}
+
+/// A click on the place named `id`.
+pub fn State.clicked(s: State, id: str) -> Next {
+    let found = s.matching()
+    for at in 0..found.len() { if id == "app/$at" { return .Launch(found[at]) } }
+    .Stay
+}
+
+priv fn folders() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home != "" { out.push("$home/.local/share") }
+    let shared = std.sys.Env.var("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share"
+    let bytes = std.bytes.of_str(shared)
+    let start = 0u64
+    for i in 0..bytes.len() + 1 {
+        if i < bytes.len() && bytes[i] != ':' { continue }
+        if i > start { out.push(std.text.from_utf8_lossy(bytes.view_of()[start..i])) }
+        start = i + 1
+    }
+    out
+}
+
+priv fn launch(app: App) needs { linux.Libc, std.sys.Env } {
+    let command = if app.terminal { "foot ${app.exec}" } else { app.exec.clone() }
+    linux.spawn(command, std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0")
+}
+
+priv fn serve(mut s: State, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Stdio } {
+    let panel = client.Client.open(.Panel { layer: 3, anchor: 0, zone: 0, name: "tuna-launcher", keyboard: true }, WIDTH, HEIGHT)
+    if panel.failed != "" {
+        std.sys.Stdio.eprintln(panel.failed)
+        return 2
+    }
+    let dirty = true
+    while panel.failed == "" {
+        if dirty {
+            draw(s, mut ui)
+            dirty = !panel.present(ui.picture)
+        }
+        for event in panel.wait(if dirty { 5 } else { 1000 }) {
+            let next = match event {
+                .Key { code, pressed } => { dirty = true; s.key(code, pressed) }
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true }; Next.Stay }
+                .Leave => { ui.leave(); dirty = true; Next.Stay }
+                .Press { button } => { if button == 272 { ui.press(); dirty = true }; Next.Stay }
+                .Release { button } => { dirty = true; s.clicked(if button == 272 { ui.release() } else { "" }) }
+                .Close => Next.Leave,
+                .Resize { .. } => { dirty = true; Next.Stay }
+                .Scroll { .. } => Next.Stay,
+                .Unfocus => Next.Stay,
+            }
+            match next {
+                .Stay => (),
+                .Leave => return 0,
+                .Launch(i) => {
+                    launch(s.apps[i])
+                    return 0
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux.Libc } {
+        let args = std.os.args()
+        let shot = ""
+        for i in 0..args.len() { if args[i] == "--shot" && i + 1 < args.len() { shot = args[i + 1].clone() } }
+        let .Some(ui) = adwaita.Ui.new(WIDTH, HEIGHT, adwaita.Look.new(true, .Blue)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        let state = State { apps: installed(folders()) }
+        if shot != "" {
+            draw(state, mut ui)
+            let written = try {
+                std.sys.Fs.write_atomic(shot, ui.picture.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            return if written { 0 } else { 11 }
+        }
+        serve(mut state, mut ui)
+    }
+}

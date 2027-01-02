@@ -1,0 +1,30 @@
+/// What a key types on a US keyboard, for programs that take text without a keymap library.
+namespace client
+
+pub const KEY_ESC: u32 = 1
+pub const KEY_BACKSPACE: u32 = 14
+pub const KEY_ENTER: u32 = 28
+pub const KEY_LEFTSHIFT: u32 = 42
+pub const KEY_RIGHTSHIFT: u32 = 54
+pub const KEY_UP: u32 = 103
+pub const KEY_DOWN: u32 = 108
+
+/// The letters, digits and marks of each row, unshifted and shifted, by key code.
+priv fn row(code: u32) -> (u32, str, str) {
+    if code >= 2 && code <= 13 { (2, "1234567890-=", "!@#$$%^&*()_+") }
+    else if code >= 16 && code <= 27 { (16, "qwertyuiop[]", "QWERTYUIOP{}") }
+    else if code >= 30 && code <= 40 { (30, "asdfghjkl;'", "ASDFGHJKL:\"") }
+    else if code >= 44 && code <= 53 { (44, "zxcvbnm,./", "ZXCVBNM<>?") }
+    else if code == 57 { (57, " ", " ") }
+    else { (0, "", "") }
+}
+
+/// The text `code` types, or "" for a key that types none.
+pub fn text_of(code: u32, shift: bool) -> str {
+    let (first, plain, shifted): (u32, str, str) = row(code)
+    let keys = std.bytes.of_str(if shift { shifted } else { plain })
+    if keys.len() == 0 { return "" }
+    let at = (code - first).to_u64()
+    if at >= keys.len() { return "" }
+    std.text.from_utf8_lossy(keys.view_of()[at..at + 1])
+}

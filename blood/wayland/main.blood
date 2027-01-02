@@ -181,7 +181,7 @@ pub fn main() -> u8 {
         let control = linux.listen("tuna-blood.sock")
         if control < 0 { return 10 }
         let s = Server.new(1280, 800)
-        if o.command != "" { linux.spawn(o.command, name) }
+        linux.spawn(if o.command != "" { o.command } else { "tuna-blood-bar" }, name)
         run(mut s, o, mut window, listener, control, name)
         s.compose()
         if o.shot != "" {

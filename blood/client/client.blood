@@ -9,7 +9,7 @@ const REGISTRY: u32 = 2
 pub enum Role {
     Window { title: str }
     /// `layer` is 0 background to 3 overlay; `anchor` bits are top 1, bottom 2, left 4, right 8.
-    Panel { layer: u32, anchor: u32, zone: i32, name: str }
+    Panel { layer: u32, anchor: u32, zone: i32, name: str, keyboard: bool }
 }
 
 /// What the compositor told us.
@@ -307,7 +307,7 @@ fn Client.setup(mut c: Client, role: Role, w: i32, h: i32) needs { linux.Libc } 
             named.text(title)
             named.finish(mut c.out)
         }
-        .Panel { layer, anchor, zone, name } => {
+        .Panel { layer, anchor, zone, name, keyboard } => {
             if c.layers == 0 {
                 c.failed = "the compositor lacks the layer shell"
                 return
@@ -331,6 +331,10 @@ fn Client.setup(mut c: Client, role: Role, w: i32, h: i32) needs { linux.Libc } 
             c.request(c.shell, 1, edges)
             let keep: [u32; 1] = [zone.cast_unsigned()]
             c.request(c.shell, 2, keep)
+            if keyboard {
+                let wanted: [u32; 1] = [1]
+                c.request(c.shell, 4, wanted)
+            }
         }
     }
     let none: [u32; 0] = []

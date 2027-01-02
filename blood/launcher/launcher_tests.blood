@@ -1,0 +1,42 @@
+namespace launcher.launcher_tests
+
+priv fn app(name: str) -> launcher.App { launcher.App { name: name.clone(), exec: "x" } }
+
+priv fn three() -> launcher.State {
+    let apps: Vec<launcher.App> = Vec.new()
+    apps.push(app("Calculator"))
+    apps.push(app("Files"))
+    apps.push(app("Terminal"))
+    launcher.State { apps }
+}
+
+test "a desktop entry gives its name and command, without field codes" {
+    let text = std.bytes.of_str("[Desktop Entry]\nType=Application\nName=Files\nExec=nautilus --new-window %U\n\n[Desktop Action x]\nName=Other\nExec=other\n")
+    let .Some(found) = launcher.parse(text.view_of()) else { assert false; return }
+    assert found.name == "Files" && found.exec == "nautilus --new-window" && !found.terminal
+}
+
+test "a hidden entry is left out" {
+    let text = std.bytes.of_str("[Desktop Entry]\nType=Application\nName=Files\nExec=files\nNoDisplay=true\n")
+    assert launcher.parse(text.view_of()) is Option.None
+}
+
+test "typing narrows the list and Enter launches the first" {
+    let s = three()
+    let _ = s.key(20, true)
+    assert s.query == "t" && s.matching().len() == 2
+    let _ = s.key(18, true)
+    assert s.matching().len() == 1
+    assert s.key(28, true) == launcher.Next.Launch(2)
+    let _ = s.key(14, true)
+    assert s.query == "t"
+    assert s.key(1, true) == launcher.Next.Leave
+}
+
+test "the arrows move the choice and stop at the ends" {
+    let s = three()
+    let _ = s.key(103, true)
+    assert s.selected == 0
+    for _ in 0..5u32 { let _ = s.key(108, true) }
+    assert s.selected == 2
+}

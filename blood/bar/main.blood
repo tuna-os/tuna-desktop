@@ -82,6 +82,11 @@ pub fn draw(s: Bar, mut ui: adwaita.Ui) {
     ui.picture.round_rect(button.x, button.y, button.w, button.h, 14, fill)
     ui.text_centred("Activities", button, adwaita.BODY, true, look.fg)
     ui.hit("activities", button)
+    let apps = adwaita.Area { x: button.x + button.w + 4, y: 2, w: ui.text_width("Apps", adwaita.BODY, true) + 24, h: HEIGHT - 4 }
+    let lit = ui.state_colour("apps", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(apps.x, apps.y, apps.w, apps.h, 14, lit)
+    ui.text_centred("Apps", apps, adwaita.BODY, true, look.fg)
+    ui.hit("apps", apps)
     ui.text_centred(s.clock, adwaita.Area { x: 0, y: 0, w, h: HEIGHT }, adwaita.BODY, true, look.fg)
     let level = if s.battery < 0 { "no battery" } else { "battery ${s.battery}%" }
     ui.text(level, w - 12 - ui.text_width(level, adwaita.BODY, false), HEIGHT / 2, adwaita.BODY, false, look.fg)
@@ -89,7 +94,7 @@ pub fn draw(s: Bar, mut ui: adwaita.Ui) {
 
 /// Keeps the panel up until the compositor closes it.
 priv fn serve(mut s: Bar, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
-    let panel = client.Client.open(.Panel { layer: 2, anchor: 13, zone: HEIGHT, name: "tuna-bar" }, WIDTH, HEIGHT)
+    let panel = client.Client.open(.Panel { layer: 2, anchor: 13, zone: HEIGHT, name: "tuna-bar", keyboard: false }, WIDTH, HEIGHT)
     if panel.failed != "" {
         std.sys.Stdio.eprintln(panel.failed)
         return 2
@@ -124,10 +129,12 @@ priv fn serve(mut s: Bar, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.
                 .Leave => { ui.leave(); dirty = true }
                 .Press { button } => { if button == 272 { ui.press(); dirty = true } }
                 .Release { button } => {
-                    if button == 272 && ui.release() == "activities" {
+                    let clicked = if button == 272 { ui.release() } else { "" }
+                    if clicked == "activities" {
                         s.overview = !s.overview
                         toggle_overview()
                     }
+                    if clicked == "apps" { linux.spawn("tuna-blood-launcher", std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0") }
                     dirty = true
                 }
                 .Close => closed = true,
