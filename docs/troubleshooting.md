@@ -79,7 +79,9 @@ followed by the step that failed (`crates/compositor/src/drm.rs:390-433`):
 | `open drm device: /dev/dri/cardN: ... Operation not permitted` | The seat did not grant the device: the session is not the active one on that seat. |
 | `egl display`, `egl context`, `gles` | The GPU's Mesa driver is missing or broken. |
 
-With several GPUs, `TUNA_DRM_DEVICE=/dev/dri/cardN` chooses one. CI proves
+With several GPUs, `TUNA_DRM_DEVICE=/dev/dri/cardN` chooses one. A card with
+no connector (the render-only GPU of Apple Silicon and some other SoCs) is
+passed over without it. CI proves
 the backend on the kernel's virtual KMS driver (`scripts/tuna-drm-smoke`,
 [running tests locally](testing/nested-proofs.md#nested-proofs)); physical GPUs are not
 qualified yet.

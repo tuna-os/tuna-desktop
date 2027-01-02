@@ -313,6 +313,8 @@ sleep 1
 check "and 64 pixel icons on one 1600 wide" wide 2 180
 monitor 1 enable
 both
+sleep 1
+check "and 32 pixel icons again on the first once it is back" wide 1 116
 says overview closed
 # With more pinned apps than fit at that size (#4071): smaller icons, and the ends of
 # the monitor stay free. fits: there is a dash, reaching well out of the middle but not to the ends.
@@ -338,18 +340,21 @@ sleep 1
 gsettings set org.gnome.shell favorite-apps "[$favorites]"
 says overview open
 check "the overview's dash shrinks to fit 26 apps" fits
-# Which of the two it is when that fails: the apps never landed (a dash as short as two items) or
-# the icons did not shrink (a dash as wide as the monitor, #4131).
+# Where the dash is when that fails (#4131): no pixels of it on the first (span None) and some on
+# the second means it went there. A dash as short as two items is apps that never landed, one as
+# wide as the monitor is icons that did not shrink.
 if [ "$failed" = 1 ]; then
-    grim -o HEADLESS-1 "$dir/fits.png" 2>/dev/null && python3 - "$dir/fits.png" <<'EOF2'
+    for output in HEADLESS-1 HEADLESS-2; do
+        grim -o "$output" "$dir/fits-$output.png" 2>/dev/null && python3 - "$output" "$dir/fits-$output.png" <<'EOF2'
 import sys
 from PIL import Image, ImageChops
-image = Image.open(sys.argv[1]).convert("RGB")
+output, path = sys.argv[1:]
+image = Image.open(path).convert("RGB")
 below = image.crop((0, image.height - 80, image.width, image.height - 12))
 box = ImageChops.difference(below, Image.new("RGB", below.size, (0, 0x3A, 0x87))).getbbox()
-print(f"fits.png is {image.width} wide; the dash spans {box and (box[0], box[2])}, {box and box[3] - box[1]} high")
+print(f"{output}: {path.rsplit('/', 1)[-1]} is {image.width} wide; the dash spans {box and (box[0], box[2])}, {box and box[3] - box[1]} high")
 EOF2
-    [ -z "${KEEP:-}" ] || cp "$dir/fits.png" "$KEEP" 2>/dev/null
+    done
 fi
 kill -0 "$runa_pid" 2>/dev/null || { echo "FAIL: Runa has ended"; failed=1; }
 exit $failed
