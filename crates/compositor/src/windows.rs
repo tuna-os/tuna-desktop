@@ -20553,10 +20553,16 @@ impl WindowManager {
     /// Carry out Mosaic's fixed chord named `key` of
     /// `org.tuna.shell.mosaic.actions`, as pressing it would
     /// (`org.tuna.Shell.Strip1.RunAction`). `None` when no chord has that
-    /// name; `Some(false)` outside mosaic layout.
+    /// name; `Some(false)` outside mosaic layout. In mosaic layout with the
+    /// overview open or the session locked the chord does nothing, and the
+    /// answer is still `Some(true)`: the layout is the right one.
     pub fn run_mosaic_action(&mut self, state: &mut State, key: &str) -> Option<bool> {
         let &(_, direction, swap) = MOSAIC_ACTIONS.iter().find(|(name, ..)| *name == key)?;
-        Some(self.mosaic_chord(state, direction, swap))
+        if !self.mosaic_active() {
+            return Some(false);
+        }
+        self.mosaic_chord(state, direction, swap);
+        Some(true)
     }
 
     /// Switch layout as the action `key` of `org.tuna.shell.wm.actions`

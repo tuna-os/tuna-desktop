@@ -1126,7 +1126,7 @@ impl WindowManager {
     }
 
     /// Whether Mosaic is arranging windows now (on, and not in scroll mode).
-    fn mosaic_active(&self) -> bool {
+    pub(super) fn mosaic_active(&self) -> bool {
         self.mosaic.enabled && self.mode != SessionMode::Scroll
     }
 
