@@ -276,6 +276,8 @@ class PackagePolicy(unittest.TestCase):
                  'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                 ('usr/share/gnome-control-center/keybindings/50-tuna-shell.xml',
                  'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
+                ('usr/share/switchblade/providers.d/tuna-desktop.toml',
+                 'share/switchblade/providers.d/tuna-desktop.toml'),
                 ('usr/share/nautilus-python/extensions/tuna-clouddrive.py',
                  'share/nautilus-python/extensions/tuna-clouddrive.py'),
                 ('usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml',
@@ -578,6 +580,39 @@ esac''')
                 with self.subTest(recipe=recipe, line=line):
                     self.assertIn(line, text)
 
+    def test_the_switchblade_manifest_must_be_a_regular_package_file(self):
+        # #4137: Switchblade reads the launcher commands from it, so a
+        # missing, linked or executable copy leaves them out.
+        manifest = self.stage / 'usr/share/switchblade/providers.d/tuna-desktop.toml'
+        self.assertEqual(self.check(), 0)
+        manifest.unlink()
+        self.assertNotEqual(self.check(), 0)
+        manifest.symlink_to('other.toml')
+        self.assertNotEqual(self.check(), 0)
+        manifest.unlink()
+        shutil.copyfile(ROOT / 'share/switchblade/providers.d/tuna-desktop.toml', manifest)
+        manifest.chmod(0o644)
+        self.assertEqual(self.check(), 0)
+
+    def test_every_package_recipe_ships_the_switchblade_manifest(self):
+        source = 'share/switchblade/providers.d/tuna-desktop.toml'
+        installed = '/switchblade/providers.d/tuna-desktop.toml'
+        for recipe, lines in (
+                ('scripts/tuna-release', (f'install -Dm0644 {source} \\\n    "$STAGE/usr/share{installed}"',)),
+                ('packaging/arch/PKGBUILD', (f'install -Dm0644 "$root/{source}" \\\n        "$pkgdir/usr/share{installed}"',)),
+                ('packaging/copr/tuna-desktop.spec',
+                 (f'install -Dpm0644 {source} %{{buildroot}}%{{_datadir}}{installed}\n',))):
+            text = (ROOT / recipe).read_text()
+            for line in lines:
+                with self.subTest(recipe=recipe, line=line):
+                    self.assertIn(line, text)
+        # %install runs as a shell script, so a bare path there is executed;
+        # the path belongs in %files, or rpmbuild rejects the unpackaged file.
+        spec = (ROOT / 'packaging/copr/tuna-desktop.spec').read_text()
+        install, files = spec.split('\n%install\n', 1)[1].split('\n%files', 1)
+        self.assertNotIn('\n%{_datadir}' + installed + '\n', install)
+        self.assertIn('\n%{_datadir}' + installed + '\n', files)
+
     def test_every_package_recipe_ships_the_cloud_drive_service(self):
         for recipe, lines in (
                 ('packaging/arch/PKGBUILD', ('-p tuna-clouddrive', '"$pkgdir/usr/bin/tuna-clouddrive"',
@@ -743,6 +778,7 @@ test -f "$3/usr/share/tuna-desktop/examples/tuna-clouddrive/placeholders.conf"
 assert_mode 644 "$3/usr/share/tuna-desktop/examples/tuna-clouddrive/placeholders.conf"
 test ! -e "$3/usr/lib/systemd/user/tuna-clouddrive.service.d"
 assert_mode 644 "$3/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
+assert_mode 644 "$3/usr/share/switchblade/providers.d/tuna-desktop.toml"
 for path in usr/lib/systemd/user/tuna-identityd.service usr/share/dbus-1/services/org.tunaos.Identity1.service; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
@@ -774,7 +810,7 @@ printf '<policyconfig/>\\n' >"$data/org.tunaos.settings.disk.policy"
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/pam.d/gdm-passkey', 'share/polkit-1/actions/org.tuna.LoginPasskeys.policy', 'share/shadow-maint/userdel-post.d/50-tuna-login-passkeys', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-clouddrive.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-assisted.service', 'share/dbus-1/services/org.tunaos.Assist1.service', 'share/applications/org.tunaos.AssistApp.desktop', 'share/applications/org.tunaos.TransferApp.desktop', 'share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg', 'share/systemd/user/tuna-clouddrive.service', 'share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.Open.desktop', 'share/mime/packages/org.tuna.CloudDrive.xml', 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini', 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/pam.d/gdm-passkey', 'share/polkit-1/actions/org.tuna.LoginPasskeys.policy', 'share/shadow-maint/userdel-post.d/50-tuna-login-passkeys', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/icons/hicolor/scalable/apps/org.tuna.Extensions.svg', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/switchblade/providers.d/tuna-desktop.toml', 'share/nautilus-python/extensions/tuna-clouddrive.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service', 'share/systemd/user/tuna-assisted.service', 'share/dbus-1/services/org.tunaos.Assist1.service', 'share/applications/org.tunaos.AssistApp.desktop', 'share/applications/org.tunaos.TransferApp.desktop', 'share/icons/hicolor/scalable/apps/org.tunaos.TransferApp.svg', 'share/systemd/user/tuna-clouddrive.service', 'share/applications/org.tuna.CloudDrive.desktop', 'share/applications/org.tuna.CloudDrive.Open.desktop', 'share/mime/packages/org.tuna.CloudDrive.xml', 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini', 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)

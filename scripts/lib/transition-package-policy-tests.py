@@ -64,6 +64,7 @@ CLOUDDRIVE_PROVIDER = 'usr/share/gnome-shell/search-providers/org.tuna.CloudDriv
 CLOUDDRIVE_PLACEHOLDERS = 'usr/share/tuna-desktop/examples/tuna-clouddrive/placeholders.conf'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
+SWITCHBLADE_MANIFEST = 'usr/share/switchblade/providers.d/tuna-desktop.toml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
@@ -217,6 +218,7 @@ int main(int argc, char **argv) {
                            (CLOUDDRIVE_PLACEHOLDERS, (ROOT / 'share/systemd/user/tuna-clouddrive.service.d-example/placeholders.conf').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
+                           (SWITCHBLADE_MANIFEST, (ROOT / 'share/switchblade/providers.d/tuna-desktop.toml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
                            (NAUTILUS_CLOUDDRIVE, (ROOT / 'share/nautilus-python/extensions/tuna-clouddrive.py').read_text()),
@@ -383,6 +385,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (CLOUDDRIVE_PROVIDER, 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'),
                              (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                              (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
+                             (SWITCHBLADE_MANIFEST, 'share/switchblade/providers.d/tuna-desktop.toml'),
                              (DICTATION_SCHEMA, 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'),
                              (DICTATION_COMPONENT, 'share/ibus/component/tuna-dictation.xml')):
             item, body = data[name]
