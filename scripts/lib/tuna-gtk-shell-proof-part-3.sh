@@ -3963,6 +3963,9 @@ strip_do false FocusColumnLeft
 strip_run_refused org.tuna.shell.strip.keybindings focus-column-left WrongLayout
 strip_run_refused org.tuna.shell.strip.keybindings no-such-key UnknownAction
 strip_run_refused org.tuna.shell.keybindings open-agent UnknownAction
+strip_run_refused org.tuna.shell.mosaic.actions focus-left WrongLayout
+strip_run_refused org.tuna.shell.mosaic.actions no-such-key UnknownAction
+strip_run_refused org.tuna.shell.wm.actions no-such-key UnknownAction
 tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll mode for scripts" ||
     fail G-SCROLL-SCRIPTING "layout-mode scrolling did not enter scroll mode"
@@ -3986,6 +3989,18 @@ strip_run focus-column-left
 strip_layout_is '.columns[.focused_column].windows | index($parent) != null' "RunAction focus-column-left did not focus the parent"
 strip_run focus-column-right
 strip_layout_is '.columns[.focused_column].windows == [$probe]' "RunAction focus-column-right did not focus the probe"
+# The layout switch runs by name too, and back again as Super+Shift+T does.
+strip_answer="$(strip_call RunAction org.tuna.shell.wm.actions toggle-scrolling)" || true
+[ "$strip_answer" = "()" ] ||
+    fail G-SCROLL-SCRIPTING "RunAction toggle-scrolling answered $strip_answer, not ()"
+cstate '.session_mode != "scroll"' "layout toggled by name" ||
+    fail G-SCROLL-SCRIPTING "RunAction toggle-scrolling did not leave scroll mode"
+strip_run_refused org.tuna.shell.strip.keybindings focus-column-left WrongLayout
+strip_answer="$(strip_call RunAction org.tuna.shell.wm.actions set-layout-scrolling)" || true
+[ "$strip_answer" = "()" ] ||
+    fail G-SCROLL-SCRIPTING "RunAction set-layout-scrolling answered $strip_answer, not ()"
+cstate '.session_mode == "scroll"' "scroll mode set by name" ||
+    fail G-SCROLL-SCRIPTING "RunAction set-layout-scrolling did not enter scroll mode"
 strip_do true MoveColumnLeft
 strip_layout_is '.columns[.focused_column].windows == [$probe] and
     (.columns[.focused_column + 1].windows | index($parent)) != null' "MoveColumnLeft did not move the probe"

@@ -5300,6 +5300,153 @@ fn a_strip_binding_runs_by_its_key_name() {
     assert_eq!(f.manager.model().focused(), Some(a));
 }
 
+/// The Mosaic focus and swap actions move focus and windows by name as the
+/// arrow chords do.
+#[test]
+fn mosaic_actions_focus_and_swap_by_their_names() {
+    let mut f = three_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    for id in [a, b, c] {
+        assert!(f.manager.resize_window(id, 600, 300));
+    }
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    // a alone on the top row, b and c below it.
+    let [top, left, right] = rects3(&f);
+    assert!(top.loc.y < left.loc.y && left.loc.y == right.loc.y && left.loc.x < right.loc.x);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    let run = |f: &mut ThreeFixture, key: &str| {
+        assert_eq!(
+            f.manager.run_mosaic_action(&mut f.comp.state, key),
+            Some(true),
+            "{key}"
+        );
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    for (key, focused) in [
+        ("focus-right", c),
+        ("focus-left", b),
+        ("focus-up", a),
+        ("focus-down", b),
+    ] {
+        run(&mut f, key);
+        assert_eq!(f.manager.model().focused(), Some(focused), "{key}");
+    }
+    assert_eq!(rects3(&f), [top, left, right], "focus moves no window");
+    run(&mut f, "swap-right");
+    assert_eq!(rects3(&f), [top, right, left]);
+    run(&mut f, "swap-left");
+    assert_eq!(rects3(&f), [top, left, right]);
+    run(&mut f, "swap-up");
+    assert_eq!(rects3(&f), [left, top, right]);
+    run(&mut f, "swap-down");
+    assert_eq!(rects3(&f), [top, left, right]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+}
+
+/// The Mosaic chords and the layout switch run by name
+/// (`org.tuna.Shell.Strip1.RunAction`): the chords only in mosaic layout,
+/// the switch in any, and anything else is no action.
+#[test]
+fn mosaic_and_layout_actions_run_by_their_names() {
+    let mut f = layout_windows();
+    let a = f.id_a;
+    let mosaic_keys = [
+        "focus-left",
+        "focus-right",
+        "focus-up",
+        "focus-down",
+        "swap-left",
+        "swap-right",
+        "swap-up",
+        "swap-down",
+    ];
+
+    // Outside mosaic layout a chord is not taken.
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    for key in mosaic_keys {
+        assert_eq!(
+            f.manager.run_mosaic_action(&mut f.comp.state, key),
+            Some(false),
+            "{key}"
+        );
+    }
+    assert_eq!(f.manager.model().focused(), Some(a));
+    assert_eq!(f.manager.run_mosaic_action(&mut f.comp.state, "up"), None);
+    assert_eq!(
+        f.manager
+            .run_mosaic_action(&mut f.comp.state, "focus-column-left"),
+        None
+    );
+
+    assert_eq!(
+        f.manager
+            .run_layout_action(&mut f.comp.state, "set-layout-mosaic"),
+        Some(())
+    );
+    assert_eq!(f.manager.layout_mode(), LayoutMode::Mosaic);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.take_mode_writes(), [LayoutMode::Mosaic]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    for key in mosaic_keys {
+        assert_eq!(
+            f.manager.run_mosaic_action(&mut f.comp.state, key),
+            Some(true),
+            "{key}"
+        );
+    }
+    // With the overview open the chord does nothing, in the right layout.
+    f.manager.set_overview_open(true);
+    assert_eq!(
+        f.manager.run_mosaic_action(&mut f.comp.state, "focus-left"),
+        Some(true)
+    );
+    f.manager.set_overview_open(false);
+
+    // Scrolling keeps Mosaic as the layout to go back to, as the chord does.
+    assert_eq!(
+        f.manager
+            .run_layout_action(&mut f.comp.state, "toggle-scrolling"),
+        Some(())
+    );
+    assert_eq!(f.manager.layout_mode(), LayoutMode::Scrolling);
+    assert_eq!(
+        f.manager.run_mosaic_action(&mut f.comp.state, "focus-left"),
+        Some(false)
+    );
+    assert_eq!(
+        f.manager
+            .run_layout_action(&mut f.comp.state, "toggle-scrolling"),
+        Some(())
+    );
+    assert_eq!(f.manager.layout_mode(), LayoutMode::Mosaic);
+    for (key, mode) in [
+        ("set-layout-windowed", LayoutMode::Windowed),
+        ("set-layout-scrolling", LayoutMode::Scrolling),
+    ] {
+        assert_eq!(
+            f.manager.run_layout_action(&mut f.comp.state, key),
+            Some(()),
+            "{key}"
+        );
+        assert_eq!(f.manager.layout_mode(), mode, "{key}");
+    }
+    assert_eq!(
+        f.manager.take_mode_writes(),
+        [
+            LayoutMode::Scrolling,
+            LayoutMode::Mosaic,
+            LayoutMode::Windowed,
+            LayoutMode::Scrolling
+        ]
+    );
+    assert_eq!(
+        f.manager
+            .run_layout_action(&mut f.comp.state, "set-layout-floating"),
+        None
+    );
+}
+
 /// The control protocol's strip actions (#2014), read back through its
 /// strip layout.
 #[test]

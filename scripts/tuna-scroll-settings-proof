@@ -95,6 +95,8 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-key-names.log" \
   && cargo test --locked -p tuna-compositor --test windows a_strip_binding_runs_by_its_key_name > "$RUNNER_TEMP/scroll-layout-settings/strip-run-action.log" 2>&1 \
   && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-run-action.log" \
+  && cargo test --locked -p tuna-compositor --test windows mosaic_and_layout_actions_run_by_their_names > "$RUNNER_TEMP/scroll-layout-settings/mosaic-layout-actions.log" 2>&1 \
+  && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-layout-actions.log" \
   && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
   && grep -q '^test result: ok\. 1 passed' "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" \
   && TUNA_REQUIRE_STRIP_POPUP=1 cargo test --locked -p tuna-compositor --lib a_strip_columns_popups_draw_above_the_neighbouring_columns > "$RUNNER_TEMP/scroll-layout-settings/strip-popups.log" 2>&1 \
@@ -117,6 +119,7 @@ if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_a
   printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-STRIP-DBUS pass On a private bus, org.tuna.Shell.Strip routes its five actions and GetLayout to the event loop, and refuses callers while off or locked and sandboxed or foreign ones' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-STRIP-RUN-ACTION pass Every key of org.tuna.shell.strip.keybindings names a strip action, and RunAction carries one out by its key name, refusing unknown names and any layout but scrolling' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+  printf '%s\n' 'G-SCROLL-MOSAIC-LAYOUT-ACTIONS pass RunAction runs Mosaic'"'"'s eight chords (refused outside mosaic layout) and sets or toggles the layout by name, as Super+Shift+T does' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
   printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
