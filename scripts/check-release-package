@@ -69,6 +69,7 @@ for path in \
     usr/lib/systemd/user/tuna-clouddrive.service \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     usr/share/gnome-control-center/keybindings/50-tuna-shell.xml \
+    usr/share/switchblade/providers.d/tuna-desktop.toml \
     usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
     usr/share/ibus/component/tuna-dictation.xml \
     usr/libexec/tuna-dictation-engine \
@@ -107,10 +108,13 @@ for path in usr/share/wayland-sessions/tuna.desktop usr/lib/systemd/user/tuna-se
     usr/lib/systemd/user/tuna-identityd.service \
     usr/share/dbus-1/services/org.tunaos.Identity1.service \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
+    usr/share/switchblade/providers.d/tuna-desktop.toml \
     usr/libexec/tuna-audio/libtuna_mic_dsp.so usr/libexec/tuna-audio/dpdfnet2_48khz_hr.f32 \
     etc/pam.d/tuna-lock etc/pam.d/tuna-lock-fingerprint; do
     [ -f "$DIR/$path" ] && [ ! -L "$DIR/$path" ] || fail "invalid required file $path"
 done
+MANIFEST="$DIR/usr/share/switchblade/providers.d/tuna-desktop.toml"
+[ ! -x "$MANIFEST" ] || fail "invalid Switchblade manifest: executable"
 # The app grid and dock show a full-colour icon for every visible launcher (#3728).
 python3 "$ROOT/scripts/check-launcher-icons" "$DIR/usr/share" || fail "launcher icons rejected"
 # The login screen (#1164): the unit runs the greeter compositor, and the
