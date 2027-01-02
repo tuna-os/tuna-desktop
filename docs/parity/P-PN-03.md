@@ -24,6 +24,7 @@
 - proof:G-QS-WIFI
 - proof:G-NET-OFFLINE
 - cargo:the_panel_shows_offline_without_a_primary_connection
+- cargo:network_prompt_holds_the_keyboard_over_the_startup_overview
 - cargo:a_disconnected_network_manager_shows_offline
 - proof:G-QS-BT-MENU
 - proof:G-QS-BLUETOOTH

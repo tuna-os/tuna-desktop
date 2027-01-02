@@ -43,7 +43,8 @@ use tuna_compositor::TestCompositor;
 use tuna_shell_control::features::floating_layer::FloatingLayer;
 use tuna_shell_control::{
     features::{layout_event::LayoutEvent, mosaic_event::MosaicEvent},
-    SwitcherAction, WELCOME_NAMESPACE,
+    SwitcherAction, KEYRING_PROMPT_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE,
+    POLKIT_NAMESPACE, WELCOME_NAMESPACE,
 };
 use wayland_client::{
     protocol::{
@@ -3719,8 +3720,7 @@ type ShellLayer = (
 /// A login opens the overview, and GNOME's welcome dialog is modal over it
 /// (#2530): the dialog has the keyboard whichever of the two maps first, and
 /// closing it gives the keyboard to the search entry.
-#[test]
-fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
+fn a_modal_prompt_holds_the_keyboard_over_the_overview(namespace: &str) {
     for dialog_first in [true, false] {
         let mut f = two_windows();
         f.manager.set_overview_open(true);
@@ -3730,14 +3730,14 @@ fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
             layer
         };
         let (mut dialog, mut search) = if dialog_first {
-            let dialog = map(WELCOME_NAMESPACE);
+            let dialog = map(namespace);
             (dialog, map(OVERVIEW_NAMESPACE))
         } else {
             let search = map(OVERVIEW_NAMESPACE);
-            (map(WELCOME_NAMESPACE), search)
+            (map(namespace), search)
         };
         assert!(f.manager.overview_focus_held());
-        assert!(f.comp.state.welcome_dialog_open());
+        assert!(f.comp.state.modal_prompt_open());
         let escape = vec![(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)];
         tap_escape(&mut f, &mut dialog, &mut search);
         assert_eq!(dialog.2.keys, escape, "dialog first: {dialog_first}");
@@ -3750,9 +3750,29 @@ fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
         dialog.0.display().sync(&dialog.1.handle(), ());
         pump(&mut f.comp, &mut dialog.1, &mut dialog.2, |c| c.synced);
         f.manager.reconcile(&mut f.comp.state);
-        assert!(!f.comp.state.welcome_dialog_open());
+        assert!(!f.comp.state.modal_prompt_open());
         tap_escape(&mut f, &mut dialog, &mut search);
         assert_eq!(search.2.keys, escape, "dialog first: {dialog_first}");
+    }
+}
+
+#[test]
+fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
+    a_modal_prompt_holds_the_keyboard_over_the_overview(WELCOME_NAMESPACE);
+}
+
+/// A saved network's stale secret is asked for over the startup overview
+/// (#4179): Runa's prompt queue is `tuna-polkit`, the GTK shell's agent
+/// `tuna-network-agent`; the keyring and volume prompts map there too.
+#[test]
+fn network_prompt_holds_the_keyboard_over_the_startup_overview() {
+    for namespace in [
+        POLKIT_NAMESPACE,
+        NETWORK_AGENT_NAMESPACE,
+        KEYRING_PROMPT_NAMESPACE,
+        MOUNT_OPERATION_NAMESPACE,
+    ] {
+        a_modal_prompt_holds_the_keyboard_over_the_overview(namespace);
     }
 }
 
