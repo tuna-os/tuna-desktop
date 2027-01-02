@@ -19,7 +19,13 @@ for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
 done
 
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
-stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+live=$name
+cold=$name-cold
+stop() {
+    "$python" "$root/scripts/tuna-agent" stop --name "$cold" >/dev/null 2>&1 || true
+    "$python" "$root/scripts/tuna-agent" stop --name "$live" >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
 trap stop EXIT
 unset TUNA_SHELL_DBUS_UNRESTRICTED
 
@@ -72,6 +78,57 @@ switch 1 alpha "from a floating window, it stays in the floating layer"  # [alph
 set_key org.tuna.shell.strip switcher-floating-separately false
 switch 2 gamma "two steps reach Gamma"          # gamma [alpha] [beta]
 switch 1 alpha "off again, the list is by recency alone"    # [alpha] gamma [beta]
+
+# opens_floating WINDOW...: in the session `name` and `state` name, each window opens in the floating
+# layer: not a column of any strip, and never logged as a `Strip`. Each is the app id of a window
+# that another command opens, and that the compositor reports focused.
+rules='[{"app-id": <"switchblade">, "open-floating": <true>}, {"app-id": <"org.gnome.Calculator">, "open-floating": <true>}]'
+loaded='org.tuna.shell.strip window-rules: loaded 2 rules of 2'
+logged() { local out; out=$(agent logs --lines 400) && grep -Fq -e "$1" <<<"$out"; }
+opens_floating() {
+    local app id logs
+    for app in switchblade org.gnome.Calculator; do
+        if [ "$app" = switchblade ]; then
+            agent run env TUNA_TEST_APP_ID=switchblade TUNA_TEST_SIZE=750x460 TUNA_TEST_FIXED=1 \
+                "$python" "$root/scripts/lib/tuna-test-window.py" Switchblade >/dev/null 2>&1 &
+        else
+            agent run gnome-calculator >/dev/null 2>&1 &
+        fi
+        check "$app is focused" has "s['focused_app_id'] == '$app'"
+        id=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["focused"])' "$state")
+        check "$app opens in the floating layer" has "s['focused_strip_floating'] is True"
+        check "$app is in no strip" has "$id not in [w for t in s['strips'] for c in t['columns'] for w in c]"
+        logs=$(agent logs --lines 400) || fail "could not read logs after $app opened"
+        ! grep -Fq -e "window $id Strip" <<<"$logs" || fail "$app (window $id) was logged as a Strip"
+        echo "ok: $app was never logged as a Strip"
+    done
+}
+
+set_key org.tuna.shell.strip window-rules "$rules"
+check "the live window-rules are loaded" logged "$loaded"
+opens_floating
+
+# A cold read: the session starts with the rules already set.
+schemas=$dir/schemas
+mkdir "$schemas"
+cp "$root"/share/glib-2.0/schemas/*.gschema.xml "$schemas"
+glib-compile-schemas "$schemas"
+config=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$cold/home/.config
+mkdir -p "$config"
+cold_set() {
+    GSETTINGS_BACKEND=keyfile GSETTINGS_SCHEMA_DIR="$schemas" XDG_CONFIG_HOME="$config" \
+        gsettings set "$@"
+}
+cold_set org.tuna.shell.wm layout-mode scrolling
+cold_set org.tuna.shell.wm scrolling-tour-offer skip
+cold_set org.tuna.shell.strip window-rules "$rules"
+name=$cold
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+agent start --bin-dir "$dir/bin" >/dev/null
+check "the cold-read window-rules are loaded" logged "$loaded"
+opens_floating
+name=$live
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 
 if [ $# = 3 ]; then
     printf '%s\n' "G-SCROLL-FLOAT-SWITCHER pass Runa's Alt+Tab lists by recency alone until switcher-floating-separately is on, and then lists the focused window's layer first: from a column it goes to the column used last, past a floating window used since, and from a floating window to the floating window used last, past a column used since" >>"$3"
