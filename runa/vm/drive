@@ -535,7 +535,9 @@ def orca():
         time.sleep(1)
         everything = heard()
         spoken = [json.dumps(json.loads(line)) for line in everything.splitlines()]
-        alone = [line for line in spoken if any(f'"{c}"' in line for c in set(right + wrong))]
+        # The username has letters that are hex digits too, so only what follows the password question counts.
+        after = [json.dumps(json.loads(line)) for line in everything[asked:].splitlines() if line.strip()]
+        alone = [line for line in after if any(f'"{c}"' in line for c in set(right + wrong))]
         if right in everything or wrong in everything or alone:
             raise Failed(f"Orca said what was typed: {len(alone)} letters")
         return f"{len(spoken)} things said, nothing of what was typed"
@@ -796,11 +798,15 @@ def login_orca():
             raise Failed(f"Orca writes down nothing at the login screen: {said}")
         walks(heard, "Not listed?", presses=12)
         qmp.keys("ret")
+        until("Orca reads the username question", lambda: "sername" in heard(), 20)
+        qmp.type_text(USER)
+        qmp.keys("ret")
         until("Orca reads the question", lambda: "assword" in heard(), 20)
+        asked = len(heard())
         qmp.type_text(wrong)
         time.sleep(2)
         qmp.keys("ret")
-        until("Orca reads that it was wrong", lambda: any(word in heard() for word in ("ncorrect", "didn", "ailed")), 30)
+        until("Orca reads that it was wrong", lambda: any(word in heard()[asked:] for word in ("ncorrect", "didn", "ailed")), 30)
         qmp.keys("esc")
         time.sleep(2)
         everything = heard()
