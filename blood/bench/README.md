@@ -33,29 +33,28 @@ descriptors, generates typed proxies and handles signals and abstract sockets. T
 answer one call at a time. The D-Bus time is mostly the bus daemon's. Fat LTO is a large part of
 Rust's build times.
 
-## The server, bar and settings
+## Beside a running Tuna Desktop
 
-With the bar, the settings app and one terminal open, in memory (size is stripped, built for any x86-64 processor as the scripts do):
+Both built in release from this tree on one 4-core Ubuntu 24.04 machine. Tuna is
+`tuna-compositor`, Runa and Tuna Settings, run by `scripts/tuna-agent` (nested in Xvfb, drawing
+with Mesa in software). Blood is its server (drawing to memory), bar and notification daemon, and
+its settings app. Memory is PSS, with one `foot` terminal open.
 
-| Program | Memory | Size |
+| | Tuna Desktop | Blood |
 |---|---|---|
-| Wayland server | 12.5 MB | 365 KB |
-| Top bar | 4.0 MB | 539 KB |
-| Settings | 7.1 MB | 275 KB |
+| Compositor | 136 MB | 8.6 MB |
+| Shell (Runa; bar and notifications) | 164 MB | 4.5 MB |
+| Together | 301 MB | 13 MB |
+| With each one's settings app open | 357 MB | 21 MB |
+| Program files, stripped: compositor | 38.6 MB | 427 KB |
+| Program files, stripped: shell | 63.3 MB | 1.1 MB |
+| Program files, stripped: settings | 48.0 MB | 275 KB |
+| Clean release build | 17 min | 4 s |
 
-A clean release build of the server, bar, launcher and settings takes 2.3 s.
-They link only the system's libc.
+**This is not like for like.** Runa does far more ([PARITY.md](../PARITY.md)), and drawing with
+OpenGL and Vulkan in software costs memory it would not on a graphics card. The Blood shell here is
+the bar, launcher and notification daemon; the launcher was closed. Tuna's build uses fat LTO.
 
-## Beside the desktop
-
-Release sizes only, from `tuna-desktop_1.0.0.beta.5_amd64.deb`, not a like-for-like comparison:
-the Tuna programs do far more than these.
-
-| Blood | Size | Tuna Desktop | Size |
-|---|---|---|---|
-| Wayland server | 365 KB | `tuna-compositor` | 39 MB |
-| Top bar and launcher | 829 KB | `runa-tuna` (the whole shell) | 63 MB |
-| Settings | 275 KB | `tuna-settings` | 48 MB |
-
-The Tuna programs also load system libraries, which these sizes leave out. Memory and speed
-against a running Tuna Desktop are not measured yet.
+Idle CPU is not compared: the nested test session keeps `tuna-compositor` waking (about 8% of one
+core, some of it the test tool's own snapshot thread), while Runa itself was quiet. The Blood
+programs used almost none. A comparison on real hardware has not been made.
