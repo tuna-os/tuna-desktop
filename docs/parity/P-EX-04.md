@@ -61,4 +61,5 @@ wire 0.80 `ClipboardHistory`, `PrepareEdit`, `Edit` and `ClipThumbnail`;
 wire 0.82 `ClipboardConsent` / `SetClipboardHistoryClients`;
 shell `crates/shell-gtk/src/clipboard.rs` and `clipboard_consent.rs` (Edit sub-view, 600 ms `clipboard-flash` CSS class gated by motion policy, picture thumbnails);
 `org.tuna.shell.clipboard` (off by default, Ohio turns it on).
+External clipboard managers such as Switchblade (#4138) use the same `org.tuna.Shell.ClipboardHistory1` grant and identity rules, see [Switchblade and other clipboard managers](../design/clipboard-history.md#switchblade-and-other-clipboard-managers); the Tuna-to-manager feeder (`Changed`, then `List`/`Get`, then `clipboard.ingest`) lives in Switchblade, outside this repo.
 In a headless Runa session: Super+V lists the copies, a secret one stays masked until it is asked for, and a stranger gets none (S-RUNA-DEFAULTS, `runa/defaults`).
