@@ -1,0 +1,13 @@
+/// Shows what applications send through `org.freedesktop.Notifications`, as a banner under the
+/// top bar.
+Package {
+    name: "notify"
+    entry: "notify.main"
+    deps: [
+        Dep { name: "adwaita" }
+        Dep { name: "canvas" }
+        Dep { name: "client", allow_ffi: true }
+        Dep { name: "dbus" }
+        Dep { name: "linux", allow_ffi: true }
+    ]
+}

@@ -244,7 +244,7 @@ pub fn main() -> u8 {
         }
         if font.Font.system(false) is .Some(face) { s.faces.push(face) }
         if o.console { tty.console_graphics(true) }
-        linux.spawn(if o.command != "" { o.command } else { "tuna-blood-bar" }, name)
+        linux.spawn(if o.command != "" { o.command } else { "tuna-blood-bar & tuna-blood-notify" }, name)
         run(mut s, o, mut window, display, inputs, listener, control, name)
         if o.console {
             inputs.close()

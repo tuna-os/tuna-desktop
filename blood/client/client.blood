@@ -428,6 +428,14 @@ pub fn Client.present(mut c: Client, picture: canvas.Image) -> bool needs { linu
     true
 }
 
+/// Takes the surface down and lets go of everything: the compositor frees it with the socket.
+pub fn Client.close(mut c: Client) needs { linux.Libc } {
+    for b in c.buffers { linux.close(b.fd) }
+    c.buffers = Vec.new()
+    if c.fd >= 0 { linux.close(c.fd) }
+    c.fd = -1
+}
+
 /// The socket, for a program that waits on it beside others.
 pub fn Client.descriptor(c: Client) -> i32 { c.fd }
 

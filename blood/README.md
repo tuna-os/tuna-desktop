@@ -32,6 +32,9 @@ maximize it there, and copy and paste between applications.
 
 Your own desktop usually keeps Super for itself. **Ctrl+Alt** does the same inside the window.
 
+Notifications that applications send over D-Bus show as banners under the top bar, with their
+buttons. This needs a session bus at a `unix:path=` address, as a desktop session has.
+
 Other Wayland applications work if they draw into shared memory: `foot`, Mousepad (GTK 3) and
 GNOME Text Editor (GTK 4) were tried, with their menus. In the window, an application that
 allows one copy of itself and is already open on your own desktop will open there instead.

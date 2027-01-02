@@ -1,0 +1,292 @@
+/// `tuna-blood-notify`: the desktop's notification daemon.
+namespace notify
+
+const WIDTH: i32 = 420
+const NAME: str = "org.freedesktop.Notifications"
+const PATH: str = "/org/freedesktop/Notifications"
+/// Why a notification closed, as the specification numbers it.
+const EXPIRED: u32 = 1
+const DISMISSED: u32 = 2
+const CLOSED: u32 = 3
+
+priv fn method(name: str, input: str, output: str) -> dbus.Method {
+    dbus.Method { name: name.clone(), input: input.clone(), output: output.clone() }
+}
+
+priv fn tree() -> dbus.Tree {
+    let methods: Vec<dbus.Method> = Vec.new()
+    methods.push(method("Notify", "susssasa{sv}i", "u"))
+    methods.push(method("CloseNotification", "u", ""))
+    methods.push(method("GetCapabilities", "", "as"))
+    methods.push(method("GetServerInformation", "", "ssss"))
+    let interfaces: Vec<dbus.Interface> = Vec.new()
+    interfaces.push(dbus.Interface { name: NAME, methods, properties: Vec.new() })
+    let objects: Vec<dbus.Object> = Vec.new()
+    objects.push(dbus.Object { path: PATH, interfaces })
+    dbus.Tree { objects }
+}
+
+priv fn number(v: dbus.Value) -> u32 {
+    match v { .Uint32(n) => n, _ => 0 }
+}
+
+priv fn closed(id: u32, why: u32) -> dbus.Message {
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Uint32(id))
+    body.push(.Uint32(why))
+    dbus.Message.signal(PATH, NAME, "NotificationClosed", move body)
+}
+
+priv fn invoked(id: u32, key: str) -> dbus.Message {
+    let body: Vec<dbus.Value> = Vec.new()
+    body.push(.Uint32(id))
+    body.push(.Str(key.clone()))
+    dbus.Message.signal(PATH, NAME, "ActionInvoked", move body)
+}
+
+/// Whether the hints ask for the urgency that stays on screen.
+priv fn urgent(hints: dbus.Value) -> bool {
+    let .Array { items, .. } = hints else { return false }
+    for entry in items {
+        let .Entry { key, value } = entry else { continue }
+        if key.view().as_str() != "urgency" { continue }
+        if value.view() is .Variant(inner) {
+            if inner.view() is .Byte(level) { return level >= 2 }
+        }
+    }
+    false
+}
+
+priv fn take_notification(mut q: Queue, m: dbus.Message, now: u64) -> u32 {
+    let actions: Vec<Action> = Vec.new()
+    if m.body[5] is .Array { items, .. } {
+        let i = 0u64
+        while i + 1 < items.len() && actions.len() < 3 {
+            actions.push(Action { key: items[i].as_str(), label: plain(items[i + 1].as_str()) })
+            i += 2
+        }
+    }
+    let timeout: i32 = match m.body[7] { .Int32(n) => n, _ => -1 }
+    let note = Note { id: 0, app: m.body[0].as_str(), summary: plain(m.body[3].as_str()), body: plain(m.body[4].as_str()), actions }
+    q.add(number(m.body[1]), move note, timeout, urgent(m.body[6]), now)
+}
+
+/// Answers one call, putting what is to be sent into `out`. True when what is shown may differ.
+pub fn handle(mut q: Queue, m: dbus.Message, now: u64, mut out: Vec<dbus.Message>) -> bool {
+    if m.kind != dbus.CALL { return false }
+    let values: Vec<dbus.Value> = Vec.new()
+    let changed = false
+    let ours = m.path == PATH && (m.interface == "" || m.interface == NAME)
+    if ours && m.member == "Notify" && m.signature() == "susssasa{sv}i" {
+        values.push(.Uint32(take_notification(mut q, m, now)))
+        changed = true
+    } else if ours && m.member == "CloseNotification" && m.signature() == "u" {
+        let id = number(m.body[0])
+        if q.close(id) {
+            out.push(closed(id, CLOSED))
+            changed = true
+        }
+    } else if ours && m.member == "GetCapabilities" {
+        let items: Vec<dbus.Value> = Vec.new()
+        items.push(.Str("body"))
+        items.push(.Str("actions"))
+        values.push(.Array { elem: "s", items })
+    } else if ours && m.member == "GetServerInformation" {
+        values.push(.Str("tuna-blood-notify"))
+        values.push(.Str("Tuna"))
+        values.push(.Str("0.1"))
+        values.push(.Str("1.2"))
+    }
+    // The tree refuses what is not there or has the wrong types, and answers introspection.
+    let reply = tree().handle(m, { _call => dbus.Answer.Values(values.clone()) })
+    if (m.flags & dbus.NO_REPLY) == 0 { out.push(reply) }
+    changed
+}
+
+/// `text` cut short with dots if it is wider than `room`.
+priv fn fitted(ui: adwaita.Ui, text: str, bold: bool, room: i32) -> str {
+    if ui.text_width(text, adwaita.BODY, bold) <= room { return text.clone() }
+    let kept = ""
+    for c: u32 in text.chars() {
+        let next = kept.clone()
+        next.push_char(std.text.Char(c))
+        if ui.text_width("$next...", adwaita.BODY, bold) > room { break }
+        kept = next
+    }
+    "$kept..."
+}
+
+/// The first line of `text` that fits `room`, broken at a space, and what is left.
+priv fn broken(ui: adwaita.Ui, text: str, room: i32) -> (str, str) {
+    if ui.text_width(text, adwaita.BODY, false) <= room { return (text.clone(), "") }
+    let bytes = std.bytes.of_str(text)
+    let cut = 0u64
+    for i in 0..bytes.len() {
+        if bytes[i] != ' ' { continue }
+        let head = std.text.from_utf8_lossy(bytes.view_of()[0..i])
+        if ui.text_width(head, adwaita.BODY, false) > room { break }
+        cut = i
+    }
+    if cut == 0 { return (text.clone(), "") }
+    (std.text.from_utf8_lossy(bytes.view_of()[0..cut]), std.text.from_utf8_lossy(bytes.view_of()[cut + 1..bytes.len()]))
+}
+
+pub fn height(n: Note) -> i32 {
+    let buttons = n.actions.len() > 1 || (n.actions.len() == 1 && n.actions[0].key != "default")
+    if buttons { 152 } else { 108 }
+}
+
+/// A card with the application, the summary, two lines of the body and its buttons.
+pub fn draw(n: Note, mut ui: adwaita.Ui) {
+    let look = adwaita.Look.new(true, .Blue)
+    ui.begin(look, 0)
+    let h = height(n)
+    // The card starts 8 points down, so it does not touch the bar.
+    ui.picture.round_rect(0, 8, WIDTH, h - 8, 16, canvas.rgb(0x000000))
+    ui.picture.round_rect(1, 9, WIDTH - 2, h - 10, 15, look.card_bg)
+    ui.hit("card", adwaita.Area { x: 0, y: 8, w: WIDTH, h: h - 8 })
+    ui.text(fitted(ui, n.app, false, WIDTH - 80), 16, 26, adwaita.BODY, false, look.dimmed)
+    ui.text(fitted(ui, n.summary, true, WIDTH - 32), 16, 50, adwaita.BODY, true, look.fg)
+    let (first, rest): (str, str) = broken(ui, n.body, WIDTH - 32)
+    ui.text(fitted(ui, first, false, WIDTH - 32), 16, 72, adwaita.BODY, false, look.fg)
+    ui.text(fitted(ui, rest, false, WIDTH - 32), 16, 92, adwaita.BODY, false, look.fg)
+    let close = adwaita.Area { x: WIDTH - 40, y: 14, w: 28, h: 28 }
+    ui.picture.round_rect(close.x, close.y, close.w, close.h, 14, ui.state_colour("close", look.card_bg, look.tint(look.card_bg, 12), look.tint(look.card_bg, 20)))
+    ui.text_centred("x", close, adwaita.BODY, true, look.fg)
+    ui.hit("close", close)
+    if h < 152 { return }
+    let shown: Vec<u64> = Vec.new()
+    for i in 0..n.actions.len() { if n.actions[i].key != "default" { shown.push(i) } }
+    let count = shown.len().to_i32()
+    if count == 0 { return }
+    let bw = (WIDTH - 24 - 8 * (count - 1)) / count
+    for k in 0..shown.len() {
+        let area = adwaita.Area { x: 12 + k.to_i32() * (bw + 8), y: h - 48, w: bw, h: 36 }
+        let id = "action/${shown[k]}"
+        let rest_colour = look.tint(look.card_bg, 8)
+        ui.picture.round_rect(area.x, area.y, area.w, area.h, adwaita.BUTTON_RADIUS, ui.state_colour(id, rest_colour, look.tint(look.card_bg, 14), look.tint(look.card_bg, 22)))
+        ui.text_centred(fitted(ui, n.actions[shown[k]].label, true, bw - 12), area, adwaita.BODY, true, look.fg)
+        ui.hit(id, area)
+    }
+}
+
+/// A press on the banner: what to tell the sender, and the notification goes.
+pub fn pressed(mut q: Queue, id: u32, place: str, mut out: Vec<dbus.Message>) -> bool {
+    let found: Option<str> = .None
+    for n in q.notes {
+        if n.id != id { continue }
+        for i in 0..n.actions.len() {
+            if place == "action/$i" || (place == "card" && n.actions[i].key == "default") { found = .Some(n.actions[i].key.clone()) }
+        }
+    }
+    if found is .Some(key) { out.push(invoked(id, key)) }
+    else if place != "close" && place != "card" { return false }
+    let _ = q.close(id)
+    out.push(closed(id, DISMISSED))
+    true
+}
+
+/// How long to sleep: until the next notification leaves, and a second at most.
+priv fn patience(q: Queue, now: u64) -> i32 {
+    let wait = 1000u64
+    for n in q.notes {
+        if n.until == 0 { continue }
+        let left = if n.until > now { n.until - now } else { 0u64 }
+        if left < wait { wait = left }
+    }
+    wait.to_i32()
+}
+
+priv fn serve(mut bus: Bus, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Stdio } {
+    let q = Queue.new()
+    let banner = client.Client.none()
+    let shown = 0u32
+    let stale = false
+    let dirty = false
+    while bus.failed == "" {
+        let now = linux.millis()
+        let out: Vec<dbus.Message> = Vec.new()
+        for id in q.expire(now) { out.push(closed(id, EXPIRED)) }
+        while bus.next() is .Some(m) {
+            if handle(mut q, m, now, mut out) { stale = true }
+        }
+        let top = match q.top() { .Some(i) => q.notes[i].id, .None => 0u32 }
+        if top != shown || stale {
+            if shown != 0 { banner.close() }
+            shown = top
+            stale = false
+            if q.top() is .Some(i) {
+                ui.leave()
+                let h = height(q.notes[i])
+                ui.resize(WIDTH, h)
+                banner = client.Client.open(.Panel { layer: 3, anchor: 1, zone: 0, name: "tuna-notify", keyboard: false }, WIDTH, h)
+                if banner.failed != "" {
+                    std.sys.Stdio.eprintln(banner.failed)
+                    return 2
+                }
+                dirty = true
+            }
+        }
+        if shown != 0 && dirty {
+            if q.top() is .Some(i) { draw(q.notes[i], mut ui) }
+            dirty = !banner.present(ui.picture)
+        }
+        for message in out { let _ = bus.send(message.clone()) }
+        let fds: Vec<i32> = Vec.new()
+        fds.push(bus.fd)
+        if shown != 0 { fds.push(banner.descriptor()) }
+        let ready: [u8; 2] = [0; 2]
+        let _ = linux.poll(fds.view_of(), mut ready, if dirty { 5 } else { patience(q, linux.millis()) })
+        if ready[0] == 1 && !bus.fill() { break }
+        if shown == 0 { continue }
+        let replies: Vec<dbus.Message> = Vec.new()
+        for event in banner.wait(0) {
+            match event {
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
+                .Leave => { ui.leave(); dirty = true }
+                .Press { button } => { if button == 272 { ui.press(); dirty = true } }
+                .Release { button } => {
+                    let place = if button == 272 { ui.release() } else { "" }
+                    if pressed(mut q, shown, place, mut replies) { stale = true }
+                    dirty = true
+                }
+                .Resize { .. } => dirty = true,
+                .Close => { let _ = q.close(shown); stale = true }
+                .Scroll { .. } => (),
+                .Key { .. } => (),
+                .Unfocus => (),
+            }
+        }
+        for message in replies { let _ = bus.send(message.clone()) }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, linux.Libc } {
+        let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+        let bus = Bus.open(address)
+        if bus.failed == "" {
+            let _ = bus.call(dbus.bus_call("Hello", Vec.new()))
+            let body: Vec<dbus.Value> = Vec.new()
+            body.push(.Str(NAME))
+            // DBUS_NAME_FLAG_DO_NOT_QUEUE
+            body.push(.Uint32(4))
+            let answer = bus.call(dbus.bus_call("RequestName", move body))
+            let owned = match answer {
+                .Some(m) => m.kind == dbus.RETURN && m.body.len() > 0 && m.body[0] == dbus.Value.Uint32(1),
+                .None => false,
+            }
+            if !owned { bus.failed = "another program shows notifications on this bus" }
+        }
+        if bus.failed != "" {
+            std.sys.Stdio.eprintln(bus.failed)
+            return 2
+        }
+        let .Some(ui) = adwaita.Ui.new(WIDTH, 108, adwaita.Look.new(true, .Blue)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        serve(mut bus, mut ui)
+    }
+}

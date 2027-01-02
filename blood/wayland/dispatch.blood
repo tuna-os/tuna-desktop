@@ -671,8 +671,10 @@ priv fn Server.commit_panel(mut s: Server, ci: u64, i: u64, panel: Panel) {
         return
     }
     if s.clients[ci].surfaces[i].image.is_none() { return }
-    s.clients[ci].surfaces[i].x = along(left, right, s.clients[ci].surfaces[i].w, s.width)
-    s.clients[ci].surfaces[i].y = along(top, bottom, s.clients[ci].surfaces[i].h, s.height)
+    // A panel that claims no room of its own keeps out of the others' room.
+    let room = if panel.zone == 0 { s.free } else { policy.Rect { w: s.width, h: s.height } }
+    s.clients[ci].surfaces[i].x = room.x + along(left, right, s.clients[ci].surfaces[i].w, room.w)
+    s.clients[ci].surfaces[i].y = room.y + along(top, bottom, s.clients[ci].surfaces[i].h, room.h)
     if !s.clients[ci].surfaces[i].mapped {
         s.clients[ci].surfaces[i].mapped = true
         s.fit_area()
@@ -699,7 +701,8 @@ fn Server.fit_area(mut s: Server) {
             else if (edges & 12) == 8 { w -= zone }
         }
     }
-    s.desk.set_area(policy.Rect { x, y, w, h })
+    s.free = policy.Rect { x, y, w, h }
+    s.desk.set_area(s.free)
 }
 
 priv fn Server.draw_panels(mut s: Server, above: bool) needs { linux.Libc } {

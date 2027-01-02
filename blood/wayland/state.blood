@@ -139,6 +139,8 @@ pub struct Server {
     desk: policy.Desk
     width: i32
     height: i32
+    /// What the panels leave free.
+    free: policy.Rect
     /// The output's pixels.
     screen: canvas.Image
     next_key: u64 = 1
@@ -188,7 +190,7 @@ pub fn Server.new(width: i32, height: i32) -> Server {
     let desk = policy.Desk.new()
     desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
     Server {
-        clients: Vec.new(), desk, width, height, screen: canvas.Image.new(width, height)
+        clients: Vec.new(), desk, width, height, free: policy.Rect { w: width, h: height }, screen: canvas.Image.new(width, height)
         held: Vec.new(), eaten: Vec.new(), launch: Vec.new(), popups: Vec.new(), apps: Vec.new(), faces: Vec.new()
     }
 }
@@ -199,6 +201,7 @@ pub fn Server.resize(mut s: Server, w: i32, h: i32) {
     s.width = w
     s.height = h
     s.screen = canvas.Image.new(w, h)
+    s.free = policy.Rect { w, h }
     // Panels are asked for their new size at their next commit.
     for ci in 0..s.clients.len() {
         for i in 0..s.clients[ci].surfaces.len() {
