@@ -978,8 +978,9 @@ the window picker, away from the dash, pans it one column, no faster than every
 150 ms, and the preview that comes to the middle of the card is the selected
 one. A scroll that is more sideways than vertical never steps the workspaces.
 The row rests at its left end, and the ends of the pan are clamped to it. The
-keyboard's selection does not pan the row yet, and the previews off the card are
-left out of what the shell can reach with the arrow keys
+keyboard's selection does not pan the row yet. A preview that the card cuts off
+is not published to the shell, so its chrome and click targets never reach into
+the neighbouring cards; the compositor still hovers and activates its visible part
 (`G-SCROLL-OVERVIEW-ORDER`, [#3513](https://github.com/tuna-os/tuna-desktop/issues/3513),
 [#4159](https://github.com/tuna-os/tuna-desktop/issues/4159)).
 

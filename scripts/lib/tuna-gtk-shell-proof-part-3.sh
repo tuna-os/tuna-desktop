@@ -3800,6 +3800,13 @@ jq -e "($scroll_order_rows | length) == 1" "$ARTIFACTS/scroll-overview-order-pan
     fail G-SCROLL-OVERVIEW-ORDER "the panned previews no longer stood in one row"
 [ "$(jq -c "$scroll_order_previews" "$ARTIFACTS/scroll-overview-order-panned.json")" = "$(jq -c "$scroll_order_strip" "$ARTIFACTS/scroll-overview-order-panned.json")" ] ||
     fail G-SCROLL-OVERVIEW-ORDER "the panned previews lost the strip's order"
+# The shell draws chrome and hit targets from the published rectangles without
+# a clip, so none may reach past the active card.
+jq -e '(.workspace_cards[] | select(.active) | .rect) as $c
+    | (.preview_published | length) > 0 and (.preview_published | all(. as $p
+        | $p[1] >= $c[0] and $p[2] >= $c[1] and $p[1] + $p[3] <= $c[0] + $c[2] and $p[2] + $p[4] <= $c[1] + $c[3]))' \
+    "$ARTIFACTS/scroll-overview-order-panned.json" >/dev/null ||
+    fail G-SCROLL-OVERVIEW-ORDER "a panned preview published to the shell reached past the card: $(jq -c '{preview_published, cards: [.workspace_cards[] | select(.active) | .rect]}' "$ARTIFACTS/scroll-overview-order-panned.json")"
 sleep 0.5
 xdotool click 6
 cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and

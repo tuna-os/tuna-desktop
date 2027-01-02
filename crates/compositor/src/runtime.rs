@@ -1832,6 +1832,14 @@ fn overview_preview_base_ready(
         && !overview_app_grid
 }
 
+/// Whether a preview lies wholly inside its clip. The shell draws chrome and
+/// hit targets from the published rectangle without the clip, so a row panned
+/// past the card's edge publishes only the previews that stay on the card; the
+/// compositor still hovers and activates a cut-off one through its clip.
+fn preview_fits_clip(p: &crate::overview::Preview) -> bool {
+    p.clip.is_none_or(|clip| clip.contains_rect(p.rect))
+}
+
 /// Publish overview preview geometry, hovered window, the opacity of a
 /// preview held or fading after a drag (revert or snap-back), where a held
 /// or snapping-back one is drawn and window-drag state
@@ -1857,8 +1865,7 @@ fn publish_overview_previews_into(
             .previews
             .iter()
             .filter(|p| p.active)
-            // A row panned past the card's edge leaves previews off it.
-            .filter(|p| p.clip.is_none_or(|clip| clip.overlaps(p.rect)))
+            .filter(|p| preview_fits_clip(p))
             .map(|p| tuna_shell_control::PreviewInfo {
                 window: p.id,
                 x: p.rect.loc.x,
@@ -1867,7 +1874,10 @@ fn publish_overview_previews_into(
                 height: p.rect.size.h,
             })
             .collect();
-        (list, scene.hovered)
+        let hovered = scene
+            .hovered
+            .filter(|id| list.iter().any(|p| p.window == *id));
+        (list, hovered)
     } else {
         (Vec::new(), None)
     };
@@ -4739,6 +4749,12 @@ impl Runtime {
             // preview, whose caption and close button it shows, and that
             // close button's rect (#1530).
             "preview_hovered": self.control.overview_previews().1,
+            // The previews the shell was told to draw chrome and hit
+            // targets for: a row panned past the card's edge leaves the
+            // cut-off ones out (#4159).
+            "preview_published": self.control.overview_previews().0.iter()
+                .map(|p| serde_json::json!([p.window, p.x, p.y, p.width, p.height]))
+                .collect::<Vec<_>>(),
             "preview_close": preview_close,
             // A scroll-mode row of previews wider than its card: how far it
             // is panned and the preview that is in the middle, the selected
@@ -19293,6 +19309,53 @@ mod overview_revert_publish_tests {
         }
         stream.set_nonblocking(false).unwrap();
         out
+    }
+
+    #[test]
+    fn a_preview_cut_off_by_its_clip_is_not_published_to_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hub = ControlHub::bind(
+            dir.path().join("control.sock"),
+            Rc::new(TokenStore::new()),
+            crate::SEAT_NAME,
+        )
+        .unwrap();
+        hub.set_overview(true);
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let geometry = Rectangle::new((0, 100).into(), (560, 420).into());
+        let windows = [OverviewWindow {
+            id: 1,
+            workspace: 0,
+            geometry,
+            origin: (0, 0).into(),
+            drawn: geometry,
+            shown: true,
+            depth: 0,
+        }];
+        let base = layout(output, 32, &[0], 0, &windows);
+        let cues = OverviewCues {
+            open: true,
+            search: false,
+            app_grid: false,
+            motion: MotionPolicy::default(),
+        };
+        let away = Point::from((0.0, 0.0));
+        let mut motion = OverviewMotion::default();
+        motion.snap(true);
+        motion.step_scene(0.0, &base, cues, None, away);
+        let rect = base.previews.iter().find(|p| p.id == 1).unwrap().rect;
+        let published = |hub: &mut ControlHub, clip| {
+            let mut scene = base.clone();
+            scene.previews.iter_mut().for_each(|p| p.clip = clip);
+            publish_overview_previews_when_ready(hub, &motion, false, false, || scene, None, away);
+            hub.overview_previews().0.len()
+        };
+        assert_eq!(published(&mut hub, None), 1);
+        assert_eq!(published(&mut hub, Some(rect)), 1);
+        let mut cut = rect;
+        cut.size.w /= 2;
+        assert_eq!(published(&mut hub, Some(cut)), 0);
     }
 
     #[test]
