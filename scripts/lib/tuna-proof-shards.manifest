@@ -568,6 +568,12 @@ gtk-shell	color-filter/assertions.txt	G-SHELL-STABLE
 gtk-shell	colour-icc/assertions.txt	D-COLOR-FEEDBACK
 gtk-shell	colour-icc/assertions.txt	D-COLOR-ICC
 gtk-shell	colour/assertions.txt	D-COLOR-CAPTURE
+gtk-shell	dark-style-schedule/assertions.txt	G-DARKSTYLE-DISABLE
+gtk-shell	dark-style-schedule/assertions.txt	G-DARKSTYLE-LOCATION
+gtk-shell	dark-style-schedule/assertions.txt	G-DARKSTYLE-MANUAL
+gtk-shell	dark-style-schedule/assertions.txt	G-DARKSTYLE-OFF
+gtk-shell	dark-style-schedule/assertions.txt	G-DARKSTYLE-SUNRISE
+gtk-shell	dark-style-schedule/assertions.txt	G-DARKSTYLE-SUNSET
 gtk-shell	dialog-bounds/assertions.txt	DIALOG-BOUNDS
 gtk-shell	ibus-candidate-rows/assertions.txt	IBUS-CANDIDATE-ROWS
 gtk-shell	menu-bounds/assertions.txt	MENU-BOUNDS

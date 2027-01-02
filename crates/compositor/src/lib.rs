@@ -113,6 +113,7 @@ mod control_readiness;
 pub mod corner_pressure;
 pub mod cursor;
 mod cursor_svg;
+pub(crate) mod dark_style;
 mod dbus_signals;
 pub mod display_config;
 pub mod dnd_overview;

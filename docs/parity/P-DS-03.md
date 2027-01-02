@@ -73,6 +73,16 @@
 - cargo:structural_admission_refuses_unknown_layouts_modifiers_and_interlacing
 - cargo:hotplug_preserves_unchanged_assignment_and_revokes_removed_calibration
 - cargo:superseded_monitor_publications_cannot_restore_a_revoked_sink
+- proof:G-DARKSTYLE-OFF
+- proof:G-DARKSTYLE-SUNSET
+- proof:G-DARKSTYLE-MANUAL
+- proof:G-DARKSTYLE-SUNRISE
+- proof:G-DARKSTYLE-LOCATION
+- proof:G-DARKSTYLE-DISABLE
+- cargo:writes_only_at_sunset_and_sunrise
+- cargo:a_manual_choice_stands_until_the_next_transition
+- cargo:a_new_location_that_changes_the_phase_writes
+- cargo:disabled_writes_nothing_and_enabling_applies_the_phase_again
 
 **Evidence:**
 
@@ -91,6 +101,7 @@ In the nested session (`tuna-color-capture-proof --mode icc`) a real client's IC
 G-WAYLAND-INFO requires both globals at GNOME 51's versions.
 D-COLOR-YUV and D-COLOR-YUV-CAPTURE import actual system DMA-heap buffers on drm-smoke's render-node-less llvmpipe (`scripts/tuna-color-yuv-proof`);
 the native-colour virgl profile proves the FP16/PQ GL ES path on its virgl context (D-COLOR-VIRGL) and capture (D-COLOR-CAPTURE), not DMA-heap import, which Linux's virtio-gpu refuses for foreign dma-bufs under virgl 3D (`virtgpu_prime.c`).
+Tuna addition beyond GNOME 51, opt-in (#4183): `org.tuna.shell dark-style-schedule` (default false) makes the compositor set `color-scheme` to `prefer-dark` at the sunset Night Light publishes from the GeoClue location and `default` at sunrise, writing only at a phase change so a manual Dark Style choice stands until the next one (`crates/compositor/src/dark_style.rs`; `just proof dark-style-schedule`).
 Source/format/licensing details and the lane split: [colour contract](../protocols.md#colour-output-and-capture-contract).
 **New exact-head runtime qualification is not yet recorded here**: executable gates alone do not establish a pass;
 real emulated HDR output signaling, YUV/SDR/HDR display and capture, unsupported/failure/restart and installed-image evidence must succeed and retain source/executable/package/image identities ([#341](https://github.com/tuna-os/tuna-desktop/issues/341)).

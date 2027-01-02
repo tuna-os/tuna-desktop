@@ -2990,6 +2990,8 @@ impl Runtime {
         night_light_share.start_reader(&runtime.wake);
         // GeoClue feeds `night-light-last-coordinates` like gsd 51 (#1204).
         crate::night_light_geoclue::start();
+        // Dark Style at sunset and sunrise, when opted in (#4183).
+        crate::dark_style::start(night_light_share.clone());
         color_share.set_wake(&runtime.wake);
         runtime.orca.set_wake(&runtime.wake);
         runtime.idle_monitor.set_wake(&runtime.wake);

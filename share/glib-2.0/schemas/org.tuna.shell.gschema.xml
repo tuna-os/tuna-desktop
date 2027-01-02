@@ -121,6 +121,17 @@
         are not offered for diagnosis. Compass reads the same key on Tuna.
       </description>
     </key>
+    <key name="dark-style-schedule" type="b">
+      <default>false</default>
+      <summary>Switch Dark Style at sunset and sunrise</summary>
+      <description>
+        When true, the compositor sets org.gnome.desktop.interface
+        color-scheme to prefer-dark at local sunset and back to default at
+        sunrise, from the location Night Light uses. A manual Dark Style
+        choice stands until the next sunrise or sunset. False (the default)
+        leaves color-scheme to the user.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
     <key name="layout-mode" enum="org.tuna.shell.LayoutMode">

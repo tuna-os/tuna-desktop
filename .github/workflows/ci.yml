@@ -3355,6 +3355,20 @@ jobs:
           name: auto-brightness-proof
           path: ${{ runner.temp }}/auto-brightness/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Ahead of GNOME (#4183): Dark Style follows local sunset and sunrise
+      # when org.tuna.shell dark-style-schedule is on, off by default.
+      - name: Prove the Dark Style schedule
+        if: matrix.shard == 5
+        run: |
+          /usr/bin/python3 scripts/tuna-dark-style-schedule --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/dark-style-schedule"
+          mkdir -p gtk-shell-artifacts/dark-style-schedule
+          cp "$RUNNER_TEMP/dark-style-schedule/assertions.txt" gtk-shell-artifacts/dark-style-schedule/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ matrix.shard == 5 && (failure() || github.event_name != 'pull_request') }}
+        with:
+          name: dark-style-schedule-proof
+          path: ${{ runner.temp }}/dark-style-schedule/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Ahead of GNOME (#1727, gnome-shell!4353): Super+Shift+scroll zooms
       # the magnifier, off by default; the shell stores the factor from
       # the compositor's zoom request file.
@@ -6876,6 +6890,7 @@ jobs:
             --assertions ledger-in/gtk-shell/run-dialog-role/assertions.txt \
             --assertions ledger-in/gtk-shell/end-session-users/assertions.txt \
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
+            --assertions ledger-in/gtk-shell/dark-style-schedule/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
             --assertions ledger-in/gtk-shell/screenshot-flash/assertions.txt \
             --assertions ledger-in/gtk-shell/screenshot-request/assertions.txt \
