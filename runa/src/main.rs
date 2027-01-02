@@ -361,6 +361,7 @@ mod spot;
 mod strip;
 mod strip_menu;
 mod suggestions;
+mod super_tap;
 mod surfaces;
 mod switch_user;
 mod switcher;

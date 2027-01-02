@@ -108,7 +108,8 @@ pub fn settings_panel(panel: &str) {
     }
 }
 
-fn spawn(line: &str) -> Result<(), String> {
+/// Starts `line` as a program, without Run a Command's history.
+pub fn spawn(line: &str) -> Result<(), String> {
     let argv = glib::shell_parse_argv(line).map_err(|e| e.message().to_owned())?;
     let (program, args) = argv.split_first().ok_or("Text was empty")?;
     let mut command = apps::application_command(program);

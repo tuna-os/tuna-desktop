@@ -67,6 +67,21 @@ pub fn shake_to_find(settings: Option<&gio::Settings>) -> bool {
     settings.is_some_and(|s| has(s, "shake-to-find") && s.boolean("shake-to-find"))
 }
 
+/// Tuna's keyboard schema (#4136): `super-tap-action`.
+pub const KEYBOARD_SCHEMA: &str = "org.tuna.shell.keyboard";
+
+/// What `org.tuna.shell.keyboard super-tap-action` makes a lone Super tap
+/// do; the overview without the schema (GNOME 51's tap).
+pub fn super_tap_action(
+    settings: Option<&gio::Settings>,
+) -> crate::features::super_tap_action::SuperTapChoice {
+    use crate::features::super_tap_action::SuperTapChoice;
+    match settings.filter(|s| has(s, "super-tap-action")) {
+        Some(s) if s.string("super-tap-action") == "switchblade" => SuperTapChoice::Switchblade,
+        _ => SuperTapChoice::Overview,
+    }
+}
+
 /// `schema`'s settings, when the schema is installed.
 pub fn settings(schema: &str) -> Option<gio::Settings> {
     let source = gio::SettingsSchemaSource::default()?;
