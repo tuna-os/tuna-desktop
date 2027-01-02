@@ -35,8 +35,12 @@ pub(crate) enum Refusal {
     WrongLayout,
 }
 
-/// The one schema whose keys `RunAction` runs so far.
+/// The schema whose keys `RunAction` runs as scroll mode's bindings.
 pub(crate) const STRIP_BINDINGS_SCHEMA: &str = "org.tuna.shell.strip.keybindings";
+/// Pseudo-schema of Mosaic's fixed chords, which have no GSettings keys.
+pub(crate) const MOSAIC_ACTIONS_SCHEMA: &str = "org.tuna.shell.mosaic.actions";
+/// Pseudo-schema of the layout switch.
+pub(crate) const WM_ACTIONS_SCHEMA: &str = "org.tuna.shell.wm.actions";
 
 /// Whether a call may run: `scripting` is on and the session is unlocked.
 pub(crate) fn admit(scripting: bool, locked: bool) -> Result<(), Refusal> {
@@ -71,7 +75,7 @@ impl From<Refusal> for StripDbusError {
             Refusal::UnknownAction => {
                 Self::UnknownAction("no action has that schema and key".into())
             }
-            Refusal::WrongLayout => Self::WrongLayout("scrolling layout only".into()),
+            Refusal::WrongLayout => Self::WrongLayout("that action is for another layout".into()),
         }
     }
 }
@@ -288,10 +292,12 @@ impl Service {
             .await
     }
 
-    /// Run the binding `key` of `schema` (only
-    /// `org.tuna.shell.strip.keybindings` so far) as its chord would, wherever
-    /// the user has bound it. Fails with `UnknownAction` for a name that has
-    /// no action and with `WrongLayout` outside scrolling layout.
+    /// Run the binding `key` of `schema` as its chord would, wherever the
+    /// user has bound it: `org.tuna.shell.strip.keybindings` (scrolling
+    /// layout), `org.tuna.shell.mosaic.actions` (mosaic layout) or
+    /// `org.tuna.shell.wm.actions` (the layout switch, in any layout). Fails
+    /// with `UnknownAction` for a name that has no action and with
+    /// `WrongLayout` in a layout the action is not for.
     async fn run_action(
         &self,
         schema: String,
@@ -616,6 +622,23 @@ mod tests {
                 "focus-column-left".to_owned()
             )]
         );
+        for (schema, key) in [
+            (MOSAIC_ACTIONS_SCHEMA, "swap-left"),
+            (WM_ACTIONS_SCHEMA, "toggle-scrolling"),
+        ] {
+            zbus::block_on(client.call_method(
+                Some(NAME),
+                PATH,
+                Some(INTERFACE),
+                "RunAction",
+                &(schema, key),
+            ))
+            .unwrap();
+            assert_eq!(
+                std::mem::take(&mut *f.named.lock().unwrap()),
+                [(schema.to_owned(), key.to_owned())]
+            );
+        }
         for (refusal, error) in [
             (Refusal::UnknownAction, "UnknownAction"),
             (Refusal::WrongLayout, "WrongLayout"),
