@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOTE-TOUCH, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-CAST-PIXELS, V-CAPTURE-CAST-MONITOR, V-CAPTURE-SCREENSHOT, V-CAPTURE-SCREENCAST, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOTE-KEYSYM, V-REMOTE-TOUCH, V-REMOTE-CLIPBOARD, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-CLOUDDRIVE-MOUNT, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -115,6 +115,13 @@ REMOTE_CLIENT = "/usr/libexec/tuna-vm-remote-eis-client"
 REMOTE_KEYSYMS = (0x61, 0x21)
 # V-REMOTE-TOUCH: how far its caller moves the contact, in both directions.
 TOUCH_MOVE = 40
+# V-REMOTE-CLIPBOARD: the text its caller offers, formatted with its key, and
+# the one text type it offers and reads (vm_app_integration CLIPBOARD_*).
+CLIPBOARD_TEXT, CLIPBOARD_MIME = "tuna-vm remote clipboard {}", "text/plain;charset=utf-8"
+CLIPBOARD_CALLS = ("SetSelection", "SelectionRead", "SelectionWrite", "SelectionWriteDone")
+CLIPBOARD_READ_SECONDS = 10
+# What the lane's `read` and `probe` ask of its caller, by signal.
+CLIPBOARD_SIGNALS = {"read": signal.SIGRTMIN, "probe": signal.SIGRTMIN + 1}
 KEY_MODIFIERS = 0xf | 0x7 << 26
 REMOTE_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
                    "backend": "org.freedesktop.impl.portal.desktop.gnome",
@@ -1311,7 +1318,15 @@ def screencast_worker(key, consume=False, remote=False, monitor=False, target=No
     With `remote` "touch" (V-REMOTE-TOUCH) it asks for a touchscreen and one
     monitor on the same session, since NotifyTouch positions are relative to a
     stream. On each SIGUSR1 one contact goes down at the global position
-    `target`, moves TOUCH_MOVE right and down and comes up; SIGUSR2 as above."""
+    `target`, moves TOUCH_MOVE right and down and comes up; SIGUSR2 as above.
+
+    With `remote` "clipboard" (V-REMOTE-CLIPBOARD) it asks for a keyboard and,
+    before Start, the clipboard (org.freedesktop.portal.Clipboard). It publishes
+    every SelectionOwnerChanged, and answers every SelectionTransfer with
+    CLIPBOARD_TEXT by SelectionWrite and SelectionWriteDone. SIGUSR1 offers that
+    text by SetSelection, SIGRTMIN reads the selection of another owner by
+    SelectionRead, SIGRTMIN+1 tries every Clipboard call once and publishes what
+    refused it, and SIGUSR2 closes the session as above."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screencast_path(nonce(key))
@@ -1323,9 +1338,14 @@ def screencast_worker(key, consume=False, remote=False, monitor=False, target=No
     if remote:
         state.update(now=None, devices=None, eis=None, eis_disconnected_at=None, closed_at=None, attempts=[])
         signal.signal(signal.SIGUSR1, lambda *_: injecting.append(True))
-    if remote in ("keysym", "touch"):
+    if remote in ("keysym", "touch", "clipboard"):
         state.update(session_closed=False)
         signal.signal(signal.SIGUSR2, lambda *_: closing.append(True))
+    reading, probing, transfers = [], [], []
+    if remote == "clipboard":
+        state.update(clipboard_enabled=None, owners=[], transfers=[], served=[])
+        signal.signal(signal.SIGRTMIN, lambda *_: reading.append(True))
+        signal.signal(signal.SIGRTMIN + 1, lambda *_: probing.append(True))
     if consume:
         state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
                      ended=[], reopen=None, picture=None)
@@ -1459,6 +1479,115 @@ def screencast_worker(key, consume=False, remote=False, monitor=False, target=No
             time.sleep(0.1)
         return refused
 
+    def clipboard_call(method, signature, *values):
+        """One Clipboard call; the fd it returns, if it returns one."""
+        reply, fds = bus.call_with_unix_fd_list_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Clipboard",
+            method, GLib.Variant(signature, (state["session"], *values)), None, Gio.DBusCallFlags.NONE, 30000,
+            None, None)
+        return fds.get(reply.unpack()[0]) if method in ("SelectionRead", "SelectionWrite") else None
+
+    def refusal(error):
+        return Gio.DBusError.get_remote_error(error) or str(error)[:200]
+
+    def read_selection():
+        """The selection of another owner, read to its end."""
+        try:
+            fd = clipboard_call("SelectionRead", "(os)", CLIPBOARD_MIME)
+        except GLib.Error as error:
+            return {"SelectionRead": refusal(error), "text": None}
+        os.set_blocking(fd, False)
+        data, deadline = b"", time.monotonic() + CLIPBOARD_READ_SECONDS
+        try:
+            while time.monotonic() < deadline:
+                if not select.select([fd], [], [], 0.2)[0]:
+                    continue
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    return {"SelectionRead": None, "text": data.decode()}
+                data += chunk
+        except (OSError, UnicodeDecodeError) as error:
+            return {"SelectionRead": f"{type(error).__name__}: {error}"[:200], "text": None}
+        finally:
+            os.close(fd)
+        return {"SelectionRead": f"no end of data in {CLIPBOARD_READ_SECONDS} s", "text": None}
+
+    def serve_transfer(mime, serial):
+        """Answer a SelectionTransfer with the offered text."""
+        served = {"serial": serial, "mime": mime, "ok": False, "error": None}
+        try:
+            fd = clipboard_call("SelectionWrite", "(ou)", serial)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(CLIPBOARD_TEXT.format(key).encode())
+            served["ok"] = True
+        except (GLib.Error, OSError) as error:
+            served["error"] = f"{type(error).__name__}: {error}"[:200]
+        try:
+            clipboard_call("SelectionWriteDone", "(oub)", serial, served["ok"])
+        except GLib.Error as error:
+            served.update(ok=False, error=served["error"] or refusal(error))
+        state["served"] = [*state["served"], served]
+
+    def try_clipboard_calls():
+        """Every Clipboard call once: what refused each."""
+        refused = {}
+        for method, signature, values in (
+                ("SetSelection", "(oa{sv})", ({"mime_types": GLib.Variant("as", [CLIPBOARD_MIME])},)),
+                ("SelectionRead", "(os)", (CLIPBOARD_MIME,)),
+                ("SelectionWrite", "(ou)", (1,)),
+                ("SelectionWriteDone", "(oub)", (1, False))):
+            try:
+                fd = clipboard_call(method, signature, *values)
+                if fd is not None:
+                    os.close(fd)
+                refused[method] = None
+            except GLib.Error as error:
+                refused[method] = refusal(error)
+        return refused
+
+    def clipboard_until_stopped():
+        publish(stage="injecting")
+        published = 0
+        while not stopping:
+            GLib.MainContext.default().iteration(False)
+            while transfers:
+                serve_transfer(*transfers.pop(0))
+                publish()
+            if closing:
+                closing.clear()
+                call("Session", "Close", target=state["session"])
+                publish(session_closed=True)
+            for commands, route in ((injecting, lambda: {"offer": offer_selection()}),
+                                    (reading, lambda: {"read": read_selection()}),
+                                    (probing, lambda: {"probe": try_clipboard_calls()})):
+                if commands:
+                    commands.clear()
+                    publish(attempts=[*state["attempts"], route()])
+            now = time.monotonic()
+            if now - published >= 0.1:
+                published = now
+                publish(now=now, closed_at=closed[0] if closed else None)
+            time.sleep(0.02)
+
+    def offer_selection():
+        try:
+            clipboard_call("SetSelection", "(oa{sv})", {"mime_types": GLib.Variant("as", [CLIPBOARD_MIME])})
+            return {"SetSelection": None}
+        except GLib.Error as error:
+            return {"SetSelection": refusal(error)}
+
+    def on_owner_changed(_bus, _sender, _path, _interface, _signal, parameters, _data):
+        _session, options = parameters.unpack()
+        state["owners"] = [*state["owners"], {"mime_types": list(options.get("mime_types", [])),
+                                              "session_is_owner": bool(options.get("session_is_owner"))}][-16:]
+        publish()
+
+    def on_transfer(_bus, _sender, _path, _interface, _signal, parameters, _data):
+        _session, mime, serial = parameters.unpack()
+        state["transfers"] = [*state["transfers"], {"mime": mime, "serial": serial}][-16:]
+        transfers.append((mime, serial))
+        publish()
+
     def connect_eis():
         publish(stage="ConnectToEIS")
         reply, fds = bus.call_with_unix_fd_list_sync(
@@ -1553,9 +1682,16 @@ def screencast_worker(key, consume=False, remote=False, monitor=False, target=No
             bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session,
                                  None, Gio.DBusSignalFlags.NONE, lambda *_: closed.append(time.monotonic()), None)
         if remote:  # types 1: keyboard; 3: keyboard and pointer; 4: touchscreen.
-            types = GLib.Variant("u", {"keysym": 1, "touch": 4}.get(remote, 3))
+            types = GLib.Variant("u", {"keysym": 1, "touch": 4, "clipboard": 1}.get(remote, 3))
             if granted(ask("SelectDevices", "(oa{sv})", session, types=types)) is None:
                 return
+            if remote == "clipboard":  # before Start, and its signals only reach a session that asked
+                for name, handler in (("SelectionOwnerChanged", on_owner_changed),
+                                      ("SelectionTransfer", on_transfer)):
+                    bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Clipboard", name,
+                                         None, session, Gio.DBusSignalFlags.NONE, handler, None)
+                publish(stage="RequestClipboard")
+                call("Clipboard", "RequestClipboard", GLib.Variant("(oa{sv})", (session, {})))
             # Only "touch" shares a screen too: its positions are on that stream.
             if remote == "touch" and granted(ask(
                     "SelectSources", "(oa{sv})", session, portal="ScreenCast", types=GLib.Variant("u", 1),
@@ -1569,8 +1705,11 @@ def screencast_worker(key, consume=False, remote=False, monitor=False, target=No
         if answer is not None:
             # In one write, so the lane never reads a grant without its devices.
             publish(response=answer[0], streams=answer[1].get("streams", []),
-                    **({"devices": answer[1].get("devices")} if remote else {}))
-            if remote and answer[0] == 0:
+                    **({"devices": answer[1].get("devices")} if remote else {}),
+                    **({"clipboard_enabled": answer[1].get("clipboard_enabled")} if remote == "clipboard" else {}))
+            if remote == "clipboard" and answer[0] == 0:
+                clipboard_until_stopped()
+            elif remote and answer[0] == 0:
                 inject_until_stopped()
             if consume and answer[0] == 0 and state["streams"]:
                 capture(gstreamer, state["streams"][0][0])
@@ -1598,7 +1737,7 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action in ("start", "consume", "monitor", "remote", "notify", "keysym", "touch"):
+    if action in ("start", "consume", "monitor", "remote", "notify", "keysym", "touch", "clipboard"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
         spawn_user(sys.executable, __file__, "--screencast-app", key,
@@ -1622,9 +1761,15 @@ def screencast(action, *args):
         before = len(client["attempts"])
         os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
         return wait_for(lambda: owned_json(path)["attempts"][before:], 40, "the caller never injected")[0]
+    if action in CLIPBOARD_SIGNALS:  # V-REMOTE-CLIPBOARD, as inject
+        if "clipboard_enabled" not in client or client["stage"] != "injecting":
+            raise RuntimeError("only a granted clipboard caller reads or tries the Clipboard calls")
+        before = len(client["attempts"])
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), CLIPBOARD_SIGNALS[action])
+        return wait_for(lambda: owned_json(path)["attempts"][before:], 40, "the caller never answered")[0]
     if action == "close-session":
         if client.get("session_closed") is not False or client["stage"] != "injecting":
-            raise RuntimeError("only a granted keysym or touch caller closes its session, and once")
+            raise RuntimeError("only a granted keysym, touch or clipboard caller closes its session, and once")
         os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR2)
         wait_for(lambda: owned_json(path)["session_closed"], 40, "the caller never closed its session")
         return {"closed": client["session"]}
@@ -4070,6 +4215,9 @@ def main():
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "keysym":
         screencast_worker(sys.argv[2], remote="keysym")
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "clipboard":
+        screencast_worker(sys.argv[2], remote="clipboard")
         return
     if len(sys.argv) == 6 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "touch":
         screencast_worker(sys.argv[2], remote="touch", target=(int(sys.argv[4]), int(sys.argv[5])))
