@@ -5261,6 +5261,45 @@ fn reported_strip(f: &ThreeFixture) -> (Vec<(Vec<u64>, u32)>, Option<u32>) {
     (columns.collect(), strip.focused_column)
 }
 
+/// A binding run by its key name (`org.tuna.Shell.Strip1.RunAction`) does
+/// what its chord does, and nothing outside scroll mode.
+#[test]
+fn a_strip_binding_runs_by_its_key_name() {
+    let mut f = three_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+
+    // Outside scroll mode the bindings are not taken.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert_eq!(
+        f.manager
+            .run_strip_binding(&mut f.comp.state, "focus-column-left"),
+        Some(false)
+    );
+    assert_eq!(f.manager.model().focused(), Some(c));
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    for (key, focused) in [
+        ("focus-column-right", b),
+        ("focus-column-last", c),
+        ("focus-column-left", b),
+        ("focus-column-first", a),
+    ] {
+        assert_eq!(
+            f.manager.run_strip_binding(&mut f.comp.state, key),
+            Some(true),
+            "{key}"
+        );
+        assert_eq!(f.manager.model().focused(), Some(focused), "{key}");
+    }
+    assert_eq!(
+        f.manager
+            .run_strip_binding(&mut f.comp.state, "no-such-key"),
+        None
+    );
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
 /// The control protocol's strip actions (#2014), read back through its
 /// strip layout.
 #[test]

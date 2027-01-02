@@ -7824,6 +7824,15 @@ impl Runtime {
             Method::GetLayout { reply } => {
                 reply.send(admitted.map(|()| self.manager.strip_layout_info(&self.state)));
             }
+            Method::RunAction { schema, key, reply } => reply.send(admitted.and_then(|()| {
+                use crate::strip_dbus::{Refusal, STRIP_BINDINGS_SCHEMA};
+                let ran = (schema == STRIP_BINDINGS_SCHEMA)
+                    .then(|| self.manager.run_strip_binding(&mut self.state, &key))
+                    .flatten()
+                    .ok_or(Refusal::UnknownAction)?;
+                eprintln!("tuna-compositor: D-Bus action {schema} {key}: ran {ran}");
+                ran.then_some(()).ok_or(Refusal::WrongLayout)
+            })),
         }
     }
 

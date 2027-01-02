@@ -20478,17 +20478,45 @@ impl WindowManager {
             };
             action = below;
         }
+        // A lone window leaves the arrows their GNOME meaning, which
+        // forced membership turns back into its column.
+        if matches!(action, A::FocusWindow(_) | A::MoveWindow(_))
+            && self.modifiers.super_held()
+            && self.strip_leaves_arrow(keycode)
+            && !self.strip_column_shared()
+        {
+            return false;
+        }
+        self.run_strip_action(state, action, Some(keycode));
+        true
+    }
+
+    /// Carry out the binding named `key` of
+    /// `org.tuna.shell.strip.keybindings` as its chord would, whatever the
+    /// chord is now (`org.tuna.Shell.Strip1.RunAction`). `None` when no
+    /// binding has that name; `Some(false)` outside scroll mode, where the
+    /// bindings are not taken.
+    pub fn run_strip_binding(&mut self, state: &mut State, key: &str) -> Option<bool> {
+        let action = strip_keys::action_named(key)?;
+        if self.mode != SessionMode::Scroll {
+            return Some(false);
+        }
+        self.commit_strip_preview(state);
+        self.cancel_strip_pointer(state);
+        self.strip_drift = None;
+        // No key is held to keep a drift sliding.
+        self.run_strip_action(state, action, None);
+        self.commit_strip_preview(state);
+        Some(true)
+    }
+
+    /// What a strip binding does. `keycode` is the key pressed for it, if
+    /// any: a drift slides on while that key is held.
+    fn run_strip_action(&mut self, state: &mut State, action: StripAction, keycode: Option<u32>) {
+        use StripAction as A;
         match action {
-            // Handled above.
-            A::FocusMonitor(_) => {}
-            // A lone window leaves the arrows their GNOME meaning, which
-            // forced membership turns back into its column.
-            A::FocusWindow(_) | A::MoveWindow(_)
-                if self.modifiers.super_held()
-                    && self.strip_leaves_arrow(keycode)
-                    && !self.strip_column_shared() =>
-            {
-                return false;
+            A::FocusMonitor(direction) => {
+                self.focus_monitor(state, direction);
             }
             A::FocusWindow(step) => {
                 self.focus_in_column(state, step);
@@ -20668,7 +20696,10 @@ impl WindowManager {
             }
             // PaperWM's drift.
             A::Drift(step) => {
-                self.drift_strip(state, step, keycode);
+                self.drift_strip(state, step, keycode.unwrap_or_default());
+                if keycode.is_none() {
+                    self.strip_drift = None;
+                }
             }
             // niri's consume-or-expel.
             A::ConsumeOrExpel(step) => {
@@ -20680,7 +20711,6 @@ impl WindowManager {
         if action.navigates() && !self.modifiers.super_held() {
             self.commit_strip_preview(state);
         }
-        true
     }
 
     /// Carry out a strip action of the control protocol or of

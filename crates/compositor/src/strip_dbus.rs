@@ -29,7 +29,14 @@ const IDENTITY_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) enum Refusal {
     Disabled,
     Locked,
+    /// `RunAction` names a schema or key that has no action.
+    UnknownAction,
+    /// `RunAction` names a binding of a layout the session is not in.
+    WrongLayout,
 }
+
+/// The one schema whose keys `RunAction` runs so far.
+pub(crate) const STRIP_BINDINGS_SCHEMA: &str = "org.tuna.shell.strip.keybindings";
 
 /// Whether a call may run: `scripting` is on and the session is unlocked.
 pub(crate) fn admit(scripting: bool, locked: bool) -> Result<(), Refusal> {
@@ -50,6 +57,8 @@ pub(crate) enum StripDbusError {
     NotAllowed(String),
     Disabled(String),
     Locked(String),
+    UnknownAction(String),
+    WrongLayout(String),
     TooBusy(String),
     Unavailable(String),
 }
@@ -59,6 +68,10 @@ impl From<Refusal> for StripDbusError {
         match refusal {
             Refusal::Disabled => Self::Disabled("org.tuna.shell.strip scripting is off".into()),
             Refusal::Locked => Self::Locked("session is locked".into()),
+            Refusal::UnknownAction => {
+                Self::UnknownAction("no action has that schema and key".into())
+            }
+            Refusal::WrongLayout => Self::WrongLayout("scrolling layout only".into()),
         }
     }
 }
@@ -72,6 +85,12 @@ pub(crate) enum Method {
     },
     GetLayout {
         reply: OneshotSender<Result<Option<StripLayout>, Refusal>>,
+    },
+    /// A binding by its schema and key name, as its chord would run it.
+    RunAction {
+        schema: String,
+        key: String,
+        reply: OneshotSender<Result<(), Refusal>>,
     },
 }
 
@@ -269,6 +288,25 @@ impl Service {
             .await
     }
 
+    /// Run the binding `key` of `schema` (only
+    /// `org.tuna.shell.strip.keybindings` so far) as its chord would, wherever
+    /// the user has bound it. Fails with `UnknownAction` for a name that has
+    /// no action and with `WrongLayout` outside scrolling layout.
+    async fn run_action(
+        &self,
+        schema: String,
+        key: String,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), StripDbusError> {
+        self.dispatch(conn, &header, |reply| Method::RunAction {
+            schema,
+            key,
+            reply,
+        })
+        .await
+    }
+
     /// The active workspace's strip as JSON, `null` outside scroll mode.
     async fn get_layout(
         &self,
@@ -332,13 +370,14 @@ mod tests {
     use tuna_shell_control::StripColumn;
 
     const INTERFACE: &str = "org.tuna.Shell.Strip1";
-    const METHODS: [&str; 6] = [
+    const METHODS: [&str; 7] = [
         "FocusColumnLeft",
         "FocusColumnRight",
         "MoveColumnLeft",
         "MoveColumnRight",
         "SetColumnWidth",
         "GetLayout",
+        "RunAction",
     ];
 
     struct Bus(Child, String);
@@ -374,6 +413,10 @@ mod tests {
         layout: Arc<Mutex<Option<StripLayout>>>,
         ran: Arc<Mutex<Vec<StripAction>>>,
         changed: Arc<AtomicBool>,
+        /// The `(schema, key)` of each `RunAction` that ran, and how the
+        /// event loop answers it.
+        named: Arc<Mutex<Vec<(String, String)>>>,
+        run_answer: Arc<Mutex<Result<(), Refusal>>>,
     }
 
     fn fixture(lookup: CallerLookup) -> Fixture {
@@ -394,10 +437,13 @@ mod tests {
             layout: Arc::default(),
             ran: Arc::default(),
             changed: Arc::default(),
+            named: Arc::default(),
+            run_answer: Arc::new(Mutex::new(Ok(()))),
         };
         let (scripting, locked) = (fixture.scripting.clone(), fixture.locked.clone());
         let (layout, ran) = (fixture.layout.clone(), fixture.ran.clone());
         let changed = fixture.changed.clone();
+        let (named, run_answer) = (fixture.named.clone(), fixture.run_answer.clone());
         std::thread::spawn(move || {
             while let Ok(method) = from_dbus.recv() {
                 let admitted = admit(
@@ -411,6 +457,12 @@ mod tests {
                     })),
                     Method::GetLayout { reply } => {
                         reply.send(admitted.map(|()| layout.lock().unwrap().clone()));
+                    }
+                    Method::RunAction { schema, key, reply } => {
+                        reply.send(admitted.and_then(|()| {
+                            named.lock().unwrap().push((schema, key));
+                            *run_answer.lock().unwrap()
+                        }));
                     }
                 }
             }
@@ -435,6 +487,11 @@ mod tests {
             if method == "SetColumnWidth" {
                 client
                     .call_method(name, path, interface, method, &(640u32,))
+                    .await
+            } else if method == "RunAction" {
+                let args = (STRIP_BINDINGS_SCHEMA, "focus-column-left");
+                client
+                    .call_method(name, path, interface, method, &args)
                     .await
             } else {
                 client.call_method(name, path, interface, method, &()).await
@@ -545,6 +602,32 @@ mod tests {
         assert_eq!(layout(), "null");
         *f.layout.lock().unwrap() = Some(two_columns());
         assert_eq!(layout(), layout_json(Some(&two_columns())));
+    }
+
+    #[test]
+    fn a_named_action_reaches_the_event_loop_and_its_refusals_reach_the_caller() {
+        let f = fixture(CallerLookup::Real);
+        let client = f.client();
+        call(&client, "RunAction").unwrap();
+        assert_eq!(
+            std::mem::take(&mut *f.named.lock().unwrap()),
+            [(
+                STRIP_BINDINGS_SCHEMA.to_owned(),
+                "focus-column-left".to_owned()
+            )]
+        );
+        for (refusal, error) in [
+            (Refusal::UnknownAction, "UnknownAction"),
+            (Refusal::WrongLayout, "WrongLayout"),
+        ] {
+            *f.run_answer.lock().unwrap() = Err(refusal);
+            match call(&client, "RunAction") {
+                Err(zbus::Error::MethodError(name, _, _)) => {
+                    assert_eq!(name.as_str(), format!("org.tuna.Shell.Strip.Error.{error}"))
+                }
+                other => panic!("expected {error}, got {other:?}"),
+            }
+        }
     }
 
     #[test]
