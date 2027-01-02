@@ -456,7 +456,8 @@ mod imp {
                 child.allocate(width, height, baseline, None);
             } else {
                 // About the centre; never zero, as in the item.
-                let factor = icon_factor(image.pixel_size(), item_scale).max(1e-3) as f32;
+                let factor =
+                    crate::transient::invertible_scale(icon_factor(image.pixel_size(), item_scale));
                 let centre = gtk::graphene::Point::new(width as f32 / 2.0, height as f32 / 2.0);
                 let transform = gtk::gsk::Transform::new()
                     .translate(&centre)
@@ -585,7 +586,7 @@ mod imp {
             let (_, child_height, _, _) = child.measure(gtk::Orientation::Vertical, child_width);
             // Scaled about the centre (pivot_point 0.5, 0.5); a zero scale
             // would leave GTK no inverse to pick through.
-            let scale = self.scale.get().max(1e-3) as f32;
+            let scale = crate::transient::invertible_scale(self.scale.get());
             let transform = gtk::gsk::Transform::new()
                 .translate(&gtk::graphene::Point::new(
                     width as f32 / 2.0,

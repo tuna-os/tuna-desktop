@@ -543,18 +543,42 @@ mod imp {
             // the centre unless set).
             let (fx, fy) = self.pivot.get();
             let (cx, cy) = (f64::from(width) * fx, f64::from(child_height) * fy);
-            let scale = self.scale.get().max(0.0) as f32;
-            let transform = gtk::gsk::Transform::new()
-                .translate(&gtk::graphene::Point::new(
-                    cx as f32,
-                    (cy + self.dy.get()) as f32,
-                ))
-                .rotate(self.rotation.get() as f32)
-                .scale(scale, scale * self.scale_y.get().max(0.0) as f32)
-                .translate(&gtk::graphene::Point::new(-cx as f32, -cy as f32));
+            let transform = child_transform(
+                (cx, cy),
+                self.dy.get(),
+                self.rotation.get(),
+                self.scale.get(),
+                self.scale_y.get(),
+            );
             child.allocate(width, child_height, -1, Some(transform));
         }
     }
+}
+
+/// The smallest scale handed to GTK: a zero factor makes a transform with
+/// no inverse, which GTK's picking and background-blur regions cannot use.
+pub const MIN_SCALE: f64 = 1e-3;
+
+/// `scale` clamped to [`MIN_SCALE`] or above.
+pub fn invertible_scale(scale: f64) -> f32 {
+    scale.max(MIN_SCALE) as f32
+}
+
+/// The child transform of a [`MotionBin`]: scaled and turned about
+/// `pivot`, then lifted by `dy`. Always invertible.
+fn child_transform(
+    (cx, cy): (f64, f64),
+    dy: f64,
+    rotation: f64,
+    scale: f64,
+    scale_y: f64,
+) -> gtk::gsk::Transform {
+    let scale = invertible_scale(scale);
+    gtk::gsk::Transform::new()
+        .translate(&gtk::graphene::Point::new(cx as f32, (cy + dy) as f32))
+        .rotate(rotation as f32)
+        .scale(scale, scale * invertible_scale(scale_y))
+        .translate(&gtk::graphene::Point::new(-cx as f32, -cy as f32))
 }
 
 glib::wrapper! {
@@ -1344,6 +1368,14 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn motion_bin_transform_stays_invertible_at_zero() {
+        for (scale, scale_y) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0), (-1.0, 1.0)] {
+            let transform = child_transform((10.0, 10.0), 0.0, 0.0, scale, scale_y);
+            assert!(transform.invert().is_ok(), "{scale} {scale_y}");
+        }
     }
 
     #[test]
