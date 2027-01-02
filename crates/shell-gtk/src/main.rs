@@ -602,9 +602,25 @@ enum Link {
     },
     /// The compositor hung up: the client redials on its next poll.
     Redial,
-    /// Nothing more can be read: no client, or a frame that cannot be
-    /// decoded.
+    /// There is no client to read from.
     Lost,
+    /// A frame cannot be decoded. It never leaves the buffer, so this
+    /// connection is dead while the process would go on drawing its last
+    /// snapshot: the shell ends and the compositor starts it again.
+    Restart,
+}
+
+/// What the connection is after a drain: `closed` (the compositor hung
+/// up) redials, a connection that is `usable` stays open, and anything
+/// else is a frame that cannot be decoded.
+fn link_after_drain(closed: bool, usable: bool, generation: u64, fd: std::os::fd::RawFd) -> Link {
+    if closed {
+        Link::Redial
+    } else if usable {
+        Link::Open { generation, fd }
+    } else {
+        Link::Restart
+    }
 }
 
 /// Handle every frame the control socket holds. Returns whether any
@@ -7300,16 +7316,7 @@ fn build(app: &adw::Application) {
                 let (before, was_closed) = (control.connection_generation(), control.is_closed());
                 let (handled, usable) = drain(control, &notify, &mut drained);
                 let (generation, closed) = (control.connection_generation(), control.is_closed());
-                let link = if closed {
-                    Link::Redial
-                } else if usable {
-                    Link::Open {
-                        generation,
-                        fd: control.as_raw_fd(),
-                    }
-                } else {
-                    Link::Lost
-                };
+                let link = link_after_drain(closed, usable, generation, control.as_raw_fd());
                 drop(shell);
                 // A hang-up or a redial changes what the views may trust
                 // (lock authority, input-method admission) without a frame.
@@ -7386,6 +7393,12 @@ fn build(app: &adw::Application) {
                     );
                 }
                 Link::Lost => watched.set(None),
+                Link::Restart => {
+                    watched.set(None);
+                    run_dialog::request_restart(
+                        "a control frame could not be decoded, so the shell is cut off from the compositor",
+                    );
+                }
             })
         });
         // The handshake may have read frames past the first snapshot: the
@@ -7527,6 +7540,29 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::from(tuna_shell_control::SHELL_RESTART_EXIT_CODE as u8);
     }
     code
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn an_undecodable_frame_restarts_the_shell_instead_of_leaving_it_stale() {
+        assert!(matches!(
+            link_after_drain(false, false, 3, -1),
+            Link::Restart
+        ));
+    }
+
+    #[test]
+    fn a_hang_up_redials_and_a_usable_link_stays_open() {
+        assert!(matches!(link_after_drain(true, false, 3, -1), Link::Redial));
+        assert!(matches!(link_after_drain(true, true, 3, -1), Link::Redial));
+        assert!(matches!(
+            link_after_drain(false, true, 3, -1),
+            Link::Open { generation: 3, .. }
+        ));
+    }
 }
 
 #[cfg(test)]
