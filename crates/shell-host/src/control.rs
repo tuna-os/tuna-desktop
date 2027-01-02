@@ -1493,14 +1493,7 @@ impl ControlClient {
             ));
         }
         // No cross-generation resend, including a partial write/WouldBlock.
-        if let Err(error) = self.stream.write_all(frame.as_bytes()) {
-            let _ = self.stream.shutdown(std::net::Shutdown::Both);
-            self.auth_needs_snapshot = true;
-            self.read_buf.clear();
-            self.revision = None;
-            self.needs_snapshot = true;
-            return Err(error.into());
-        }
+        self.write_auth_frame(frame.as_bytes())?;
         Ok(id)
     }
 
@@ -1660,6 +1653,7 @@ impl ControlClient {
                 self.read_buf.clear();
                 self.revision = None;
                 self.needs_snapshot = true;
+                self.auth_needs_snapshot = true;
                 let now = Instant::now();
                 if self
                     .next_poll_reconnect
@@ -4650,6 +4644,30 @@ mod tests {
         );
         server_write(&mut server2, &snapshot_rev7());
         poll_until_snapshot(&mut client, 7);
+    }
+
+    #[test]
+    fn unlock_never_writes_to_a_stream_a_decode_failure_closed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (mut server1, _) = listener.accept().expect("accept one");
+        client.auth_needs_snapshot = false;
+
+        // The redial fails, so the client stays closed on the old stream.
+        let away = dir.path().join("away.sock");
+        std::fs::rename(&path, &away).expect("hide socket");
+        server1.write_all(&OVERSIZE_FRAME).expect("server write");
+        assert!(client.poll().is_err());
+        assert!(client.is_closed());
+
+        assert!(client.unlock("hunter2".into()).is_err());
+        assert!(client
+            .begin_verification(tuna_shell_control::AuthService::Password)
+            .is_err());
+        server1.set_nonblocking(true).expect("nonblocking");
+        let mut buf = [0u8; 64];
+        assert!(!matches!(server1.read(&mut buf), Ok(n) if n > 0));
     }
 
     #[test]

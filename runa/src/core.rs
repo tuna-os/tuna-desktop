@@ -21,7 +21,7 @@ use tuna_shell_control::{
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     BackgroundMenuRequest, CloseDialogRequest, ControlClient, ControlError, Handled,
-    WindowMenuRequest,
+    REDIAL_INTERVAL, WindowMenuRequest,
 };
 use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::model::ShellModel;
@@ -2433,38 +2433,60 @@ fn watch_control(core: &Shared) {
     glib_unix::unix_fd_add_local(
         fd,
         glib::IOCondition::IN | glib::IOCondition::HUP,
-        move |_, _| {
-            let alive = drain(&source);
-            refresh(&source);
-            if !alive {
-                // The compositor restarts its shell with a new socket.
-                eprintln!("runa-tuna: the compositor closed the control socket");
-                let ends = source.borrow().screen_time.clone();
-                ends.iter().for_each(|end| end());
-                std::process::exit(1);
-            }
-            let now = source
-                .borrow()
-                .control
-                .as_ref()
-                .map(|c| c.connection_generation());
-            let programs = source.borrow().programs.clone();
-            for p in programs.iter() {
-                p.control_changed(now);
-                p.sync_compass_windows();
-            }
-            if now != Some(generation) {
-                source.borrow_mut().session.resizing = None;
-                share(&source, |s, at| s.connected(now.unwrap_or(0), at));
-                authenticate(&source, Auth::reconnected);
-                watch_control(&source);
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        },
+        move |_, _| control_ready(&source, generation, false),
     );
     // What came with the first snapshot is in the buffer already.
     drain(core);
+}
+
+/// Drains the link after the socket became readable, or after a redial
+/// timer tick (`retrying`). A closed link that could not redial yet is
+/// retried on `REDIAL_INTERVAL` instead of watching the dead fd.
+fn control_ready(source: &Shared, generation: u64, retrying: bool) -> glib::ControlFlow {
+    let alive = drain(source);
+    refresh(source);
+    if !alive {
+        // The compositor restarts its shell with a new socket.
+        eprintln!("runa-tuna: the compositor closed the control socket");
+        let ends = source.borrow().screen_time.clone();
+        ends.iter().for_each(|end| end());
+        std::process::exit(1);
+    }
+    let (now, closed) = {
+        let core = source.borrow();
+        let control = core.control.as_ref();
+        (
+            control.map(|c| c.connection_generation()),
+            control.is_some_and(|c| c.is_closed()),
+        )
+    };
+    let programs = source.borrow().programs.clone();
+    for p in programs.iter() {
+        p.control_changed(now);
+        p.sync_compass_windows();
+    }
+    if now != Some(generation) {
+        source.borrow_mut().session.resizing = None;
+        share(source, |s, at| s.connected(now.unwrap_or(0), at));
+        authenticate(source, Auth::reconnected);
+        watch_control(source);
+        return glib::ControlFlow::Break;
+    }
+    if closed {
+        if retrying {
+            return glib::ControlFlow::Continue;
+        }
+        let source = source.clone();
+        glib::timeout_add_local(REDIAL_INTERVAL, move || {
+            control_ready(&source, generation, true)
+        });
+        return glib::ControlFlow::Break;
+    }
+    if retrying {
+        watch_control(source);
+        return glib::ControlFlow::Break;
+    }
+    glib::ControlFlow::Continue
 }
 
 /// Handles every message that has arrived. False: the connection is gone.
