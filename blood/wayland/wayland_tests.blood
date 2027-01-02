@@ -281,3 +281,13 @@ test "a selection is offered to the client with the keyboard, under ids the serv
         assert s.clients[0].find(0xff000000) is Option.Some(_)
     }
 }
+
+test "a popup hangs from its anchor, and flips or slides to stay on the screen" {
+    let p = Positioner { id: 1, w: 100, h: 200, rx: 10, ry: 0, rw: 50, rh: 20, anchor: 6, gravity: 8, adjust: 15 }
+    // Below the rectangle's bottom left, growing down and right.
+    assert placed(p, 0, 0, 1280, 800) == policy.Rect { x: 10, y: 20, w: 100, h: 200 }
+    // Near the bottom of the screen it goes above the rectangle instead.
+    assert placed(p, 0, 700, 1280, 800).y == -200
+    // Near the right edge it grows leftwards from the rectangle's other corner.
+    assert placed(p, 1200, 0, 1280, 800).x == -40
+}

@@ -69,6 +69,7 @@ priv fn without(codes: Vec<u32>, code: u32) -> Vec<u32> {
 
 /// The surface that should hear the keyboard: a panel that asked for it, else the top window.
 priv fn Server.wants_keys(s: Server) -> u64 {
+    if s.grab != 0 && s.is_popup(s.grab) { return s.grab }
     for c in s.clients {
         for surface in c.surfaces {
             let .Some(panel) = surface.panel else { continue }

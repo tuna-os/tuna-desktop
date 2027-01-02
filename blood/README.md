@@ -28,6 +28,10 @@ maximize it there, and copy and paste between applications.
 
 Your own desktop usually keeps Super for itself. **Ctrl+Alt** does the same inside the window.
 
+Other Wayland applications work if they draw into shared memory: `foot`, Mousepad (GTK 3) and
+GNOME Text Editor (GTK 4) were tried, with their menus. In the window, an application that
+allows one copy of itself and is already open on your own desktop will open there instead.
+
 ## On a screen of its own
 
 With `--tty` the server takes the computer's display, mouse and keyboard itself, through the
@@ -47,8 +51,8 @@ can't switch consoles: **Super+E** quits. Have another way in, such as SSH, the 
 ## What is here
 
 - `wayland/` the start of a Smithay replacement: registry, shared memory, surfaces, subsurfaces,
-  xdg-shell, layer-shell, pointer, keyboard, clipboard, moving and resizing windows, and software
-  compositing. A control socket can drive input.
+  xdg-shell, layer-shell, pointer, keyboard, clipboard, popup menus, moving and resizing
+  windows, and software compositing. A control socket can drive input.
 - `client/` a Wayland client for one window or panel.
 - `wire/` the Wayland message format, shared by both.
 - `linux/` the libc calls both need: sockets that pass descriptors, shared memory, `poll`.
@@ -84,7 +88,7 @@ take `--shot FILE.ppm` to draw without a compositor.
 
 ## Not done
 
-Popup menus (so most GTK and Qt apps will not work well), GPU drawing, XWayland, drag and drop,
+GPU drawing (so web browsers and video will be slow or will not start), XWayland, drag and drop,
 middle-click paste, more than one monitor, console switching, plugging devices in while it runs, screen reader support and a lock screen. In the text: shaping,
 right-to-left, fallback fonts and CFF fonts (so not Adwaita Sans or Cantarell). In the toolkit:
 scrolling, entry, combo, slider and expander rows, popovers, dialogs and icons. The keyboard

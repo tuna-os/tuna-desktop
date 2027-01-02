@@ -35,15 +35,15 @@ Rust's build times.
 
 ## The server, bar and settings
 
-With the bar, the settings app and one terminal open, in memory:
+With the bar, the settings app and one terminal open, in memory (size is stripped):
 
 | Program | Memory | Size |
 |---|---|---|
-| Wayland server | 12.3 MB | 264 KB |
-| Top bar | 4.0 MB | 492 KB |
-| Settings | 7.1 MB | 260 KB |
+| Wayland server | 12.5 MB | 356 KB |
+| Top bar | 4.0 MB | 497 KB |
+| Settings | 7.1 MB | 262 KB |
 
-A clean release build of all three takes 1.9 s, and a rebuild after a one-line edit 1.2 s.
+A clean release build of the server, bar, launcher and settings takes 2.3 s.
 They link only the system's libc.
 
 ## Beside the desktop
@@ -53,9 +53,9 @@ the Tuna programs do far more than these.
 
 | Blood | Size | Tuna Desktop | Size |
 |---|---|---|---|
-| Wayland server | 264 KB | `tuna-compositor` | 39 MB |
-| Top bar | 492 KB | `runa-tuna` (the whole shell) | 63 MB |
-| Settings | 260 KB | `tuna-settings` | 48 MB |
+| Wayland server | 356 KB | `tuna-compositor` | 39 MB |
+| Top bar and launcher | 775 KB | `runa-tuna` (the whole shell) | 63 MB |
+| Settings | 262 KB | `tuna-settings` | 48 MB |
 
 The Tuna programs also load system libraries, which these sizes leave out. Memory and speed
 against a running Tuna Desktop are not measured yet.

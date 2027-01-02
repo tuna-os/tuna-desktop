@@ -56,6 +56,7 @@ pub struct Surface {
     geometry: policy.Rect
     configured: bool = false
     panel: Option<Panel> = .None
+    popup: Option<Popup> = .None
     /// For a subsurface: the parent's key and the offset from it.
     parent: u64 = 0
     dx: i32 = 0
@@ -69,6 +70,27 @@ pub struct Source { id: u32, mimes: Vec<str> }
 @derive(Copy)
 pub struct Selection { client: u64, source: u32 }
 
+/// An `xdg_positioner`: how a popup wants to be placed against its parent.
+@derive(Copy)
+pub struct Positioner {
+    id: u32
+    w: i32 = 0
+    h: i32 = 0
+    rx: i32 = 0
+    ry: i32 = 0
+    rw: i32 = 0
+    rh: i32 = 0
+    anchor: u32 = 0
+    gravity: u32 = 0
+    adjust: u32 = 0
+    ox: i32 = 0
+    oy: i32 = 0
+}
+
+/// A popup role: its place from its parent's window.
+@derive(Copy)
+pub struct Popup { object: u32, parent: u64, at: policy.Rect }
+
 /// A window being moved or resized with the pointer. `edges` is 0 to move.
 @derive(Copy)
 pub struct Drag { window: u64, edges: u32, x: i32, y: i32, from: policy.Rect }
@@ -78,6 +100,7 @@ pub struct Client {
     /// Stays the same while others come and go.
     uid: u64 = 0
     sources: Vec<Source>
+    positioners: Vec<Positioner>
     /// Ids the server makes are in the top range, and count up from its start for each client.
     next_offer: u32 = 0xff000000
     objects: Vec<Obj>
@@ -99,6 +122,7 @@ pub fn Client.new(fd: i32) -> Client {
         fd
         objects
         sources: Vec.new()
+        positioners: Vec.new()
         pools: Vec.new()
         buffers: Vec.new()
         surfaces: Vec.new()
@@ -141,6 +165,9 @@ pub struct Server {
     damaged: bool = true
     /// Programs asked for, for the main loop to start.
     launch: Vec<str>
+    /// Popups on the screen by surface key, the newest last, and the one that holds the grab.
+    popups: Vec<u64>
+    grab: u64 = 0
     drag: Option<Drag> = .None
     selection: Option<Selection> = .None
     quit: bool = false
@@ -151,7 +178,7 @@ pub fn Server.new(width: i32, height: i32) -> Server {
     desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
     Server {
         clients: Vec.new(), desk, width, height, screen: canvas.Image.new(width, height)
-        held: Vec.new(), eaten: Vec.new(), launch: Vec.new()
+        held: Vec.new(), eaten: Vec.new(), launch: Vec.new(), popups: Vec.new()
     }
 }
 

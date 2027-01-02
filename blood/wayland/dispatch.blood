@@ -141,10 +141,14 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: w
         .Buffer => { if opcode == 0 { s.destroy_buffer(ci, o) } }
         .WmBase => {
             if opcode == 0 { s.clients[ci].remove(object) }
-            if opcode == 1 { let id = a.uint(); s.clients[ci].add(id, .Positioner, 0) }
+            if opcode == 1 {
+                let id = a.uint()
+                s.clients[ci].add(id, .Positioner, 0)
+                s.clients[ci].positioners.push(Positioner { id })
+            }
             if opcode == 2 { s.get_xdg_surface(ci, mut a) }
         }
-        .Positioner => { if opcode == 0 { s.clients[ci].remove(object) } }
+        .Positioner => s.positioner(ci, o, opcode, mut a),
         .XdgSurface => s.xdg_surface(ci, o, opcode, mut a),
         .Toplevel => {
             if opcode == 0 {
@@ -165,7 +169,7 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: w
             if opcode == 9 || opcode == 11 { s.set_maximized(ci, o.link, true) }
             if opcode == 10 || opcode == 12 { s.set_maximized(ci, o.link, false) }
         }
-        .Popup => { if opcode == 0 { s.clients[ci].remove(object) } }
+        .Popup => s.popup(ci, o, opcode),
         .Output => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Seat => {
             if opcode == 0 { let id = a.uint(); s.clients[ci].add(id, .Pointer, o.link) }
@@ -334,6 +338,10 @@ priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { linux.Libc } {
         s.commit_panel(ci, i, panel)
         return
     }
+    if s.clients[ci].surfaces[i].popup is Option.Some(popup) {
+        s.commit_popup(ci, i, popup)
+        return
+    }
     let toplevel = s.clients[ci].surfaces[i].toplevel
     if toplevel == 0 { return }
     if !s.clients[ci].surfaces[i].configured {
@@ -403,6 +411,10 @@ pub fn Server.unmap(mut s: Server, ci: u64, key: u64) {
     s.damaged = true
     if s.clients[ci].surfaces[i].panel is Option.Some(_) {
         s.fit_area()
+        return
+    }
+    if s.clients[ci].surfaces[i].popup is Option.Some(_) {
+        s.unmap_popup(key)
         return
     }
     let out: Vec<policy.Effect> = Vec.new()
@@ -580,8 +592,7 @@ priv fn Server.xdg_surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: w
         s.clients[ci].add(id, .Toplevel, o.link)
         if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].toplevel = id }
     }
-    // Popups are accepted and never shown.
-    if opcode == 2 { let id = a.uint(); s.clients[ci].add(id, .Popup, 0) }
+    if opcode == 2 { s.get_popup(ci, o, mut a) }
     if opcode == 3 {
         let g = policy.Rect { x: a.int(), y: a.int(), w: a.int(), h: a.int() }
         if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].geometry = g }
@@ -708,6 +719,13 @@ pub fn Server.compose(mut s: Server) needs { linux.Libc } {
         }
     }
     s.draw_panels(true)
+    for key in s.popups.clone() {
+        let (x, y): (i32, i32) = s.origin(key)
+        for c in s.clients {
+            let .Some(i) = c.surface_at(key) else { continue }
+            s.draw(c, key, x - c.surfaces[i].geometry.x, y - c.surfaces[i].geometry.y, 0)
+        }
+    }
 }
 
 priv fn Server.draw(mut s: Server, c: Client, key: u64, x: i32, y: i32, depth: u32) needs { linux.Libc } {

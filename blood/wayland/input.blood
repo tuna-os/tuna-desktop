@@ -26,6 +26,21 @@ priv fn hit_tree(c: Client, key: u64, left: i32, top: i32, x: i32, y: i32, depth
 
 /// What the pointer is over: (surface key, x in it, y in it, window key or 0 for a panel).
 priv fn Server.hit(s: Server, x: i32, y: i32) -> Option<(u64, i32, i32, u64)> {
+    // Popups are on top, the newest first.
+    let p = s.popups.len()
+    while p > 0 {
+        p -= 1
+        let key = s.popups[p]
+        let (ox, oy): (i32, i32) = s.origin(key)
+        for c in s.clients {
+            let .Some(i) = c.surface_at(key) else { continue }
+            let left = ox - c.surfaces[i].geometry.x
+            let top = oy - c.surfaces[i].geometry.y
+            if hit_tree(c, key, left, top, x, y, 0) is Option.Some((found, sx, sy)) {
+                return .Some((found, sx, sy, 0))
+            }
+        }
+    }
     for c in s.clients {
         for surface in c.surfaces {
             let .Some(panel) = surface.panel else { continue }
@@ -138,6 +153,14 @@ pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
 pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
     if pressed { s.move_pointer(s.pointer_x, s.pointer_y) }
     let found = s.hit(s.pointer_x, s.pointer_y)
+    // A press outside a grabbing popup closes the menu, and goes no further.
+    if pressed && s.grab != 0 {
+        let inside = match found { .Some((key, _, _, _)) => s.is_popup(key), .None => false }
+        if !inside {
+            s.dismiss_popups()
+            return
+        }
+    }
     if s.pointed != 0 {
         let serial = s.tick_serial()
         let time = s.time
