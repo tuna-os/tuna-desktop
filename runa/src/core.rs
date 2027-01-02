@@ -5108,7 +5108,7 @@ mod tests {
             session.dash_spot().target
         };
         let first = [output("HEADLESS-1", true), output("HEADLESS-2", false)];
-        assert_eq!(place(&first, &both), both[0].target);
+        assert_eq!(place(&first, &both), rune::DisplayTarget::Primary);
         assert_eq!(
             place(&[output("HEADLESS-2", true)], &both[1..]),
             both[1].target

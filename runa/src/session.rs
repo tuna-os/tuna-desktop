@@ -374,6 +374,8 @@ pub struct Session {
     pub screen: (f32, f32),
     /// Where surfaces are put to be on the primary monitor, which stays that one across a replug.
     pub primary: DisplayTarget,
+    /// The first place the primary monitor was known at, which the compositor already puts the shell on.
+    pub primary_home: Option<DisplayTarget>,
     /// `RUNA_DASH_ICON`: the size the built-in dash's icons start at, whatever the monitor.
     pub dash_icon: Option<f32>,
     /// Alt+Tab, while it is up.
@@ -610,7 +612,15 @@ impl Session {
         outputs: &[tuna_shell_control::OutputInfo],
         screens: &[Screen],
     ) {
-        self.primary = crate::spot::primary_target(outputs, screens);
+        let target = crate::spot::primary_target(outputs, screens);
+        if target != DisplayTarget::default() {
+            // Moving the dash when it first learns where it is would restart its rise at the start.
+            let home = self.primary_home.get_or_insert_with(|| target.clone());
+            if self.primary == DisplayTarget::default() && *home == target {
+                return;
+            }
+        }
+        self.primary = target;
     }
 
     /// Pinned apps, then running ones, as GNOME's dash orders them.
@@ -1354,7 +1364,7 @@ mod tests {
             &[output("HEADLESS-1", true), output("HEADLESS-2", false)],
             &both,
         );
-        assert_eq!(s.dash_spot().target, both[0].target);
+        assert_eq!(s.dash_spot().target, DisplayTarget::Primary);
         s.follow_primary(&[output("HEADLESS-2", true)], &both[1..]);
         assert_eq!(s.dash_spot().target, both[1].target);
         s.follow_primary(
