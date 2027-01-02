@@ -428,6 +428,9 @@ pub struct ControlClient {
     /// The read half reached end-of-file or failed: nothing more will
     /// arrive on this connection.
     closed: bool,
+    /// A frame failed to decode on the current stream, which a redial
+    /// alone replaces. The peer has not hung up.
+    desynchronised: bool,
     /// The session-bus unique name declared with
     /// [`declare_bus_name`](Self::declare_bus_name), declared again on
     /// every redial: the compositor forgets it with the old session.
@@ -490,6 +493,7 @@ impl ControlClient {
             parental_applied: None,
             parental_pending: None,
             closed: false,
+            desynchronised: false,
             bus_name: None,
             input_source_pending: None,
         })
@@ -540,6 +544,13 @@ impl ControlClient {
     /// descriptor) that is not closed.
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    /// Whether the client is closed because a frame failed to decode, not
+    /// because the peer hung up: the compositor is still there and a redial
+    /// is worth retrying.
+    pub fn is_desynchronised(&self) -> bool {
+        self.closed && self.desynchronised
     }
 
     /// Whether a complete frame (or an oversize prefix, which
@@ -2179,6 +2190,7 @@ impl ControlClient {
         self.overview_preview_glide = None;
         self.features_sent = false;
         self.closed = false;
+        self.desynchronised = false;
         self.auth_needs_snapshot = true;
         self.input_source_pending = None;
         self.wellbeing_applied = None;
@@ -2235,6 +2247,7 @@ impl ControlClient {
                         // that is not there.
                         if self.socket_path.is_some() {
                             self.closed = true;
+                            self.desynchronised = true;
                         }
                     }
                     return Err(e);
@@ -4632,6 +4645,7 @@ mod tests {
         server1.write_all(&OVERSIZE_FRAME).expect("server write");
         assert!(client.poll().is_err());
         assert!(client.is_closed());
+        assert!(client.is_desynchronised(), "not a hang-up");
         assert!(!client.has_buffered_frame(), "the bad frame must not spin");
         // Inside the cooldown: still closed, never reading the old stream.
         assert!(matches!(client.poll(), Err(e) if is_transient(&e)));
@@ -4642,6 +4656,7 @@ mod tests {
         std::thread::sleep(REDIAL_INTERVAL);
         assert!(matches!(client.poll(), Err(e) if is_transient(&e)));
         assert!(!client.is_closed());
+        assert!(!client.is_desynchronised());
         assert_ne!(client.connection_generation(), generation);
         let (mut server2, _) = listener.accept().expect("accept redial");
         assert_eq!(
@@ -4652,6 +4667,20 @@ mod tests {
         );
         server_write(&mut server2, &snapshot_rev7());
         poll_until_snapshot(&mut client, 7);
+    }
+
+    #[test]
+    fn a_hang_up_is_not_a_desynchronised_stream() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (server1, _) = listener.accept().expect("accept one");
+        let away = dir.path().join("away.sock");
+        std::fs::rename(&path, &away).expect("hide socket");
+        drop(server1);
+        assert!(client.poll().is_err());
+        assert!(client.is_closed());
+        assert!(!client.is_desynchronised());
     }
 
     #[test]
@@ -4682,10 +4711,9 @@ mod tests {
         assert!(client.poll().is_err());
         assert!(client.is_closed());
 
-        assert!(client.unlock("hunter2".into()).is_err());
-        assert!(client
-            .begin_verification(tuna_shell_control::AuthService::Password)
-            .is_err());
+        // A poll leaves the snapshot flag set, which stops unlock() before
+        // the writer: cancel_verification() reaches it.
+        assert!(client.cancel_verification().is_err());
         server1.set_nonblocking(true).expect("nonblocking");
         let mut buf = [0u8; 64];
         assert!(!matches!(server1.read(&mut buf), Ok(n) if n > 0));
