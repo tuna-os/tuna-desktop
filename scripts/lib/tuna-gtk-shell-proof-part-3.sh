@@ -3791,8 +3791,9 @@ xdotool click 7
 cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
     $scroll_order_settled and .overview_motion.morph == null and
     .overview_row.offset > 0 and .overview_row.selected != $scroll_order_selected and
+    .preview_hovered == .overview_row.selected and
     ($scroll_order_windows) == $scroll_order_before" "scroll overview pan right" ||
-    fail G-SCROLL-OVERVIEW-ORDER "a sideways wheel did not pan the row, select another preview and leave the workspace and windows alone: $(jq -c "{active_workspace, overview_row}" "$CSTATE")"
+    fail G-SCROLL-OVERVIEW-ORDER "a sideways wheel did not pan the row, select and hover another preview and leave the workspace and windows alone: $(jq -c "{active_workspace, preview_hovered, overview_row}" "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-panned.json"
 [ "$(jq -c "$scroll_order_pan" "$ARTIFACTS/scroll-overview-order-panned.json")" != "$(jq -c "$scroll_order_pan" "$ARTIFACTS/scroll-overview-order.json")" ] ||
     fail G-SCROLL-OVERVIEW-ORDER "the previews did not shift with the pan"
@@ -3812,6 +3813,7 @@ xdotool click 6
 cstate ".overview_open and .overview_progress == 1 and .active_workspace == $scroll_order_ws and
     $scroll_order_settled and .overview_motion.morph == null and
     .overview_row.offset == 0 and .overview_row.selected == $scroll_order_selected and
+    .preview_hovered == .overview_row.selected and
     ($scroll_order_windows) == $scroll_order_before" "scroll overview pan left" ||
     fail G-SCROLL-OVERVIEW-ORDER "a sideways wheel back did not return the row to where it began: $(jq -c "{active_workspace, overview_row}" "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-overview-order-after.json"
