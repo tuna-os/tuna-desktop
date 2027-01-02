@@ -13,6 +13,9 @@
 //! paths at the trace level: a program that installs a logger must leave `ureq`
 //! out.
 //!
+//! [`Probe`] is the one thing here that writes: it measures, in a scratch folder,
+//! what OneDrive does with a conditional write, and the engine does not use it.
+//!
 //! Microsoft 365 accounts in GOA use it (`accounts.rs`). It has been run only
 //! against the mock in `tests/support/graph.rs`, not a real Microsoft account.
 
@@ -29,6 +32,9 @@ use ureq::http::{header, HeaderValue, Request, Response};
 use ureq::Body;
 use url::Url;
 use zeroize::Zeroizing;
+
+mod probe;
+pub use probe::{Case, Measurement, Probe, Step};
 
 use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
 use crate::webdav::{

@@ -2247,7 +2247,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
         run: |
           mkdir -p "$RUNNER_TEMP/clouddrive"
-          if cargo test --locked -p tuna-clouddrive --test onedrive > "$RUNNER_TEMP/clouddrive/onedrive.log" 2>&1 \
+          if cargo test --locked -p tuna-clouddrive --test onedrive -- --exact onedrive_lists_and_fetches onedrive_keeps_a_local_change > "$RUNNER_TEMP/clouddrive/onedrive.log" 2>&1 \
             && grep -q '^test onedrive_lists_and_fetches ... ok' "$RUNNER_TEMP/clouddrive/onedrive.log" \
             && grep -q '^test onedrive_keeps_a_local_change ... ok' "$RUNNER_TEMP/clouddrive/onedrive.log" \
             && grep -q '^test result: ok. 2 passed' "$RUNNER_TEMP/clouddrive/onedrive.log"; then
@@ -2274,6 +2274,23 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-ONEDRIVE-ACCOUNT pass A Microsoft 365 account with Files on gets a read-only drive at ~/OneDrive that lists a Graph mock, a second one takes OneDrive 2, switching Files off goes the way of a Nextcloud account (the unsynced file is told, and only a clear yes removes the folder), and an account of another provider or without a token is ignored; each request asks GOA for a new token, and no token is in the state, data, home or trash folders, or in what the service writes. Against the GOA stand-in and a Graph mock only: not tried against a real Microsoft account' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/onedrive-account.log"
+            exit 1
+          fi
+      # The OneDrive write probe (#1977, ADR 0020 slice 5, sub-slice 3), against
+      # the Graph mock. Appends to the assertions of the steps above.
+      - name: Verify the OneDrive write probe
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test onedrive -- --exact onedrive_probe_reports_each_status > "$RUNNER_TEMP/clouddrive/onedrive-probe.log" 2>&1 \
+            && grep -q '^test onedrive_probe_reports_each_status ... ok' "$RUNNER_TEMP/clouddrive/onedrive-probe.log" \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/onedrive-probe.log"; then
+            cat "$RUNNER_TEMP/clouddrive/onedrive-probe.log"
+            printf '%s\n' 'G-CLOUDDRIVE-ONEDRIVE-PROBE pass The OneDrive write probe runs its five cases in a scratch folder of a Graph mock (a session with a stale if-match, a file changed before the last fragment, the same with deferCommit, an empty PUT with a stale if-match, and an empty new file under a taken name) and reports each HTTP status and the content the server kept, for a server that refuses every condition and for one that lets a session overwrite a changed file; it writes only below the scratch folder, sends the token only to the Graph address, and the token is in no report or error. Ran against the mock only: it still needs runs on a personal and a business Microsoft account, and OneDrive stays read-only' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/onedrive-probe.log"
             exit 1
           fi
       # The server behaviour ADR 0020's share conditions rest on (#3088),

@@ -1710,7 +1710,8 @@ open call, not a file on disk.
    The read-only OneDrive engine (`onedrive.rs`) and its accounts (Microsoft
    365 accounts in GOA with Files on, in `~/OneDrive`) exist against a mock
    Graph server and a GOA stand-in only: they have not been tried against a
-   real Microsoft account. Nothing else of the slice is implemented.
+   real Microsoft account. The write probe (`onedrive/probe.rs`) exists and
+   has run only against the mock. Nothing else of the slice is implemented.
 
 ## Placeholders on disk
 
@@ -2593,7 +2594,21 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    `PUT` with a stale `if-match`, and as a new file under a taken name with the
    conflict behaviour `fail`. Record each status and the content that
    remained. Someone with such accounts must run it; the mock cannot
-   answer.
+   answer. **Done, against a mock only**
+   (`crates/clouddrive/src/onedrive/probe.rs`, the example
+   `onedrive-write-probe`, `crates/clouddrive/tests/onedrive.rs` and
+   `crates/clouddrive/tests/support/graph.rs`): `Probe` is a type apart from `OneDrive`, which
+   stays read-only. It writes only to `probe-*.txt` files below a scratch
+   folder that it is told (never the root), reads the token from a
+   `TokenSource` (the example reads it from standard input), sends it only to
+   the Graph address and not to a session's upload address, and reports only
+   statuses and the content the server kept. The commit of a `deferCommit`
+   session is a `POST` to the upload address with `if-match`, which is the
+   business-account form; the personal-account form is one more thing the runs
+   must show. The test checks that the probe reports what the mock answers, for
+   a server that refuses every condition and for one that lets a session
+   overwrite a changed file; it has not run on a personal or a business
+   account, and nothing yet says whether slice 4 is needed.
 4. **OneDrive uploads**, only if 3 shows a refusal
    (`onedrive_stale_upload_changes_nothing`,
    `onedrive_taken_name_is_a_conflict`,
