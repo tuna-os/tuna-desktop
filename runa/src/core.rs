@@ -37,9 +37,6 @@ use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::battery_gauge_rules::Look;
 use crate::blur::Blur;
-use crate::super_tap::SuperTap;
-use tuna_shell_control::Feature as _;
-use tuna_shell_control::features::super_tap_launcher::SuperTapLauncher;
 use crate::capture::{self, CopyShot, Shot, Sources as ShotSources, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
@@ -100,6 +97,7 @@ use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::spot::Screen;
+use crate::super_tap::SuperTap;
 use crate::switch_user::{self, SwitchUser};
 use crate::switcher::{Follow, Switcher};
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
@@ -117,6 +115,8 @@ use crate::{
     screencast_sources, strip, tray_switch, webcam_camera,
 };
 use tuna_read_aloud::reading::State;
+use tuna_shell_control::Feature as _;
+use tuna_shell_control::features::super_tap_launcher::SuperTapLauncher;
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
