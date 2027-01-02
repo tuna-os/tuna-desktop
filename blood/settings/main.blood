@@ -1,18 +1,9 @@
 /// Settings for the Blood stack, drawn with `adwaita`.
 ///
-/// `tuna-blood-settings [--light] [--page appearance|widgets|about]`
+/// `tuna-blood-settings [--light] [--page appearance|widgets|about] [--shot FILE.ppm]`
 namespace settings
 
 @derive(Copy, Eq) pub enum Page { Appearance, Widgets, About }
-
-@derive(Copy, Eq) pub enum Msg {
-    Show(Page)
-    Dark
-    Pick(adwaita.Accent)
-    Wifi
-    Press
-    Close
-}
 
 @derive(Copy) pub struct State {
     pub page: Page = .Appearance
@@ -23,87 +14,130 @@ namespace settings
     pub closed: bool = false
 }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
+pub const WIDTH: i32 = 860
+pub const HEIGHT: i32 = 560
+const SIDEBAR: i32 = 200
+
+pub fn draw(s: State, mut ui: adwaita.Ui) {
     let look = adwaita.Look.new(s.dark, s.accent)
-    adwaita.window(mut v, look, "window") { mut v =>
-        v.row("split", ui.Box { h: .Fill }) { mut v =>
-            let side = v.style(ui.Style { bg: .Some(look.sidebar_bg), pad: ui.Insets.xy(6.0, 8.0) })
-            v.col("sidebar", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: 2.0, style: side }) { mut v =>
-                adwaita.sidebar_item(mut v, look, "appearance", "Appearance", s.page == .Appearance, .Show(.Appearance))
-                adwaita.sidebar_item(mut v, look, "widgets", "Widgets", s.page == .Widgets, .Show(.Widgets))
-                adwaita.sidebar_item(mut v, look, "about", "About", s.page == .About, .Show(.About))
+    ui.begin(look, look.window_bg)
+    let w = ui.picture.w
+    let h = ui.picture.h
+    ui.picture.fill(0, 0, SIDEBAR, h, look.sidebar_bg)
+    ui.sidebar_item("page/appearance", 6, 8, SIDEBAR - 12, "Appearance", s.page == .Appearance)
+    ui.sidebar_item("page/widgets", 6, 46, SIDEBAR - 12, "Widgets", s.page == .Widgets)
+    ui.sidebar_item("page/about", 6, 84, SIDEBAR - 12, "About", s.page == .About)
+    let title = match s.page { .Appearance => "Appearance", .Widgets => "Widgets", .About => "About" }
+    ui.header_bar(SIDEBAR, 0, w - SIDEBAR, title)
+    let col = adwaita.page(SIDEBAR, adwaita.HEADER_HEIGHT, w - SIDEBAR)
+    match s.page {
+        .Appearance => appearance(s, mut col, mut ui),
+        .Widgets => widgets(s, mut col, mut ui),
+        .About => about(mut col, mut ui),
+    }
+}
+
+priv fn appearance(s: State, mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let style = ui.group(mut col, "Style", "", 1)
+    ui.switch_row(mut style, "dark", "Dark Style", "For this window", s.dark)
+    let accent = ui.group(mut col, "Accent Color", "", 1)
+    ui.accent_picker(mut accent)
+}
+
+priv fn widgets(s: State, mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let rows = ui.group(mut col, "Rows", "Preference rows in a card", 3)
+    let suffix = ui.action_row(mut rows, "Action Row", "With a progress bar")
+    ui.progress(adwaita.Area { x: suffix.x + suffix.w - 120, y: suffix.y, w: 120, h: suffix.h }, 60)
+    ui.switch_row(mut rows, "switch", "Switch Row", "", s.sample_switch)
+    ui.button_row(mut rows, "row", "Button Row", "Pressed ${s.presses} times")
+    sample_buttons(mut col, mut ui)
+}
+
+/// The four button styles, on as many rows as the window's width needs.
+priv fn sample_buttons(mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let labels: [str; 4] = ["Regular", "Suggested", "Destructive", "Flat"]
+    let ids: [str; 4] = ["regular", "suggested", "destructive", "flat"]
+    let kinds: [adwaita.ButtonKind; 4] = [.Regular, .Suggested, .Destructive, .Flat]
+    let total: i32 = 28 + 3 * 12
+    for i in 0..4u64 { total += ui.button_width(labels[i]) }
+    let per_row = if total <= col.w { 4u64 } else { 2u64 }
+    let card = ui.group(mut col, "Buttons", "", (4 / per_row).to_u32())
+    let y: i32 = 0
+    let x: i32 = 0
+    for i in 0..4u64 {
+        if i % per_row == 0 {
+            y = ui.action_row(mut card, "", "").y + 10
+            x = card.x + 14
+        }
+        ui.button(ids[i], x, y, labels[i], kinds[i])
+        x += ui.button_width(labels[i]) + 12
+    }
+}
+
+priv fn about(mut col: adwaita.Column, mut ui: adwaita.Ui) {
+    let card = ui.group(mut col, "Tuna on Blood", "A proof of concept", 2)
+    let _ = ui.action_row(mut card, "Toolkit", "adwaita, drawing and text in Blood")
+    let _ = ui.action_row(mut card, "Compositor", "A Wayland server in Blood")
+}
+
+/// What a click on the place named `id` does.
+pub fn on(mut s: State, id: str) {
+    match id {
+        "page/appearance" => s.page = .Appearance,
+        "page/widgets" => s.page = .Widgets,
+        "page/about" => s.page = .About,
+        "dark" => s.dark = !s.dark,
+        "switch" => s.sample_switch = !s.sample_switch,
+        "row" => s.presses += 1,
+        "regular" => s.presses += 1,
+        "suggested" => s.presses += 1,
+        "destructive" => s.presses += 1,
+        "flat" => s.presses += 1,
+        "close" => s.closed = true,
+        _ => {
+            for i in 0..9u64 {
+                if id == "accent/${adwaita.ACCENTS[i].name()}" { s.accent = adwaita.ACCENTS[i] }
             }
-            v.col("content", ui.Box { h: .Fill }) { mut v =>
-                let title = match s.page { .Appearance => "Appearance", .Widgets => "Widgets", .About => "About" }
-                adwaita.header_bar(mut v, look, title, .Close)
-                match s.page {
-                    .Appearance => appearance(s, look, mut v),
-                    .Widgets => widgets(s, look, mut v),
-                    .About => about(look, mut v),
+        }
+    }
+}
+
+priv fn serve(mut state: State, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Stdio } {
+    let window = client.Client.open(.Window { title: "Settings" }, WIDTH, HEIGHT)
+    if window.failed != "" {
+        std.sys.Stdio.eprintln(window.failed)
+        return 2
+    }
+    let dirty = true
+    while !state.closed && window.failed == "" {
+        if dirty {
+            ui.resize(window.w, window.h)
+            draw(state, mut ui)
+            dirty = !window.present(ui.picture)
+        }
+        for event in window.wait(if dirty { 5 } else { 1000 }) {
+            match event {
+                .Resize { .. } => dirty = true,
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
+                .Leave => { ui.leave(); dirty = true }
+                .Press => { ui.press(); dirty = true }
+                .Release => {
+                    let clicked = ui.release()
+                    on(mut state, clicked)
+                    dirty = true
                 }
+                .Close => state.closed = true,
             }
         }
     }
-}
-
-priv fn appearance(s: State, look: adwaita.Look, mut v: ui.View<Msg>) {
-    adwaita.page(mut v, "appearance") { mut v =>
-        adwaita.group(mut v, look, "style", "Style", "") { mut v =>
-            adwaita.switch_row(mut v, look, "dark", "Dark Style", "For this window", s.dark, .Dark)
-        }
-        adwaita.group(mut v, look, "accent", "Accent Color", "") { mut v =>
-            adwaita.accent_picker(mut v, look, "dots", { a => Msg.Pick(a) })
-        }
-    }
-}
-
-priv fn widgets(s: State, look: adwaita.Look, mut v: ui.View<Msg>) {
-    adwaita.page(mut v, "widgets") { mut v =>
-        adwaita.group(mut v, look, "rows", "Rows", "Preference rows in a card") { mut v =>
-            adwaita.action_row(mut v, look, "action", "Action Row", "With a progress bar") { mut v =>
-                v.space()
-                adwaita.progress(mut v, look, "progress", 0.6, 120.0)
-            }
-            adwaita.switch_row(mut v, look, "switch", "Switch Row", "", s.sample_switch, .Wifi)
-            adwaita.button_row(mut v, look, "button", "Button Row", "Pressed ${s.presses} times", .Press)
-        }
-        adwaita.group(mut v, look, "buttons", "Buttons", "") { mut v =>
-            let st = v.style(ui.Style { bg: .Some(look.card_bg), pad: ui.Insets.xy(14.0, 12.0) })
-            v.row("styles", ui.Box { gap: 12.0, justify: .Center, style: st }) { mut v =>
-                adwaita.button(mut v, look, "regular", "Regular", .Regular, .Press)
-                adwaita.button(mut v, look, "suggested", "Suggested", .Suggested, .Press)
-                adwaita.button(mut v, look, "destructive", "Destructive", .Destructive, .Press)
-                adwaita.button(mut v, look, "flat", "Flat", .Flat, .Press)
-            }
-        }
-    }
-}
-
-priv fn about(look: adwaita.Look, mut v: ui.View<Msg>) {
-    adwaita.page(mut v, "about") { mut v =>
-        adwaita.group(mut v, look, "about", "Tuna on Blood", "A proof of concept") { mut v =>
-            adwaita.action_row(mut v, look, "toolkit", "Toolkit", "adwaita, on Blood's ui library") { mut _v => () }
-            adwaita.action_row(mut v, look, "compositor", "Compositor", "Window policy in Blood, over wlroots") { mut _v => () }
-        }
-    }
-}
-
-pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
-        .Show(page) => s.page = page
-        .Dark => s.dark = !s.dark
-        .Pick(a) => s.accent = a
-        .Wifi => s.sample_switch = !s.sample_switch
-        .Press => s.presses += 1
-        .Close => { s.closed = true; cmds.quit() }
-    }
-    move cmds
+    0
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { std.sys.Host, linux.Libc } {
         let args = std.os.args()
         let state = State {}
+        let shot = ""
         let i = 0u64
         while i < args.len() {
             if args[i] == "--light" { state.dark = false }
@@ -111,8 +145,24 @@ pub fn main() -> u8 {
                 i += 1
                 state.page = if args[i] == "widgets" { .Widgets } else if args[i] == "about" { .About } else { .Appearance }
             }
+            if args[i] == "--shot" && i + 1 < args.len() {
+                i += 1
+                shot = args[i].clone()
+            }
             i += 1
         }
-        ui.run("Settings", 860.0, 560.0, state, draw, on)
+        let .Some(ui) = adwaita.Ui.new(WIDTH, HEIGHT, adwaita.Look.new(state.dark, state.accent)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        if shot != "" {
+            draw(state, mut ui)
+            let written = try {
+                std.sys.Fs.write_atomic(shot, ui.picture.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            return if written { 0 } else { 11 }
+        }
+        serve(mut state, mut ui)
     }
 }

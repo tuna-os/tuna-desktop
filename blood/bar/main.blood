@@ -1,16 +1,18 @@
 /// A 32-point top bar: Activities on the left, the clock in the middle, the battery on the right.
+///
+/// `tuna-blood-bar [--shot FILE.ppm]`
 namespace bar
 
-extern service Battery {
-    fn percent() -> i32 = "tbb_battery"
-}
-
-@derive(Copy, Eq) pub enum Msg { Activities, Tick }
+const HEIGHT: i32 = 32
+const WIDTH: i32 = 1280
+/// How often the battery is asked for, in seconds.
+const BATTERY_EVERY: u64 = 10
 
 pub struct Bar {
-    clock: str
-    battery: i32
-    overview: bool
+    pub clock: str
+    /// Percent, or -1 for no battery.
+    pub battery: i32
+    pub overview: bool = false
 }
 
 /// `HH:MM` from a civil time.
@@ -25,62 +27,136 @@ priv fn now_text() -> str needs { std.sys.Clock } {
     clock_text(local.time.hour.to_u64(), local.time.minute.to_u64())
 }
 
+/// The percentage in a reply to `Properties.Get`, which is a variant holding a double.
+priv fn percent_in(reply: dbus.Message) -> i32 {
+    if reply.body.len() == 0 { return -1 }
+    match reply.body[0] {
+        .Variant(inner) => match inner.view() {
+            .Double(d) => (d + 0.5).to_i32(),
+            _ => -1,
+        },
+        _ => -1,
+    }
+}
+
+/// UPower's battery on the system bus, or -1.
+priv fn battery() -> i32 needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let address = std.sys.Env.var("DBUS_SYSTEM_BUS_ADDRESS") ?? "unix:path=/run/dbus/system_bus_socket"
+    try {
+        let bus = dbus.Connection.open(address)?
+        let arguments: Vec<dbus.Value> = Vec.new()
+        arguments.push(.Str("org.freedesktop.UPower.Device"))
+        arguments.push(.Str("Percentage"))
+        let ask = dbus.Message.call("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.DBus.Properties", "Get", move arguments)
+        let percent = try {
+            percent_in(bus.call(move ask)?)
+        } catch {
+            std.sys.IoError { .. } => -1,
+            dbus.Bad { .. } => -1,
+        }
+        bus.close()
+        percent
+    } catch {
+        std.sys.IoError { .. } => -1,
+        dbus.Bad { .. } => -1,
+    }
+}
+
 /// Tells the compositor to show or hide the overview, over its control socket.
-priv fn toggle_overview() needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+priv fn toggle_overview() needs { linux.Libc, std.sys.Env } {
     let path = std.sys.Env.var("TUNA_BLOOD_SOCK") ?? ""
     if path == "" { return }
-    let fd = std.sys.Unix.connect(path) catch { _ => { return } }
-    std.sys.Net.send(fd, std.bytes.of_str("1").view_of()) catch { _ => () }
-    std.sys.Net.close(move fd) catch { _ => () }
+    let fd = linux.connect(path)
+    if fd < 0 { return }
+    let _ = linux.send(fd, std.bytes.of_str("1").view_of())
+    linux.close(fd)
 }
 
-priv fn draw(s: Bar, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let back = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.xy(8.0, 2.0) })
-    v.row("bar", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .SpaceBetween, style: back }) { mut v =>
-        ui.kit.button(mut v, "activities", "Activities", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Activities)
-        v.text("clock", s.clock, ui.StyleId.none())
-        let level = if s.battery < 0 { "no battery" } else { "battery ${s.battery}%" }
-        v.text("battery", level, ui.StyleId.none())
+pub fn draw(s: Bar, mut ui: adwaita.Ui) {
+    let look = adwaita.Look.new(true, .Blue)
+    let ground = canvas.rgb(0x131315)
+    ui.begin(look, ground)
+    let w = ui.picture.w
+    let button = adwaita.Area { x: 4, y: 2, w: ui.text_width("Activities", adwaita.BODY, true) + 24, h: HEIGHT - 4 }
+    let fill = ui.state_colour("activities", ground, canvas.mix(ground, look.ink, 10), canvas.mix(ground, look.ink, 20))
+    ui.picture.round_rect(button.x, button.y, button.w, button.h, 14, fill)
+    ui.text_centred("Activities", button, adwaita.BODY, true, look.fg)
+    ui.hit("activities", button)
+    ui.text_centred(s.clock, adwaita.Area { x: 0, y: 0, w, h: HEIGHT }, adwaita.BODY, true, look.fg)
+    let level = if s.battery < 0 { "no battery" } else { "battery ${s.battery}%" }
+    ui.text(level, w - 12 - ui.text_width(level, adwaita.BODY, false), HEIGHT / 2, adwaita.BODY, false, look.fg)
+}
+
+/// Keeps the panel up until the compositor closes it.
+priv fn serve(mut s: Bar, mut ui: adwaita.Ui) -> u8 needs { linux.Libc, std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let panel = client.Client.open(.Panel { layer: 2, anchor: 13, zone: HEIGHT, name: "tuna-bar" }, WIDTH, HEIGHT)
+    if panel.failed != "" {
+        std.sys.Stdio.eprintln(panel.failed)
+        return 2
     }
-}
-
-/// Reads the clock and battery once a second, and asks for the overview on Activities.
-priv fn update(mut s: Bar, msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Clock, Battery } {
-    match msg {
-        .Activities => {
-            s.overview = !s.overview
-            toggle_overview()
+    let dirty = true
+    let asked: u64 = 0
+    let closed = false
+    while !closed && panel.failed == "" {
+        let clock = now_text()
+        if clock != s.clock {
+            s.clock = clock
+            dirty = true
         }
-        .Tick => {
-            s.clock = now_text()
-            s.battery = Battery.percent()
-            cmds.after(std.time.seconds(1), Msg.Tick)
+        let now = linux.millis()
+        if asked == 0 || now - asked >= BATTERY_EVERY * 1000 {
+            asked = now
+            let level = battery()
+            if level != s.battery {
+                s.battery = level
+                dirty = true
+            }
+        }
+        if dirty {
+            ui.resize(panel.w, panel.h)
+            draw(s, mut ui)
+            dirty = !panel.present(ui.picture)
+        }
+        for event in panel.wait(if dirty { 5 } else { 1000 }) {
+            match event {
+                .Resize { .. } => dirty = true,
+                .Motion { x, y } => { if ui.motion(x, y) { dirty = true } }
+                .Leave => { ui.leave(); dirty = true }
+                .Press => { ui.press(); dirty = true }
+                .Release => {
+                    if ui.release() == "activities" {
+                        s.overview = !s.overview
+                        toggle_overview()
+                    }
+                    dirty = true
+                }
+                .Close => closed = true,
+            }
         }
     }
-}
-
-/// Only used to start the once-a-second timer before the loop begins.
-impl ui.App<Msg> for Bar {
-    fn draw(s: Bar, mut v: ui.View<Msg>) { draw(s, mut v) }
-    fn on(mut _s: Bar, _msg: Msg, mut cmds: ui.Cmds<Msg>) { cmds.after(std.time.millis(1), Msg.Tick) }
+    0
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Battery, ui.WindowHost, ui.WaylandHost } {
-        let sh = ui.Window.open_layer(1280.0, 32.0, "Top Bar", .Dark, .FloatingPanel {}, ui.WaylandOptions {
-            top: .Some(0), left: .Some(0), right: .Some(0)
-            exclusive_zone: 32, keyboard: .None
-        })
-        if !sh.is_open() { return 2 }
-        defer sh.close()
-        let scene = ui.Scene.new<Msg>(1280.0, 32.0)
-        let state = Bar { clock: "--:--", battery: -1, overview: false }
-        ui.dispatch(mut scene, mut state, Msg.Tick)
-        sh.run_with(mut scene, mut state, 16, { s, mut v => draw(s, mut v) }, { mut s, move msg, move cmds =>
-            update(mut s, msg, mut cmds)
-            move cmds
-        })
-        0
+    provide { std.sys.Host, linux.Libc } {
+        let args = std.os.args()
+        let shot = ""
+        for i in 0..args.len() { if args[i] == "--shot" && i + 1 < args.len() { shot = args[i + 1].clone() } }
+        let .Some(ui) = adwaita.Ui.new(WIDTH, HEIGHT, adwaita.Look.new(true, .Blue)) else {
+            std.sys.Stdio.eprintln("no system font")
+            return 3
+        }
+        let state = Bar { clock: "--:--", battery: -1 }
+        if shot != "" {
+            state.clock = now_text()
+            state.battery = battery()
+            draw(state, mut ui)
+            let written = try {
+                std.sys.Fs.write_atomic(shot, ui.picture.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            return if written { 0 } else { 11 }
+        }
+        serve(mut state, mut ui)
     }
 }

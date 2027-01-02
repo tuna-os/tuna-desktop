@@ -1,16 +1,13 @@
-/// The top bar: Blood's ui library on a layer-shell surface.
+/// The top bar: a layer-shell panel drawn with the Blood toolkit, its battery read over the
+/// Blood D-Bus library. No C.
 Package {
     name: "bar"
     entry: "bar.main"
     deps: [
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "adwaita" }
+        Dep { name: "canvas" }
+        Dep { name: "client", allow_ffi: true }
+        Dep { name: "dbus" }
+        Dep { name: "linux", allow_ffi: true }
     ]
-    ffi: .Some { value: Ffi {
-        symbols: ["tbb_*"]
-        common: Link {
-            c_sources: ["c/battery.c"]
-            c_flags: ["-std=gnu11", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include", "-Wall"]
-            libs: ["dbus-1"]
-        }
-    } }
 }

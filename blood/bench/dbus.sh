@@ -11,15 +11,15 @@ clock() { local a b; a=$(date +%s%N); "$@" >/dev/null 2>&1; b=$(date +%s%N); ech
 median() { sort -n | sed -n "$(( (RUNS + 1) / 2 ))p"; }
 
 (cd bench/rust && cargo fetch -q && cargo clean -q)
-echo "build_ms blood_clean $(clock blood build dbus.main --release --db "$db" -o out/bench-dbus)"
+echo "build_ms blood_clean $(clock blood build dbusctl.main --release --db "$db" -o out/bench-dbus)"
 echo "build_ms zbus_clean $(clock cargo build --release --manifest-path bench/rust/Cargo.toml --bin dbus-bench)"
-cp dbus/main.blood "$db/main.blood"; cp bench/rust/src/bin/dbus-bench.rs "$db/dbus-bench.rs"
-sed -i 's/hello from Blood"))/hello from Blood!"))/' dbus/main.blood
+cp dbusctl/main.blood "$db/main.blood"; cp bench/rust/src/bin/dbus-bench.rs "$db/dbus-bench.rs"
+sed -i 's/hello from Blood"))/hello from Blood!"))/' dbusctl/main.blood
 sed -i 's/hello from Blood",)/hello from Blood!",)/' bench/rust/src/bin/dbus-bench.rs
-echo "build_ms blood_edit $(clock blood build dbus.main --release --db "$db" -o out/bench-dbus)"
+echo "build_ms blood_edit $(clock blood build dbusctl.main --release --db "$db" -o out/bench-dbus)"
 echo "build_ms zbus_edit $(clock cargo build --release --manifest-path bench/rust/Cargo.toml --bin dbus-bench)"
-cp "$db/main.blood" dbus/main.blood; cp "$db/dbus-bench.rs" bench/rust/src/bin/dbus-bench.rs
-blood build dbus.main --release --db "$db" -o out/bench-dbus >/dev/null 2>&1
+cp "$db/main.blood" dbusctl/main.blood; cp "$db/dbus-bench.rs" bench/rust/src/bin/dbus-bench.rs
+blood build dbusctl.main --release --db "$db" -o out/bench-dbus >/dev/null 2>&1
 cargo build -q --release --manifest-path bench/rust/Cargo.toml --bin dbus-bench
 cp bench/rust/target/release/dbus-bench out/bench-zbus
 strip out/bench-dbus

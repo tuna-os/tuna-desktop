@@ -1,0 +1,186 @@
+/// A TrueType file: the tables needed to find a character's glyph, its outline and its width.
+namespace font
+
+pub struct Font {
+    data: Vec<u8>
+    units: u32
+    long_loca: bool
+    glyphs: u32
+    metrics: u32
+    ascender: i32
+    descender: i32
+    cmap: u64
+    loca: u64
+    glyf: u64
+    hmtx: u64
+    /// Glyphs already drawn, by glyph and size.
+    cache: Vec<Bitmap>
+}
+
+/// Why a font could not be used.
+@derive(Eq, Show)
+pub struct BadFont { why: str }
+
+/// Big endian reads. Past the end reads as zero, so a short file fails a check, not the program.
+fn u8_at(d: [u8], at: u64) -> u32 { if at < d.len() { d[at].to_u32() } else { 0 } }
+fn u16_at(d: [u8], at: u64) -> u32 { (u8_at(d, at) << 8) | u8_at(d, at + 1) }
+fn u32_at(d: [u8], at: u64) -> u32 { (u16_at(d, at) << 16) | u16_at(d, at + 2) }
+
+fn i16_at(d: [u8], at: u64) -> i32 {
+    let x = u16_at(d, at).cast_signed()
+    if x >= 0x8000 { x - 0x10000 } else { x }
+}
+
+priv fn table(d: [u8], name: str) -> u64 {
+    let tag = std.bytes.of_str(name)
+    let count = u16_at(d, 4).to_u64()
+    for i in 0..count {
+        let at = 12 + i * 16
+        let same = at + 4 <= d.len() && d[at] == tag[0] && d[at + 1] == tag[1] && d[at + 2] == tag[2] && d[at + 3] == tag[3]
+        if same { return u32_at(d, at + 8).to_u64() }
+    }
+    0
+}
+
+/// The character map to use: Unicode, preferring the one that reaches past 16 bits.
+priv fn unicode_map(d: [u8], cmap: u64) -> u64 {
+    let best: u64 = 0
+    let count = u16_at(d, cmap + 2).to_u64()
+    for i in 0..count {
+        let at = cmap + 4 + i * 8
+        let platform = u16_at(d, at)
+        let encoding = u16_at(d, at + 2)
+        if !(platform == 0 || (platform == 3 && (encoding == 1 || encoding == 10))) { continue }
+        let sub = cmap + u32_at(d, at + 4).to_u64()
+        let format = u16_at(d, sub)
+        if format == 12 { return sub }
+        if format == 4 { best = sub }
+    }
+    best
+}
+
+/// Reads a font with TrueType outlines (`glyf`). OpenType fonts with CFF outlines are refused.
+pub fn Font.parse(move data: Vec<u8>) -> Font fails { BadFont } {
+    let d = data.view_of()
+    let version = u32_at(d, 0)
+    if version != 0x00010000 && version != 0x74727565 { fail BadFont { why: "not a TrueType font" } }
+    let head = table(d, "head")
+    let maxp = table(d, "maxp")
+    let hhea = table(d, "hhea")
+    let cmap = table(d, "cmap")
+    let loca = table(d, "loca")
+    let glyf = table(d, "glyf")
+    let hmtx = table(d, "hmtx")
+    if head == 0 || maxp == 0 || hhea == 0 || cmap == 0 || loca == 0 || glyf == 0 || hmtx == 0 {
+        fail BadFont { why: "a table is missing" }
+    }
+    let units = u16_at(d, head + 18)
+    let map = unicode_map(d, cmap)
+    if units == 0 || map == 0 { fail BadFont { why: "no size or no Unicode map" } }
+    let long_loca = u16_at(d, head + 50) != 0
+    let glyphs = u16_at(d, maxp + 4)
+    let metrics = u16_at(d, hhea + 34)
+    let ascender = i16_at(d, hhea + 4)
+    let descender = i16_at(d, hhea + 6)
+    Font { data, units, long_loca, glyphs, metrics, ascender, descender, cmap: map, loca, glyf, hmtx, cache: Vec.new() }
+}
+
+/// Loads the font at `path`.
+pub fn Font.load(path: str) -> Font needs { std.sys.Fs } fails { std.sys.IoError, BadFont } {
+    let data = std.sys.Fs.read(path)?
+    Font.parse(move data)?
+}
+
+/// The usual places of a sans font with TrueType outlines, bold or not.
+pub fn system_paths(bold: bool) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let weight = if bold { "-Bold" } else { "" }
+    let regular = if bold { "Bold" } else { "Regular" }
+    out.push("/usr/share/fonts/truetype/dejavu/DejaVuSans$weight.ttf")
+    out.push("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans$weight.ttf")
+    out.push("/usr/share/fonts/TTF/DejaVuSans$weight.ttf")
+    out.push("/usr/share/fonts/truetype/liberation/LiberationSans-$regular.ttf")
+    out.push("/usr/share/fonts/liberation-sans/LiberationSans-$regular.ttf")
+    out.push("/usr/share/fonts/truetype/noto/NotoSans-$regular.ttf")
+    out
+}
+
+/// The first system font that loads.
+pub fn Font.system(bold: bool) -> Option<Font> needs { std.sys.Fs } {
+    for path in system_paths(bold) {
+        let found = try {
+            Option<Font>.Some(Font.load(path)?)
+        } catch {
+            std.sys.IoError { .. } => Option<Font>.None,
+            BadFont { .. } => Option<Font>.None,
+        }
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+
+/// The glyph of the scalar `c`; 0, the missing-glyph box, when the font has none.
+pub fn Font.glyph_of(f: Font, c: u32) -> u32 {
+    let d = f.data.view_of()
+    let at = f.cmap
+    if u16_at(d, at) == 12 {
+        let groups = u32_at(d, at + 12).to_u64()
+        for g in 0..groups {
+            let entry = at + 16 + g * 12
+            if c < u32_at(d, entry) { return 0 }
+            if c <= u32_at(d, entry + 4) { return u32_at(d, entry + 8) + (c - u32_at(d, entry)) }
+        }
+        return 0
+    }
+    if c > 0xffff { return 0 }
+    let segments = (u16_at(d, at + 6) / 2).to_u64()
+    let ends = at + 14
+    let starts = ends + segments * 2 + 2
+    let deltas = starts + segments * 2
+    let offsets = deltas + segments * 2
+    for s in 0..segments {
+        if c > u16_at(d, ends + s * 2) { continue }
+        let start = u16_at(d, starts + s * 2)
+        if c < start { return 0 }
+        let delta = u16_at(d, deltas + s * 2)
+        let range = u16_at(d, offsets + s * 2)
+        if range == 0 { return (c + delta) & 0xffff }
+        let glyph = u16_at(d, offsets + s * 2 + range.to_u64() + (c - start).to_u64() * 2)
+        return if glyph == 0 { 0 } else { (glyph + delta) & 0xffff }
+    }
+    0
+}
+
+/// The pixels one font unit takes when a line of text is `size` pixels.
+pub fn Font.scale(f: Font, size: f32) -> f32 { size / f.units.to_f32() }
+
+pub fn Font.advance(f: Font, glyph: u32, size: f32) -> f32 {
+    if f.metrics == 0 { return 0.0 }
+    let n = if glyph < f.metrics { glyph } else { f.metrics - 1 }
+    u16_at(f.data.view_of(), f.hmtx + n.to_u64() * 4).to_f32() * f.scale(size)
+}
+
+/// How wide `text` is at `size` pixels, with no kerning.
+pub fn Font.width(f: Font, text: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    for c: u32 in text.chars() { w += f.advance(f.glyph_of(c), size) }
+    w
+}
+
+/// How far below the middle of a line the baseline sits, so that text looks centred.
+pub fn Font.centre_to_baseline(f: Font, size: f32) -> f32 {
+    (f.ascender + f.descender).to_f32() * 0.5 * f.scale(size)
+}
+
+/// Where a glyph's outline starts in the file, and its length.
+fn Font.outline_at(f: Font, glyph: u32) -> (u64, u64) {
+    if glyph >= f.glyphs { return (0, 0) }
+    let d = f.data.view_of()
+    let g = glyph.to_u64()
+    let (from, to): (u32, u32) = if f.long_loca {
+        (u32_at(d, f.loca + g * 4), u32_at(d, f.loca + g * 4 + 4))
+    } else {
+        (u16_at(d, f.loca + g * 2) * 2, u16_at(d, f.loca + g * 2 + 2) * 2)
+    }
+    if to <= from { (0, 0) } else { (f.glyf + from.to_u64(), (to - from).to_u64()) }
+}

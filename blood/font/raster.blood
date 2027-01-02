@@ -1,0 +1,139 @@
+/// Filling outlines with anti-aliasing, by adding up each line's signed area per pixel (the
+/// method of Raph Levien's font-rs), and drawing a run of text with the results.
+namespace font
+
+/// One glyph at one size: how much of each pixel it covers, and where that sits from the pen.
+pub struct Bitmap {
+    key: u64
+    w: i32
+    h: i32
+    left: i32
+    top: i32
+    cover: Vec<u8>
+}
+
+/// Adds one line's share of area to the pixels it crosses. Every point is inside the bitmap.
+fn add_line(mut area: Vec<f32>, w: u64, h: u64, line: Line) {
+    if line.y0 == line.y1 { return }
+    let down = line.y0 < line.y1
+    let dir: f32 = if down { 1.0 } else { -1.0 }
+    let x0 = if down { line.x0 } else { line.x1 }
+    let y0 = if down { line.y0 } else { line.y1 }
+    let x1 = if down { line.x1 } else { line.x0 }
+    let y1 = if down { line.y1 } else { line.y0 }
+    let slope = (x1 - x0) / (y1 - y0)
+    let x = x0
+    let first = y0.floor().to_u64()
+    let bottom = y1.ceil().to_u64()
+    let past = if bottom < h { bottom } else { h }
+    for row in first..past {
+        let dy = (row + 1).to_f32().min(y1) - row.to_f32().max(y0)
+        let next = x + slope * dy
+        let share = dy * dir
+        let lo = x.min(next).max(0.0)
+        let hi = x.max(next).max(0.0)
+        let lo_floor = lo.floor()
+        let lo_at = lo_floor.to_u64()
+        let hi_ceil = hi.ceil()
+        let hi_at = hi_ceil.to_u64()
+        let start = row * w + lo_at
+        if start + 1 >= area.len() { break }
+        if hi_at <= lo_at + 1 {
+            let mid = 0.5 * (x + next) - lo_floor
+            area[start] += share - share * mid
+            area[start + 1] += share * mid
+        } else if row * w + hi_at < area.len() {
+            let s = 1.0 / (hi - lo)
+            let lo_frac = lo - lo_floor
+            let head = 0.5 * s * (1.0 - lo_frac) * (1.0 - lo_frac)
+            let hi_frac = hi - hi_ceil + 1.0
+            let tail = 0.5 * s * hi_frac * hi_frac
+            area[start] += share * head
+            if hi_at == lo_at + 2 {
+                area[start + 1] += share * (1.0 - head - tail)
+            } else {
+                let second = s * (1.5 - lo_frac)
+                area[start + 1] += share * (second - head)
+                for at in lo_at + 2..hi_at - 1 { area[row * w + at] += share * s }
+                let last = second + (hi_at - lo_at - 3).to_f32() * s
+                area[row * w + hi_at - 1] += share * (1.0 - last - tail)
+            }
+            area[row * w + hi_at] += share * tail
+        }
+        x = next
+    }
+}
+
+/// Draws `glyph` at `size` pixels, with the pen at (0, 0) on the baseline.
+fn Font.rasterize(f: Font, glyph: u32, size: f32, key: u64) -> Bitmap {
+    let lines: Vec<Line> = Vec.new()
+    f.lines(mut lines, glyph, Map { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }, 0)
+    let empty = Bitmap { key, w: 0, h: 0, left: 0, top: 0, cover: Vec.new() }
+    if lines.len() == 0 { return empty }
+    let scale = f.scale(size)
+    // Font units go up; pixels go down.
+    let xmin: f32 = 1000000.0
+    let xmax: f32 = -1000000.0
+    let ymin: f32 = 1000000.0
+    let ymax: f32 = -1000000.0
+    for i in 0..lines.len() {
+        let l = lines[i]
+        let scaled = Line { x0: l.x0 * scale, y0: -l.y0 * scale, x1: l.x1 * scale, y1: -l.y1 * scale }
+        lines[i] = scaled
+        xmin = xmin.min(scaled.x0).min(scaled.x1)
+        xmax = xmax.max(scaled.x0).max(scaled.x1)
+        ymin = ymin.min(scaled.y0).min(scaled.y1)
+        ymax = ymax.max(scaled.y0).max(scaled.y1)
+    }
+    let left = xmin.floor()
+    let top = ymin.floor()
+    let w = (xmax.ceil() - left).to_i32() + 2
+    let h = (ymax.ceil() - top).to_i32() + 1
+    if w <= 0 || h <= 0 || w > 1024 || h > 1024 { return empty }
+    let width = w.cast_unsigned().to_u64()
+    let height = h.cast_unsigned().to_u64()
+    let area: Vec<f32> = Vec.new()
+    for _ in 0..width * height + 2 { area.push(0.0) }
+    for l in lines {
+        add_line(mut area, width, height, Line { x0: l.x0 - left, y0: l.y0 - top, x1: l.x1 - left, y1: l.y1 - top })
+    }
+    let cover: Vec<u8> = Vec.new()
+    let total: f32 = 0.0
+    for at in 0..width * height {
+        total += area[at]
+        let a = total.abs().min(1.0)
+        cover.push((a * 255.0 + 0.5).to_u8())
+    }
+    Bitmap { key, w, h, left: left.to_i32(), top: top.to_i32(), cover }
+}
+
+/// The cached bitmap of `glyph` at `size`, drawing it first if needed. Sizes are kept to a
+/// quarter pixel.
+fn Font.bitmap(mut f: Font, glyph: u32, size: f32) -> u64 {
+    let quarters = (size * 4.0 + 0.5).to_u32()
+    let key = (quarters.to_u64() << 32) | glyph.to_u64()
+    for i in 0..f.cache.len() { if f.cache[i].key == key { return i } }
+    let drawn = f.rasterize(glyph, quarters.to_f32() / 4.0, key)
+    f.cache.push(drawn)
+    f.cache.len() - 1
+}
+
+/// Draws `text` onto `image` with its baseline starting at (x, baseline). Returns the width.
+pub fn Font.draw(mut f: Font, mut image: canvas.Image, text: str, x: f32, baseline: i32, size: f32, colour: u32) -> f32 {
+    let pen = x
+    for c: u32 in text.chars() {
+        let glyph = f.glyph_of(c)
+        let at = f.bitmap(glyph, size)
+        let origin = (pen + 0.5).floor().to_i32() + f.cache[at].left
+        let top = baseline + f.cache[at].top
+        let w = f.cache[at].w
+        for row in 0..f.cache[at].h.cast_unsigned() {
+            for col in 0..w.cast_unsigned() {
+                let a = f.cache[at].cover[(row * w.cast_unsigned() + col).to_u64()]
+                if a != 0 { image.cover(origin + col.cast_signed(), top + row.cast_signed(), a.to_u32(), colour) }
+            }
+        }
+        pen += f.advance(glyph, size)
+    }
+    pen - x
+}

@@ -1,0 +1,8 @@
+/// A command line for the Blood D-Bus library: serve the example object, call it, time it.
+Package {
+    name: "dbusctl"
+    entry: "dbusctl.main"
+    deps: [
+        Dep { name: "dbus" }
+    ]
+}

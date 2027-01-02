@@ -4,12 +4,8 @@ Package {
     entry: "wayland.main"
     deps: [
         Dep { name: "policy" }
+        Dep { name: "linux", allow_ffi: true }
+        Dep { name: "wire" }
+        Dep { name: "canvas" }
     ]
-    // The libc calls sys.blood declares. There is no C source.
-    ffi: .Some { value: Ffi {
-        symbols: [
-            "accept4", "bind", "close", "connect", "ftruncate", "listen", "lseek", "memfd_create",
-            "memset", "poll", "pread", "pwrite", "recvmsg", "send", "socket", "system", "unlink",
-        ]
-    } }
 }

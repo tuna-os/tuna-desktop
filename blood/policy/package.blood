@@ -1,4 +1,4 @@
-/// Window policy shared by the compositors: where windows go, focus and keys.
+/// Window policy for the server: where windows go, focus and keys.
 Package {
     name: "policy"
 }

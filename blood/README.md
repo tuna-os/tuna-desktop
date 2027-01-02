@@ -1,53 +1,57 @@
 # Tuna on Blood: proof of concept
 
-A compositor and a top bar written in [Blood](https://github.com/anomalyco/blood) 0.0.28
-(also builds on 0.0.30 unchanged). It is an experiment under
-[RFC 0002](../docs/rfc/0002-tuna-on-blood.md) and goes further than the RFC, which keeps the
-compositor in Rust. The Cargo build, CI and images do not use anything here.
+A Wayland server, a top bar and a settings app written in
+[Blood](https://github.com/anomalyco/blood) 0.0.28 (the tests also pass on 0.0.30). There is no C
+source here and no C library beyond the system's libc, which Blood programs link. It is an
+experiment under [RFC 0002](../docs/rfc/0002-tuna-on-blood.md) and goes further than the RFC,
+which keeps the compositor in Rust. The Cargo build, CI and images do not use anything here.
 
-- `policy/` window policy in Blood, tested without a display and used by both compositors.
-- `compositor/` that policy over wlroots 0.17 through `c/glue.c`.
-- `wayland/` the start of a Smithay replacement: a Wayland server in Blood (wire format, registry,
-  shared memory, surfaces, subsurfaces, xdg-shell, layer-shell, software compositing) with no wlroots or
-  libwayland. `c/sys.c` holds the system calls. Its output exists only in memory: there is no input,
-  real display, keyboard or GPU rendering yet. A control socket moves and clicks a stand-in
-  pointer. The Blood bar runs on it, and `run-server.sh` clicks Activities there.
-- `bar/` a layer-shell top bar with Blood's `ui` library. `c/battery.c` reads UPower over D-Bus.
-- The bar's Activities button talks to the compositor over a Unix socket.
-- `adwaita/` an Adwaita-looking toolkit on Blood's `ui` library, after
+The server shows windows on an output that exists only in memory. It cannot drive a real display,
+keyboard or mouse, so this is not something to log in to. The bar and settings app also run on
+Sway.
+
+- `wayland/` the start of a Smithay replacement: registry, shared memory, surfaces, subsurfaces,
+  xdg-shell, layer-shell and software compositing. A control socket moves and clicks a stand-in
+  pointer.
+- `client/` a Wayland client for one window or panel, with a pointer.
+- `wire/` the Wayland message format, shared by both.
+- `linux/` the libc calls both need: sockets that pass descriptors, shared memory, `poll`.
+- `canvas/` pictures in memory: blending and anti-aliased rounded shapes.
+- `font/` TrueType outlines read and rasterized. No shaping, kerning or hinting.
+- `policy/` window policy, tested without a display.
+- `adwaita/` an Adwaita-looking toolkit after
   [rune-adwaita](https://github.com/hanthor/rune-adwaita): colours and accents, header bar,
   preference page and group, action, button and switch rows, buttons, progress bar, sidebar.
-- `dbus/` D-Bus in Blood with no C: signatures, wire format, authentication, a client, and a service
-  with introspection and read-only properties. Checked against dbus-daemon, `gdbus` and `busctl`.
-  No abstract sockets, descriptor passing or concurrent calls.
-- `varlink/` Varlink in Blood with no C: the interface language, framing, a client and a service that
-  checks calls against its definition. Checked against systemd's `varlinkctl`. The service takes
-  one client at a time.
-- `settings/` a small app built on it: dark style and accent colour, a widget page and an about page.
-  Its settings change only its own window.
-
-Keys: Super+Return terminal (foot), Super+Q close, Super+O overview, Alt+Tab switch, Super+E quit.
+- `bar/` a layer-shell top bar. It reads the battery from UPower with `dbus/`, and its Activities
+  button talks to the server over a Unix socket.
+- `settings/` a small app on the toolkit: dark style and accent colour, a widget page and an about
+  page. Its settings change only its own window.
+- `dbus/`, `dbusctl/` D-Bus: signatures, wire format, authentication, a client, a service with
+  introspection and read-only properties, and a command line. Checked against dbus-daemon,
+  `gdbus` and `busctl`. No abstract sockets, descriptor passing or concurrent calls.
+- `varlink/` Varlink: the interface language, framing, a client and a service that checks calls
+  against its definition. Checked against systemd's `varlinkctl`. One client at a time.
+- `bench/` D-Bus and Varlink beside the Rust libraries, and sizes beside Tuna Desktop.
 
 ## Build and run (Ubuntu 24.04)
 
-Needs Blood, wgpu-native v29 in /usr/local, and: clang-19 libwlroots-dev libwayland-dev
-libxkbcommon-dev libdbus-1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers.
-For run.sh also: foot grim wlrctl dbus python3-dbusmock.
+Needs Blood and a system font with TrueType outlines (`fonts-dejavu-core` or
+`fonts-liberation`). For `run-server.sh` also: `foot dbus python3-dbusmock libglib2.0-bin`.
 
     blood pkg lock
     blood test
-    blood build compositor.main -o out/tuna-blood
-    blood build bar.main -o out/tuna-blood-bar
-    blood build settings.main -o out/tuna-blood-settings   # run inside the compositor
-    blood build wayland.main -o out/tuna-blood-server
-    out/tuna-blood-server --seconds 5 --shot out/shot.ppm foot
-    blood build dbus.main -o out/tuna-blood-dbus           # serve | call N | ping N
-    blood build varlink.main -o out/tuna-blood-varlink     # serve PATH | call PATH N
-    ./run.sh          # the wlroots compositor, headless: screenshots in shots/
-    ./run-server.sh   # the Blood Wayland server, headless
+    blood build wayland.main --release -o out/tuna-blood-server
+    blood build bar.main --release -o out/tuna-blood-bar
+    blood build settings.main --release -o out/tuna-blood-settings
+    blood build dbusctl.main --release -o out/tuna-blood-dbus   # serve | call N | ping N
+    blood build varlink.main --release -o out/tuna-blood-varlink   # serve PATH | call PATH N
+    ./run-server.sh   # bar, settings and a terminal on the server; a picture in shots/
+
+The bar and settings also take `--shot FILE.ppm` to draw without a compositor.
 
 ## Not done
 
-Screen reader support (Blood's ui has none on Linux), lock screen, popups, XWayland, real display
-and GPU, more than one monitor. In the toolkit: entry, combo, slider and expander rows, popovers,
-dialogs, icons, Adwaita Sans and collapsing the sidebar in a narrow window.
+Real display and GPU, keyboard, clipboard, popups, XWayland, more than one monitor, screen reader
+support and a lock screen. In the text: shaping, right-to-left, fallback fonts and CFF fonts
+(so not Adwaita Sans or Cantarell). In the toolkit: scrolling, entry, combo, slider and expander
+rows, popovers, dialogs and icons.

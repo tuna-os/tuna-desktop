@@ -1,0 +1,25 @@
+/// Reading a client's buffer out of its shared memory pool.
+namespace wayland
+
+/// Copies a buffer out, so it can be released to the client at once. `.None` when it does not
+/// fit the pool, or the pool's file is shorter than it claimed.
+priv fn read_buffer(fd: i32, pool_size: i32, offset: i32, w: i32, h: i32, stride: i32, opaque: bool) -> Option<canvas.Image> needs { linux.Libc } {
+    if offset < 0 || w <= 0 || h <= 0 || w > canvas.MAX_SIDE || h > canvas.MAX_SIDE { return .None }
+    if stride.to_i64() < w.to_i64() * 4 { return .None }
+    if offset.to_i64() + stride.to_i64() * h.to_i64() > pool_size.to_i64() { return .None }
+    let image = canvas.Image.new(w, h)
+    if stride == w * 4 {
+        if !linux.shm_read(fd, mut image.px.view_of_mut(), offset.to_i64()) { return .None }
+    } else {
+        let width = w.cast_unsigned().to_u64()
+        let row: Vec<u32> = Vec.new()
+        for _ in 0..width { row.push(0) }
+        for y in 0..h.cast_unsigned().to_u64() {
+            let from = offset.to_i64() + y.cast_signed() * stride.to_i64()
+            if !linux.shm_read(fd, mut row.view_of_mut(), from) { return .None }
+            for x in 0..width { image.px[y * width + x] = row[x] }
+        }
+    }
+    if opaque { image.make_opaque() }
+    .Some(image)
+}

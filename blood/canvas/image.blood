@@ -1,8 +1,8 @@
 /// A picture in memory, premultiplied ARGB as Wayland has it: a window's last committed
 /// contents, or the whole output. This is the drawing Smithay leaves to pixman.
-namespace wayland
+namespace canvas
 
-const MAX_SIDE: i32 = 16384
+pub const MAX_SIDE: i32 = 16384
 
 pub struct Image {
     w: i32 = 0

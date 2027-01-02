@@ -1,0 +1,29 @@
+/// The object `dbusctl` serves and the tests check: `org.tuna.Blood`.
+namespace dbus
+
+pub const NAME: str = "org.tuna.Blood"
+pub const PATH: str = "/org/tuna/Blood"
+
+pub fn example_tree() -> Tree {
+    let methods: Vec<Method> = Vec.new()
+    methods.push(Method { name: "Echo", input: "s", output: "s" })
+    methods.push(Method { name: "Add", input: "ii", output: "i" })
+    let properties: Vec<Property> = Vec.new()
+    properties.push(Property { name: "Version", value: Value.Str("0.1") })
+    let interfaces: Vec<Interface> = Vec.new()
+    interfaces.push(Interface { name: NAME, methods, properties })
+    let objects: Vec<Object> = Vec.new()
+    objects.push(Object { path: PATH, interfaces })
+    Tree { objects }
+}
+
+pub fn example_answer(m: Message) -> Answer {
+    let out: Vec<Value> = Vec.new()
+    if m.member == "Echo" { out.push(m.body[0].clone()) }
+    if m.member == "Add" {
+        if m.body[0] is Value.Int32(a) {
+            if m.body[1] is Value.Int32(b) { out.push(Value.Int32(a.wrapping_add(b))) }
+        }
+    }
+    Answer.Values(out)
+}

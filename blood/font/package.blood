@@ -1,0 +1,8 @@
+/// Reading TrueType fonts and drawing their text, in Blood: the part HarfBuzz and FreeType do
+/// for Blood's own ui library, without shaping or hinting.
+Package {
+    name: "font"
+    deps: [
+        Dep { name: "canvas" }
+    ]
+}

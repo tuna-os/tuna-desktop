@@ -1,0 +1,119 @@
+/// Colours and anti-aliased shapes. A colour is premultiplied ARGB, as pixels are.
+namespace canvas
+
+/// An opaque colour from `0xRRGGBB`.
+pub fn rgb(x: u32) -> u32 { 0xff000000 | x }
+
+/// `0xRRGGBB` at `alpha` in 0..=255, premultiplied.
+pub fn rgba(x: u32, alpha: u32) -> u32 {
+    let a = if alpha > 255 { 255 } else { alpha }
+    let r = (((x >> 16) & 255) * a + 127) / 255
+    let g = (((x >> 8) & 255) * a + 127) / 255
+    let b = ((x & 255) * a + 127) / 255
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+/// `over` percent of the way from opaque `under` to opaque `over_colour`.
+pub fn mix(under: u32, over_colour: u32, percent: u32) -> u32 {
+    let p = if percent > 100 { 100 } else { percent }
+    let out: u32 = 0xff000000
+    let shift: u32 = 0
+    while shift < 24 {
+        let c = (((under >> shift) & 255) * (100 - p) + ((over_colour >> shift) & 255) * p + 50) / 100
+        out |= c << shift
+        shift += 8
+    }
+    out
+}
+
+/// Blends `colour` onto one pixel, covering `coverage` of it (0..=255).
+pub fn Image.cover(mut i: Image, x: i32, y: i32, coverage: u32, colour: u32) {
+    if coverage == 0 || x < 0 || y < 0 || x >= i.w || y >= i.h { return }
+    let top = if coverage >= 255 { colour } else { scale(colour, coverage) }
+    let at = (y.to_i64() * i.w.to_i64() + x.to_i64()).cast_unsigned()
+    if top >> 24 == 255 { i.px[at] = top }
+    else if top != 0 { i.px[at] = over(top, i.px[at]) }
+}
+
+/// `x` as a loop bound: nothing to do when it is negative.
+priv fn positive(x: i32) -> u32 { if x > 0 { x.cast_unsigned() } else { 0 } }
+
+priv fn scale(colour: u32, by: u32) -> u32 {
+    let out: u32 = 0
+    let shift: u32 = 0
+    while shift < 32 {
+        out |= ((((colour >> shift) & 255) * by + 127) / 255) << shift
+        shift += 8
+    }
+    out
+}
+
+/// A rectangle of `colour`, blended when it is not opaque.
+pub fn Image.rect(mut i: Image, x: i32, y: i32, w: i32, h: i32, colour: u32) {
+    if colour >> 24 == 255 {
+        i.fill(x, y, w, h, colour)
+        return
+    }
+    for row in 0..positive(h) {
+        for col in 0..positive(w) {
+            i.cover(x + col.cast_signed(), y + row.cast_signed(), 255, colour)
+        }
+    }
+}
+
+/// How much of the pixel at (x, y) lies inside a rounded rectangle, 0..=255. Pixels are sampled
+/// at their middle, and the edge is softened over one pixel.
+priv fn inside(x: i32, y: i32, left: i32, top: i32, w: i32, h: i32, radius: i32) -> u32 {
+    let px = x - left
+    let py = y - top
+    if px < 0 || py < 0 || px >= w || py >= h { return 0 }
+    // The distance into a corner's square, zero away from the corners.
+    let dx = if px < radius { radius - px } else if px >= w - radius { px - (w - radius) + 1 } else { 0 }
+    let dy = if py < radius { radius - py } else if py >= h - radius { py - (h - radius) + 1 } else { 0 }
+    if dx == 0 || dy == 0 { return 255 }
+    let fx = dx.to_f32() - 0.5
+    let fy = dy.to_f32() - 0.5
+    let cover = radius.to_f32() + 0.5 - (fx * fx + fy * fy).sqrt()
+    if cover >= 1.0 { 255 } else if cover <= 0.0 { 0 } else { (cover * 255.0).to_u32() }
+}
+
+priv fn capped(radius: i32, w: i32, h: i32) -> i32 {
+    let limit = (if w < h { w } else { h }) / 2
+    if radius > limit { limit } else if radius < 0 { 0 } else { radius }
+}
+
+/// A rectangle with rounded corners. A radius of half the height or more makes a capsule.
+pub fn Image.round_rect(mut i: Image, x: i32, y: i32, w: i32, h: i32, radius: i32, colour: u32) {
+    let r = capped(radius, w, h)
+    if r == 0 {
+        i.rect(x, y, w, h, colour)
+        return
+    }
+    // The middle is a plain rectangle; only the two bands with corners need coverage.
+    i.rect(x, y + r, w, h - 2 * r, colour)
+    for band in 0..2u32 {
+        let from = if band == 0 { y } else { y + h - r }
+        for row in 0..r.cast_unsigned() {
+            let py = from + row.cast_signed()
+            for col in 0..w.cast_unsigned() {
+                let px = x + col.cast_signed()
+                i.cover(px, py, inside(px, py, x, y, w, h, r), colour)
+            }
+        }
+    }
+}
+
+/// The outline of a rounded rectangle, `width` pixels thick, drawn inside it.
+pub fn Image.ring(mut i: Image, x: i32, y: i32, w: i32, h: i32, radius: i32, width: i32, colour: u32) {
+    let r = capped(radius, w, h)
+    let inner = capped(r - width, w - 2 * width, h - 2 * width)
+    for row in 0..positive(h) {
+        let py = y + row.cast_signed()
+        for col in 0..positive(w) {
+            let px = x + col.cast_signed()
+            let outer = inside(px, py, x, y, w, h, r)
+            let hole = inside(px, py, x + width, y + width, w - 2 * width, h - 2 * width, inner)
+            i.cover(px, py, if outer > hole { outer - hole } else { 0 }, colour)
+        }
+    }
+}

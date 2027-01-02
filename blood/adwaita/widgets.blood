@@ -1,221 +1,181 @@
 /// Header bar, preference page and group, rows, buttons and the switch.
 namespace adwaita
 
-/// A style for one line of text.
-pub fn text_style<Msg>(mut v: ui.View<Msg>, color: ui.Color, size: f32, face: u8) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+const ROW_HEIGHT: i32 = 54
+const ROW_PAD: i32 = 14
+/// A radius that makes any box as round as it can be.
+const ROUND: i32 = 10000
+
+/// A flat header bar with a centred title and a close button, named "close", at its end.
+pub fn Ui.header_bar(mut ui: Ui, x: i32, y: i32, w: i32, title: str) {
+    let look = ui.look
+    ui.text_centred(title, Area { x, y, w, h: HEADER_HEIGHT }, BODY, true, look.fg)
+    let close = Area { x: x + w - 32, y: y + (HEADER_HEIGHT - 24) / 2, w: 24, h: 24 }
+    let fill = ui.state_colour("close", look.tint(look.window_bg, 10), look.tint(look.window_bg, 15), look.tint(look.window_bg, 30))
+    ui.picture.round_rect(close.x, close.y, close.w, close.h, ROUND, fill)
+    ui.text_centred("×", close, BODY, true, look.fg)
+    ui.hit("close", close)
 }
 
-/// The window's background, filling it, with `body` stacked top to bottom.
-pub fn window<Msg>(mut v: ui.View<Msg>, look: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(look.window_bg), color: .Some(look.fg) })
-    v.col(key, ui.Box { h: .Fill, style: st }, body)
+/// One entry of a sidebar, 36 high; the selected one is tinted.
+pub fn Ui.sidebar_item(mut ui: Ui, id: str, x: i32, y: i32, w: i32, label: str, selected: bool) {
+    let look = ui.look
+    let area = Area { x, y, w, h: 36 }
+    let rest = if selected { look.tint(look.sidebar_bg, 10) } else { look.sidebar_bg }
+    let hover = if selected { rest } else { look.tint(look.sidebar_bg, 7) }
+    let fill = ui.state_colour(id, rest, hover, look.tint(look.sidebar_bg, 16))
+    ui.picture.round_rect(area.x, area.y, area.w, area.h, BUTTON_RADIUS, fill)
+    ui.text(label, x + 12, y + 18, BODY, false, look.fg)
+    ui.hit(id, area)
 }
 
-/// A flat header bar with a centred title and, when given, a close button at its end.
-pub fn header_bar<Msg>(mut v: ui.View<Msg>, look: Look, title: str, move close: Msg) {
-    v.stack("headerbar", ui.Box { h: .Fixed { pt: HEADER_HEIGHT } }) { mut v =>
-        v.row("title", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let st = text_style(mut v, look.fg, BODY, ui.FACE_BOLD)
-            v.text("text", title, st)
-        }
-        let end = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
-        v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, style: end }) { mut v =>
-            let st = v.style(ui.Style {
-                corners: .Circle
-                bg: .Some(look.tint(look.window_bg, 0.1))
-                hover_bg: .Some(look.tint(look.window_bg, 0.15))
-                pressed_bg: .Some(look.tint(look.window_bg, 0.3))
-                color: .Some(look.fg)
-                pad: ui.Insets.zero()
-                font: ui.Font.sized(BODY, ui.FACE_BOLD)
-                text_align: .Some(.Center)
-            })
-            v.button_box("close", "×", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, st, move close)
-        }
+/// Where the next group of a page goes.
+@derive(Copy)
+pub struct Column { pub x: i32, pub y: i32, pub w: i32 }
+
+/// A page's column: the width given, clamped to a readable one and centred.
+pub fn page(x: i32, y: i32, w: i32) -> Column {
+    let room = w - 24
+    let width = if room > PAGE_CLAMP { PAGE_CLAMP } else { room }
+    Column { x: x + (w - width) / 2, y: y + 12, w: width }
+}
+
+/// The card of a group, filled row by row.
+@derive(Copy)
+pub struct Card { pub x: i32, pub y: i32, pub w: i32, pub rows: u32, done: u32 = 0 }
+
+/// A titled card of `rows` rows. Rows sit one pixel apart, and the card behind them draws the
+/// separators.
+pub fn Ui.group(mut ui: Ui, mut col: Column, title: str, description: str, rows: u32) -> Card {
+    let look = ui.look
+    if title != "" {
+        ui.text(title, col.x, col.y + 10, BODY, true, look.fg)
+        col.y += 26
+    }
+    if description != "" {
+        ui.text(description, col.x, col.y + 6, SMALLER, false, look.dimmed)
+        col.y += 20
+    }
+    let height = rows.cast_signed() * (ROW_HEIGHT + 1) - 1
+    ui.picture.round_rect(col.x, col.y, col.w, height, CARD_RADIUS, look.separator)
+    let card = Card { x: col.x, y: col.y, w: col.w, rows }
+    col.y += height + 24
+    card
+}
+
+/// Draws the next row's background in `fill` and returns its place. Only the card's outer
+/// corners are rounded.
+fn Ui.row(mut ui: Ui, mut card: Card, fill: u32) -> Area {
+    let area = Area { x: card.x, y: card.y + card.done.cast_signed() * (ROW_HEIGHT + 1), w: card.w, h: ROW_HEIGHT }
+    let first = card.done == 0
+    let last = card.done + 1 == card.rows
+    card.done += 1
+    if first || last {
+        ui.picture.round_rect(area.x, area.y, area.w, area.h, CARD_RADIUS, fill)
+        if !first { ui.picture.rect(area.x, area.y, area.w, CARD_RADIUS, fill) }
+        if !last { ui.picture.rect(area.x, area.y + area.h - CARD_RADIUS, area.w, CARD_RADIUS, fill) }
+    } else {
+        ui.picture.rect(area.x, area.y, area.w, area.h, fill)
+    }
+    area
+}
+
+fn Ui.row_labels(mut ui: Ui, area: Area, title: str, subtitle: str) {
+    let look = ui.look
+    let middle = area.y + area.h / 2
+    if subtitle == "" {
+        ui.text(title, area.x + ROW_PAD, middle, BODY, false, look.fg)
+    } else {
+        ui.text(title, area.x + ROW_PAD, middle - 9, BODY, false, look.fg)
+        ui.text(subtitle, area.x + ROW_PAD, middle + 11, SMALLER, false, look.dimmed)
     }
 }
 
-/// A scrolling page whose groups are clamped to a readable width.
-pub fn page<Msg>(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
-    v.scroll(key, ui.Box { h: .Fill }) { mut v =>
-        v.row("center", ui.Box { justify: .Center }) { mut v =>
-            let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 12.0) })
-            v.col("clamp", ui.Box { max_w: PAGE_CLAMP + 24.0, gap: 24.0, style: pad }, body)
-        }
-    }
+/// A row that only shows something. Returns the space at its end for a suffix.
+pub fn Ui.action_row(mut ui: Ui, mut card: Card, title: str, subtitle: str) -> Area {
+    let area = ui.row(mut card, ui.look.card_bg)
+    ui.row_labels(area, title, subtitle)
+    Area { x: area.x + area.w / 2, y: area.y, w: area.w / 2 - ROW_PAD, h: area.h }
 }
 
-/// A titled card of rows. Rows sit one pixel apart, so the card behind them draws the separators.
-pub fn group<Msg>(mut v: ui.View<Msg>, look: Look, key: str, title: str, description: str, rows: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
-        if title != "" {
-            let st = text_style(mut v, look.fg, BODY, ui.FACE_BOLD)
-            v.text("title", title, st)
-        }
-        if description != "" {
-            let st = text_style(mut v, look.dimmed, SMALLER, ui.FACE_REGULAR)
-            v.text("description", description, st)
-        }
-        let card = v.style(ui.Style {
-            bg: .Some(look.separator)
-            radius: CARD_RADIUS
-            clip_children: true
-        })
-        v.col("card", ui.Box { gap: 1.0, style: card }, rows)
-    }
+fn Ui.pressable_row(mut ui: Ui, mut card: Card, id: str) -> Area {
+    let look = ui.look
+    let fill = ui.state_colour(id, look.card_bg, look.tint(look.card_bg, 3), look.tint(look.card_bg, 8))
+    let area = ui.row(mut card, fill)
+    ui.hit(id, area)
+    area
 }
 
-/// The shared inside of a row: a title, an optional subtitle, then `suffix` at the end.
-priv fn row_labels<Msg>(mut v: ui.View<Msg>, look: Look, title: str, subtitle: str) {
-    v.col("labels", ui.Box { gap: 3.0 }) { mut v =>
-        let big = text_style(mut v, look.fg, BODY, ui.FACE_REGULAR)
-        v.text("title", title, big)
-        if subtitle != "" {
-            let small = text_style(mut v, look.dimmed, SMALLER, ui.FACE_REGULAR)
-            v.text("subtitle", subtitle, small)
-        }
-    }
+/// A row that can be pressed anywhere.
+pub fn Ui.button_row(mut ui: Ui, mut card: Card, id: str, title: str, subtitle: str) {
+    let area = ui.pressable_row(mut card, id)
+    ui.row_labels(area, title, subtitle)
+    ui.text("›", area.x + area.w - ROW_PAD - 8, area.y + area.h / 2, BODY, true, ui.look.dimmed)
 }
 
-priv fn row_box(style: ui.StyleId) -> ui.Box {
-    ui.Box { min_h: 54.0, gap: 12.0, align: .Center, style }
+/// A row with a switch; pressing anywhere on it presses the switch.
+pub fn Ui.switch_row(mut ui: Ui, mut card: Card, id: str, title: str, subtitle: str, on: bool) {
+    let area = ui.pressable_row(mut card, id)
+    ui.row_labels(area, title, subtitle)
+    ui.switch_look(area.x + area.w - ROW_PAD - 46, area.y + (area.h - 26) / 2, on)
 }
 
-/// A row that only shows something.
-pub fn action_row<Msg>(mut v: ui.View<Msg>, look: Look, key: str, title: str, subtitle: str, suffix: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { bg: .Some(look.card_bg), pad: ui.Insets.xy(14.0, 6.0) })
-    v.row(key, row_box(st)) { mut v =>
-        row_labels(mut v, look, title, subtitle)
-        suffix(mut v)
-    }
-}
-
-priv fn pressable_style<Msg>(mut v: ui.View<Msg>, look: Look) -> ui.StyleId {
-    v.style(ui.Style {
-        bg: .Some(look.card_bg)
-        hover_bg: .Some(look.tint(look.card_bg, 0.03))
-        pressed_bg: .Some(look.tint(look.card_bg, 0.08))
-        pad: ui.Insets.xy(14.0, 6.0)
-    })
-}
-
-/// A row that sends `msg` wherever it is pressed.
-pub fn button_row<Msg>(mut v: ui.View<Msg>, look: Look, key: str, title: str, subtitle: str, move msg: Msg) {
-    let st = pressable_style(mut v, look)
-    v.row(key, row_box(st)) { mut v =>
-        v.on_click(move msg)
-        row_labels(mut v, look, title, subtitle)
-        v.space()
-        let mark = text_style(mut v, look.dimmed, BODY, ui.FACE_BOLD)
-        v.text("go", "›", mark)
-    }
-}
-
-/// A row with a switch; pressing anywhere on it sends `msg`.
-pub fn switch_row<Msg>(mut v: ui.View<Msg>, look: Look, key: str, title: str, subtitle: str, active: bool, move msg: Msg) {
-    let st = pressable_style(mut v, look)
-    v.row(key, row_box(st)) { mut v =>
-        v.on_click(move msg)
-        v.describe_switch(active)
-        row_labels(mut v, look, title, subtitle)
-        v.space()
-        switch_look(mut v, look, active)
-    }
-}
-
-/// The look of a switch, 46 by 26. The row around it handles the pressing.
-pub fn switch_look<Msg>(mut v: ui.View<Msg>, look: Look, on: bool) {
-    let track = v.style(ui.Style {
-        corners: .Capsule
-        bg: .Some(if on { look.accent_bg } else { look.tint(look.card_bg, 0.15) })
-        pad: ui.Insets.xy(3.0, 3.0)
-    })
-    let justify: ui.Justify = if on { .End } else { .Start }
-    v.row("switch", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 26.0 }, justify, align: .Center, style: track }) { mut v =>
-        let knob = v.style(ui.Style {
-            corners: .Circle
-            bg: .Some(ui.Color.from_rgb(0xffffff, if on || !look.dark { 1.0 } else { 0.8 }))
-            shadow_blur: 4.0
-            shadow_dy: 2.0
-            shadow_alpha: 0.2
-        })
-        v.rect("knob", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: knob })
-    }
+/// The look of a switch, 46 by 26.
+pub fn Ui.switch_look(mut ui: Ui, x: i32, y: i32, on: bool) {
+    let look = ui.look
+    let track = if on { look.accent_bg } else { look.tint(look.card_bg, 15) }
+    ui.picture.round_rect(x, y, 46, 26, ROUND, track)
+    let white = canvas.rgb(0xffffff)
+    let knob = if on || !look.dark { white } else { canvas.mix(track, white, 80) }
+    let at = if on { x + 23 } else { x + 3 }
+    ui.picture.round_rect(at, y + 4, 20, 20, ROUND, canvas.rgba(0, 50))
+    ui.picture.round_rect(at, y + 3, 20, 20, ROUND, knob)
 }
 
 @derive(Copy, Eq) pub enum ButtonKind { Regular, Flat, Suggested, Destructive }
 
-/// A push button in one of libadwaita's four styles, for use on a card.
-pub fn button<Msg>(mut v: ui.View<Msg>, look: Look, key: str, label: str, kind: ButtonKind, move msg: Msg) {
+pub fn Ui.button_width(ui: Ui, label: str) -> i32 { ui.text_width(label, BODY, true) + 34 }
+
+/// A push button in one of libadwaita's four styles, 34 high, for use on a card.
+pub fn Ui.button(mut ui: Ui, id: str, x: i32, y: i32, label: str, kind: ButtonKind) {
+    let look = ui.look
     let card = look.card_bg
     let red = look.destructive
-    let (fill, hover, press, ink) = match kind {
-        .Regular => (look.tint(card, 0.1), look.tint(card, 0.15), look.tint(card, 0.3), look.fg),
-        .Flat => (card, look.tint(card, 0.07), look.tint(card, 0.16), look.fg),
-        .Suggested => (
-            look.accent_bg,
-            ui.Color.mix_srgb(look.accent_bg, ui.Color.from_rgb(0xffffff, 1.0), 0.1),
-            ui.Color.mix_srgb(look.accent_bg, ui.Color.from_rgb(0x000000, 1.0), 0.2),
-            look.accent_fg,
-        ),
-        .Destructive => (
-            ui.Color.over_srgb(card, red, 0.15),
-            ui.Color.over_srgb(card, red, 0.2),
-            ui.Color.over_srgb(card, red, 0.35),
-            red,
-        ),
+    let white = canvas.rgb(0xffffff)
+    let black = canvas.rgb(0)
+    let (rest, hover, press, ink): (u32, u32, u32, u32) = match kind {
+        .Regular => (look.tint(card, 10), look.tint(card, 15), look.tint(card, 30), look.fg),
+        .Flat => (card, look.tint(card, 7), look.tint(card, 16), look.fg),
+        .Suggested => (look.accent_bg, canvas.mix(look.accent_bg, white, 10), canvas.mix(look.accent_bg, black, 20), look.accent_fg),
+        .Destructive => (canvas.mix(card, red, 15), canvas.mix(card, red, 20), canvas.mix(card, red, 35), red),
     }
-    let st = v.style(ui.Style {
-        radius: BUTTON_RADIUS
-        bg: .Some(fill)
-        hover_bg: .Some(hover)
-        pressed_bg: .Some(press)
-        color: .Some(ink)
-        pad: ui.Insets.xy(17.0, 8.0)
-        font: ui.Font.sized(BODY, ui.FACE_BOLD)
-    })
-    v.button_styled(key, label, st, move msg)
+    let area = Area { x, y, w: ui.button_width(label), h: 34 }
+    let fill = ui.state_colour(id, rest, hover, press)
+    ui.picture.round_rect(area.x, area.y, area.w, area.h, BUTTON_RADIUS, fill)
+    ui.text_centred(label, area, BODY, true, ink)
+    ui.hit(id, area)
 }
 
-/// The nine accent colours as round buttons; the chosen one has a ring.
-pub fn accent_picker<Msg>(mut v: ui.View<Msg>, look: Look, key: str, pick: |Accent| -> Msg) {
-    let st = v.style(ui.Style { bg: .Some(look.card_bg), pad: ui.Insets.xy(14.0, 12.0) })
-    v.row(key, ui.Box { gap: 12.0, justify: .Center, style: st }) { mut v =>
-        for i in 0..9u64 {
-            let accent = ACCENTS[i]
-            let chosen = accent == look.accent
-            let dot = v.style(ui.Style {
-                corners: .Circle
-                bg: .Some(ui.Color.from_rgb(accent.rgb(), 1.0))
-                border_w: if chosen { 3.0 } else { 0.0 }
-                border: .Some(look.fg)
-                pad: ui.Insets.zero()
-            })
-            v.button_box(accent.name(), "", .Fixed { pt: 24.0 }, .Fixed { pt: 24.0 }, dot, pick(accent))
-        }
+/// The nine accent colours as round buttons named "accent/Blue" and so on, filling one row.
+pub fn Ui.accent_picker(mut ui: Ui, mut card: Card) {
+    let look = ui.look
+    let area = ui.row(mut card, look.card_bg)
+    let start = area.x + (area.w - (9 * 24 + 8 * 12)) / 2
+    let y = area.y + (area.h - 24) / 2
+    for i in 0..9u32 {
+        let accent = ACCENTS[i.to_u64()]
+        let x = start + i.cast_signed() * 36
+        ui.picture.round_rect(x, y, 24, 24, ROUND, canvas.rgb(accent.rgb()))
+        if accent == look.accent { ui.picture.ring(x, y, 24, 24, ROUND, 3, look.fg) }
+        ui.hit("accent/${accent.name()}", Area { x, y, w: 24, h: 24 })
     }
 }
 
-/// A progress bar `width` wide, `fraction` of it filled.
-pub fn progress<Msg>(mut v: ui.View<Msg>, look: Look, key: str, fraction: f32, width: f32) {
-    let trough = v.style(ui.Style { corners: .Capsule, bg: .Some(look.tint(look.card_bg, 0.15)) })
-    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 8.0 }, style: trough }) { mut v =>
-        let full = v.style(ui.Style { corners: .Capsule, bg: .Some(look.accent_bg) })
-        v.rect("full", ui.Box { w: .Fixed { pt: width * ui.clamp01(fraction) }, h: .Fill, style: full })
-    }
-}
-
-/// One entry of a sidebar; the selected one is tinted.
-pub fn sidebar_item<Msg>(mut v: ui.View<Msg>, look: Look, key: str, label: str, selected: bool, move msg: Msg) {
-    let st = v.style(ui.Style {
-        radius: BUTTON_RADIUS
-        bg: .Some(if selected { look.tint(look.sidebar_bg, 0.1) } else { look.sidebar_bg })
-        hover_bg: .Some(look.tint(look.sidebar_bg, 0.07))
-        color: .Some(look.fg)
-        pad: ui.Insets.xy(12.0, 8.0)
-        font: ui.Font.sized(BODY, ui.FACE_REGULAR)
-        text_align: .Some(.Left)
-    })
-    v.button_box(key, label, .Fill, .Hug, st, move msg)
+/// A progress bar, `fraction` percent of it filled.
+pub fn Ui.progress(mut ui: Ui, area: Area, percent: i32) {
+    let look = ui.look
+    let y = area.y + (area.h - 8) / 2
+    ui.picture.round_rect(area.x, y, area.w, 8, ROUND, look.tint(look.card_bg, 15))
+    let filled = area.w * (if percent < 0 { 0 } else if percent > 100 { 100 } else { percent }) / 100
+    ui.picture.round_rect(area.x, y, filled, 8, ROUND, look.accent_bg)
 }

@@ -50,72 +50,63 @@ pub fn Accent.name(a: Accent) -> str {
     }
 }
 
-pub const BUTTON_RADIUS: f32 = 9.0
-pub const CARD_RADIUS: f32 = 12.0
-pub const HEADER_HEIGHT: f32 = 46.0
+pub const BUTTON_RADIUS: i32 = 9
+pub const CARD_RADIUS: i32 = 12
+pub const HEADER_HEIGHT: i32 = 46
 /// The width preference groups are clamped to (`AdwPreferencesPage`).
-pub const PAGE_CLAMP: f32 = 600.0
+pub const PAGE_CLAMP: i32 = 600
 /// GNOME's interface font is 11 pt, which is 14.67 px at 96 dpi.
 pub const BODY: f32 = 14.67
 pub const SMALLER: f32 = 12.22
-pub const TITLE_2: f32 = 19.95
 
-/// The resolved look for one frame.
+
+/// The resolved look for one frame. Colours are opaque `canvas` pixels.
 @derive(Copy)
 pub struct Look {
     pub dark: bool
     pub accent: Accent
-    pub window_bg: ui.Color
-    pub sidebar_bg: ui.Color
+    pub window_bg: u32
+    pub sidebar_bg: u32
     /// The text colour before its opacity: white in dark, near black in light.
-    pub ink: ui.Color
-    pub ink_alpha: f32
-    pub fg: ui.Color
-    pub dimmed: ui.Color
-    pub card_bg: ui.Color
+    pub ink: u32
+    /// Its opacity, in percent.
+    pub ink_alpha: u32
+    pub fg: u32
+    pub dimmed: u32
+    pub card_bg: u32
     /// Lines between the rows of a card.
-    pub separator: ui.Color
-    pub accent_bg: ui.Color
-    pub accent_fg: ui.Color
-    pub accent_text: ui.Color
-    pub destructive: ui.Color
+    pub separator: u32
+    pub accent_bg: u32
+    pub accent_fg: u32
+    pub destructive: u32
 }
 
-priv fn hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
-
 /// The look for a light or dark style with this accent.
-///
-/// libadwaita mixes translucent colours in sRGB, and `ui` blends in linear light, so every
-/// translucent colour is mixed here, over the surface it sits on, and drawn solid.
 pub fn Look.new(dark: bool, accent: Accent) -> Look {
-    let ink = hex(if dark { 0xffffff } else { 0x000006 })
-    let ink_alpha: f32 = if dark { 1.0 } else { 0.8 }
-    let window_bg = hex(if dark { 0x222226 } else { 0xfafafb })
+    let ink = canvas.rgb(if dark { 0xffffff } else { 0x000006 })
+    let ink_alpha: u32 = if dark { 100 } else { 80 }
+    let window_bg = canvas.rgb(if dark { 0x222226 } else { 0xfafafb })
     // libadwaita's card is white at 8% over the window in dark.
-    let card_bg = hex(if dark { 0x343437 } else { 0xffffff })
+    let card_bg = canvas.rgb(if dark { 0x343437 } else { 0xffffff })
     Look {
         dark
         accent
         window_bg
-        sidebar_bg: hex(if dark { 0x2e2e32 } else { 0xebebed })
+        sidebar_bg: canvas.rgb(if dark { 0x2e2e32 } else { 0xebebed })
         ink
         ink_alpha
-        fg: ui.Color.over_srgb(window_bg, ink, ink_alpha)
-        dimmed: ui.Color.over_srgb(card_bg, ink, ink_alpha * 0.55)
+        fg: canvas.mix(window_bg, ink, ink_alpha)
+        dimmed: canvas.mix(card_bg, ink, ink_alpha * 55 / 100)
         card_bg
-        separator: hex(if dark { 0x222225 } else { 0xe9e9ea })
-        accent_bg: hex(accent.rgb())
-        accent_fg: hex(0xffffff)
-        accent_text: hex(accent.text_rgb(dark))
-        destructive: hex(if dark { 0xff938c } else { 0xc30000 })
+        separator: canvas.rgb(if dark { 0x222225 } else { 0xe9e9ea })
+        accent_bg: canvas.rgb(accent.rgb())
+        accent_fg: canvas.rgb(0xffffff)
+        destructive: canvas.rgb(if dark { 0xff938c } else { 0xc30000 })
     }
 }
 
 /// `color-mix(in srgb, currentColor N%, transparent)` over `bg`, as libadwaita tints buttons
 /// and troughs.
-pub fn Look.tint(l: Look, bg: ui.Color, amount: f32) -> ui.Color {
-    ui.Color.over_srgb(bg, l.ink, l.ink_alpha * amount)
+pub fn Look.tint(l: Look, bg: u32, percent: u32) -> u32 {
+    canvas.mix(bg, l.ink, (l.ink_alpha * percent + 50) / 100)
 }
-
-/// The matching theme for the widgets Blood's own kit draws.
-pub fn Look.theme(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }

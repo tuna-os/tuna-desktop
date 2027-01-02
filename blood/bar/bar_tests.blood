@@ -4,3 +4,13 @@ test "the clock pads hours and minutes" {
     assert clock_text(9, 5) == "09:05"
     assert clock_text(23, 59) == "23:59"
 }
+
+test "the bar has an Activities button on the left" {
+    provide { std.sys.Host } {
+        let .Some(ui) = adwaita.Ui.new(1280, 32, adwaita.Look.new(true, .Blue)) else { assert false; return }
+        draw(Bar { clock: "09:05", battery: 76 }, mut ui)
+        let .Some((x, y)) = ui.centre_of("activities") else { assert false; return }
+        assert x < 100 && y == 16
+        assert ui.at(640, 16) == ""
+    }
+}

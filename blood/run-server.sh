@@ -1,5 +1,6 @@
 #!/bin/bash
-# The Blood bar and two terminals on the Blood Wayland server: no wlroots, no libwayland in it.
+# The Blood bar, the Blood settings app and a terminal on the Blood Wayland server: no wlroots,
+# and no libwayland in any of the Blood programs.
 # Clicks Activities with the stand-in pointer and writes what the server shows to shots/.
 set -u
 cd "$(dirname "$0")"
@@ -19,7 +20,7 @@ say() { python3 -I -c 'import os,socket,sys; s=socket.socket(socket.AF_UNIX); s.
 sleep 2
 foot sh -c 'echo first window; sleep 20' &
 sleep 1
-foot sh -c 'echo second window; sleep 20' &
+"$PWD/out/tuna-blood-settings" --page widgets >"$PWD/out/settings.log" 2>&1 &
 sleep 2
 say 'move 45 16'
 sleep 0.5
@@ -29,7 +30,7 @@ SESSION
 out/tuna-blood-server --seconds 10 --shot shots/server.ppm "sh $XDG_RUNTIME_DIR/session.sh" >out/server.log 2>&1 &
 SERVER=$!
 sleep 8
-ps -o rss= -p $SERVER | tr -d ' ' >out/server-rss.txt
+ps -o rss=,comm= -C tuna-blood-serv,tuna-blood-bar,tuna-blood-sett >out/rss.txt
 wait $SERVER
 echo "server exit $?"
 kill $MOCK $(cat $XDG_RUNTIME_DIR/bus.pid) 2>/dev/null

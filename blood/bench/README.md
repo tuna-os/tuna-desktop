@@ -33,10 +33,18 @@ descriptors, generates typed proxies and handles signals and abstract sockets. T
 answer one call at a time. The D-Bus time is mostly the bus daemon's. Fat LTO is a large part of
 Rust's build times.
 
-## The two compositors
+## The server, bar and settings
 
-With the Blood bar and two terminals open, the Wayland server used 16.9 MB of memory and the
-wlroots compositor 17.0 MB. The server does far less: no display, keyboard or GPU.
+With the bar, the settings app and one terminal open, in memory:
+
+| Program | Memory | Size |
+|---|---|---|
+| Wayland server | 12.3 MB | 264 KB |
+| Top bar | 4.0 MB | 492 KB |
+| Settings | 7.1 MB | 260 KB |
+
+A clean release build of all three takes 1.9 s, and a rebuild after a one-line edit 1.2 s.
+They link only the system's libc.
 
 ## Beside the desktop
 
@@ -45,10 +53,9 @@ the Tuna programs do far more than these.
 
 | Blood | Size | Tuna Desktop | Size |
 |---|---|---|---|
-| Compositor on wlroots | 160 KB | `tuna-compositor` | 39 MB |
-| Wayland server, no wlroots | 186 KB | `tuna-compositor` | 39 MB |
-| Top bar | 1.5 MB | `runa-tuna` (the whole shell) | 63 MB |
-| Settings | 1.3 MB | `tuna-settings` | 48 MB |
+| Wayland server | 264 KB | `tuna-compositor` | 39 MB |
+| Top bar | 492 KB | `runa-tuna` (the whole shell) | 63 MB |
+| Settings | 260 KB | `tuna-settings` | 48 MB |
 
-The Blood compositors and programs also load system libraries (wlroots, wgpu-native), which these
-sizes leave out. Memory and speed against a running Tuna Desktop are not measured yet.
+The Tuna programs also load system libraries, which these sizes leave out. Memory and speed
+against a running Tuna Desktop are not measured yet.

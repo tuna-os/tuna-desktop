@@ -1,6 +1,5 @@
-/// The Linux calls the server needs, declared straight against the system's libc: sockets that
-/// pass descriptors, waiting on them, and reading a client's shared memory. No C of our own.
-namespace wayland
+/// Sockets that pass descriptors, waiting on them, shared memory and starting a program.
+namespace linux
 
 const AF_UNIX: u16 = 1
 const SOCK_STREAM_CLOEXEC: i32 = 0x80001
@@ -39,6 +38,7 @@ pub extern service Libc {
     fn accept4(fd: i32, addr: u64, len: u64, flags: i32) -> i32 = "accept4"
     fn poll(@ptr mut fds: [u64], count: u64, timeout_ms: i32) -> i32 = "poll"
     fn recvmsg(fd: i32, mut msg: MsgHdr, flags: i32) -> i64 = "recvmsg"
+    fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 = "sendmsg"
     fn send(fd: i32, @ptr buf: [u8], len: u64, flags: i32) -> i64 = "send"
     fn close(fd: i32) -> i32 = "close"
     fn unlink(@ptr path: [u8]) -> i32 = "unlink"
@@ -69,7 +69,7 @@ priv fn socket_address(path: str) -> Option<SockAddr> {
 }
 
 /// Listens on `$XDG_RUNTIME_DIR/<name>`. Returns the descriptor, or -1.
-pub fn sys_listen(name: str) -> i32 needs { Libc, std.sys.Env } {
+pub fn listen(name: str) -> i32 needs { Libc, std.sys.Env } {
     let dir = std.sys.Env.var("XDG_RUNTIME_DIR")
     if !(dir is .Some(_)) { return -1 }
     let path = "${dir.unwrap_or("")}/$name"
@@ -78,22 +78,22 @@ pub fn sys_listen(name: str) -> i32 needs { Libc, std.sys.Env } {
     if fd < 0 { return -1 }
     // A socket left by a server that died is removed; one that answers is kept.
     if socket_address(path) is .Some(addr) {
-        if Libc.connect(fd, addr, 110) == 0 { sys_close(fd); return -1 }
+        if Libc.connect(fd, addr, 110) == 0 { close(fd); return -1 }
     }
     let _ = Libc.unlink(nul_terminated(path).view_of())
     if socket_address(path) is .Some(addr) {
         if Libc.bind(fd, addr, 110) == 0 && Libc.listen(fd, 16) == 0 { return fd }
     }
-    sys_close(fd)
+    close(fd)
     -1
 }
 
-pub fn sys_accept(fd: i32) -> i32 needs { Libc } { Libc.accept4(fd, 0, 0, SOCK_CLOEXEC) }
+pub fn accept(fd: i32) -> i32 needs { Libc } { Libc.accept4(fd, 0, 0, SOCK_CLOEXEC) }
 
-pub fn sys_close(fd: i32) needs { Libc } { let _ = Libc.close(fd) }
+pub fn close(fd: i32) needs { Libc } { let _ = Libc.close(fd) }
 
 /// Waits for input. `ready[i]` becomes 1 when `fds[i]` can be read or has hung up.
-pub fn sys_poll(fds: [i32], mut ready: [u8], timeout_ms: i32) -> i32 needs { Libc } {
+pub fn poll(fds: [i32], mut ready: [u8], timeout_ms: i32) -> i32 needs { Libc } {
     let entries: Vec<u64> = Vec.new()
     // A `struct pollfd` is the descriptor, then the events asked and answered, in one word.
     for fd in fds { entries.push(fd.cast_unsigned().to_u64() | (POLLIN << 32)) }
@@ -108,7 +108,7 @@ pub fn sys_poll(fds: [i32], mut ready: [u8], timeout_ms: i32) -> i32 needs { Lib
 
 /// Reads bytes into `buf` and appends any descriptors sent with them to `fds`. Returns the byte
 /// count, 0 at end, -1 on error.
-pub fn sys_recv(fd: i32, mut buf: [u8], mut fds: Vec<i32>) -> i64 needs { Libc } {
+pub fn recv(fd: i32, mut buf: [u8], mut fds: Vec<i32>) -> i64 needs { Libc } {
     // 16 words hold one `cmsghdr` and 28 descriptors.
     let control: [u64; 16] = [0; 16]
     let iov: [u64; 2] = [Libc.address_of_bytes(mut buf, 0, 0), buf.len()]
@@ -134,7 +134,7 @@ pub fn sys_recv(fd: i32, mut buf: [u8], mut fds: Vec<i32>) -> i64 needs { Libc }
                 let word = control[at + 2 + i / 2]
                 let half = if i % 2 == 0 { word & 0xffff_ffff } else { word >> 32 }
                 let received = half.to_u32().cast_signed()
-                if fds.len() < MAX_FDS { fds.push(received) } else { sys_close(received) }
+                if fds.len() < MAX_FDS { fds.push(received) } else { close(received) }
             }
         }
         at += (len + 7) / 8
@@ -143,7 +143,7 @@ pub fn sys_recv(fd: i32, mut buf: [u8], mut fds: Vec<i32>) -> i64 needs { Libc }
 }
 
 /// Writes all of `buf`. A client that stops reading is dropped rather than waited for.
-pub fn sys_send(fd: i32, buf: [u8]) -> bool needs { Libc } {
+pub fn send(fd: i32, buf: [u8]) -> bool needs { Libc } {
     let sent = Libc.send(fd, buf, buf.len(), MSG_SEND)
     sent >= 0 && sent.cast_unsigned() == buf.len()
 }
@@ -153,48 +153,57 @@ pub fn shm_holds(fd: i32, size: i32) -> bool needs { Libc } {
     size > 0 && Libc.lseek(fd, 0, SEEK_END) >= size.to_i64()
 }
 
-/// Copies a buffer out of a client's pool, so it can be released at once. It is read with
-/// `pread`, not mapped: a client that shrinks the file gets a short read, not a dead server.
-/// `.None` when the buffer does not fit the pool.
-pub fn shm_read(fd: i32, pool_size: i32, offset: i32, w: i32, h: i32, stride: i32, opaque: bool) -> Option<Image> needs { Libc } {
-    if offset < 0 || w <= 0 || h <= 0 || w > MAX_SIDE || h > MAX_SIDE { return .None }
-    if stride.to_i64() < w.to_i64() * 4 { return .None }
-    if offset.to_i64() + stride.to_i64() * h.to_i64() > pool_size.to_i64() { return .None }
-    let image = Image.new(w, h)
-    let row_bytes = w.cast_unsigned().to_u64() * 4
-    if stride == w * 4 {
-        let all = row_bytes * h.cast_unsigned().to_u64()
-        if Libc.pread(fd, mut image.px.view_of_mut(), all, offset.to_i64()) != all.cast_signed() { return .None }
-    } else {
-        let row: Vec<u32> = Vec.new()
-        for _ in 0..w.cast_unsigned().to_u64() { row.push(0) }
-        for y in 0..h.cast_unsigned().to_u64() {
-            let from = offset.to_i64() + y.cast_signed() * stride.to_i64()
-            if Libc.pread(fd, mut row.view_of_mut(), row_bytes, from) != row_bytes.cast_signed() { return .None }
-            let start = y * w.cast_unsigned().to_u64()
-            for x in 0..row.len() { image.px[start + x] = row[x] }
-        }
-    }
-    if opaque { image.make_opaque() }
-    .Some(image)
-}
-
 /// Runs `command` with a shell, in the background, pointed at this server.
-pub fn sys_spawn(command: str, display: str) needs { Libc } {
+pub fn spawn(command: str, display: str) needs { Libc } {
     let line = "export WAYLAND_DISPLAY='$display' TUNA_BLOOD_SOCK=\"$$XDG_RUNTIME_DIR/tuna-blood.sock\"; unset DISPLAY; {\n$command\n} &"
     let _ = Libc.system(nul_terminated(line).view_of())
 }
 
-pub fn sys_millis() -> u64 { std.perf.now_ns() / 1_000_000 }
+pub fn millis() -> u64 { std.perf.now_ns() / 1_000_000 }
 
-/// For tests: shared memory filled with one colour, as a client would make it.
-pub fn sys_test_memfd(argb: u32, size: i32) -> i32 needs { Libc } {
-    let name = nul_terminated("tuna-test")
+/// Shared memory of `size` bytes, to hand to the other side. Returns the descriptor, or -1.
+pub fn shm_new(size: i32) -> i32 needs { Libc } {
+    let name = nul_terminated("tuna-blood")
     let fd = Libc.memfd_create(name.view_of(), 1)
-    if fd < 0 || size <= 0 || Libc.ftruncate(fd, size.to_i64()) != 0 { return -1 }
-    let words: Vec<u32> = Vec.new()
-    for _ in 0..size.cast_unsigned().to_u64() / 4 { words.push(argb) }
-    let bytes = words.len() * 4
-    if Libc.pwrite(fd, words.view_of(), bytes, 0) != bytes.cast_signed() { return -1 }
+    if fd < 0 { return -1 }
+    if size <= 0 || Libc.ftruncate(fd, size.to_i64()) != 0 { close(fd); return -1 }
     fd
+}
+
+/// Writes `words` at byte `offset`. True when all of them went in.
+pub fn shm_write(fd: i32, words: [u32], offset: i64) -> bool needs { Libc } {
+    let bytes = words.len() * 4
+    Libc.pwrite(fd, words, bytes, offset) == bytes.cast_signed()
+}
+
+/// Fills `words` from byte `offset`, with `pread` rather than a mapping: a file that has shrunk
+/// gives a short read, not a dead process. True when all of them arrived.
+pub fn shm_read(fd: i32, mut words: [u32], offset: i64) -> bool needs { Libc } {
+    let bytes = words.len() * 4
+    Libc.pread(fd, mut words, bytes, offset) == bytes.cast_signed()
+}
+
+/// Connects to the Unix socket at `path`. Returns the descriptor, or -1.
+pub fn connect(path: str) -> i32 needs { Libc } {
+    let .Some(addr) = socket_address(path) else { return -1 }
+    let fd = Libc.socket(1, SOCK_STREAM_CLOEXEC, 0)
+    if fd < 0 { return -1 }
+    if Libc.connect(fd, addr, 110) != 0 { close(fd); return -1 }
+    fd
+}
+
+/// Writes all of `buf` with one descriptor alongside it, as `wl_shm.create_pool` sends.
+pub fn send_with_fd(fd: i32, mut buf: [u8], passed: i32) -> bool needs { Libc } {
+    // A `cmsghdr` of one descriptor: length 20, level SOL_SOCKET, type SCM_RIGHTS, then it.
+    let control: [u64; 3] = [20, 0x1_0000_0001, passed.cast_unsigned().to_u64()]
+    let iov: [u64; 2] = [Libc.address_of_bytes(mut buf, 0, 0), buf.len()]
+    let msg = MsgHdr {
+        name: 0, namelen: 0, pad0: 0
+        iov: Libc.address_of(mut iov, 0, 0), iovlen: 1
+        control: Libc.address_of(mut control, 0, 0), controllen: 24
+        flags: 0, pad1: 0
+    }
+    let n = Libc.sendmsg(fd, msg, 0x4000)
+    // Reading both back keeps them alive until the kernel has.
+    n >= 0 && n.cast_unsigned() == iov[1] && control[0] == 20
 }

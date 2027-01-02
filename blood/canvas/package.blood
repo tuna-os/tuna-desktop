@@ -1,0 +1,4 @@
+/// Pictures in memory and drawing on them, in software.
+Package {
+    name: "canvas"
+}

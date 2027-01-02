@@ -1,6 +1,6 @@
-/// The Wayland wire format: a message is an object id, then size and opcode in one word, then
+/// The Wayland wire format, used by the server and the client: a message is an object id, then size and opcode in one word, then
 /// arguments padded to four bytes. Little endian, as on every machine this runs on.
-namespace wayland
+namespace wire
 
 pub const HEADER: u64 = 8
 pub const MAX_MESSAGE: u64 = 4096
@@ -32,7 +32,7 @@ pub fn header(bytes: [u8], at: u64) -> Option<Header> {
     .Some(Header { object: get_u32(bytes, at), opcode: word & 0xffff, size })
 }
 
-/// The arguments of one request, read in order. Reading past the end yields zeroes.
+/// The arguments of one message, read in order. Reading past the end yields zeroes.
 pub struct Args {
     body: Vec<u8>
     at: u64
@@ -55,7 +55,7 @@ pub fn Args.text(mut a: Args) -> str {
     out
 }
 
-/// An event being written. `finish` fills in the size and adds it to `out`.
+/// A message being written. `finish` fills in the size and adds it to `out`.
 pub struct Event {
     bytes: Vec<u8>
     opcode: u32

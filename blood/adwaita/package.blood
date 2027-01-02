@@ -1,7 +1,8 @@
-/// An Adwaita-looking toolkit for Blood's `ui` library, after rune-adwaita.
+/// An Adwaita-looking toolkit in Blood, after rune-adwaita: its own drawing and text, no C.
 Package {
     name: "adwaita"
     deps: [
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "canvas" }
+        Dep { name: "font" }
     ]
 }

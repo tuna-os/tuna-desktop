@@ -39,7 +39,7 @@ pub struct Surface {
     /// The buffer attached since the last commit: 0 detaches, `.None` changes nothing.
     pending: Option<u32> = .None
     /// The committed contents, copied out of the client's memory.
-    image: Image
+    image: canvas.Image
     w: i32 = 0
     h: i32 = 0
     next_frames: Vec<u32>
@@ -95,7 +95,7 @@ pub struct Server {
     width: i32
     height: i32
     /// The output's pixels.
-    screen: Image
+    screen: canvas.Image
     next_key: u64 = 1
     serial: u32 = 1
     pointer_x: i32 = 0
@@ -107,7 +107,7 @@ pub struct Server {
 pub fn Server.new(width: i32, height: i32) -> Server {
     let desk = policy.Desk.new()
     desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
-    Server { clients: Vec.new(), desk, width, height, screen: Image.new(width, height) }
+    Server { clients: Vec.new(), desk, width, height, screen: canvas.Image.new(width, height) }
 }
 
 pub fn Client.find(c: Client, id: u32) -> Option<Obj> {

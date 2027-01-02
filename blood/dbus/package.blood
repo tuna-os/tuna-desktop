@@ -1,5 +1,4 @@
 /// D-Bus in Blood: the type system, the wire format, a client and a service. No C.
 Package {
     name: "dbus"
-    entry: "dbus.main"
 }

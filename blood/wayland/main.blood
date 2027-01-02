@@ -14,13 +14,13 @@ fn number(text: str) -> u64 {
 }
 
 /// Waits for input for one frame at most, and handles what arrived.
-priv fn pump(mut s: Server, listener: i32, control: i32) needs { Libc } {
+priv fn pump(mut s: Server, listener: i32, control: i32) needs { linux.Libc } {
     let fds: Vec<i32> = Vec.new()
     fds.push(listener)
     fds.push(control)
     for c in s.clients { fds.push(c.fd) }
     let ready: [u8; 64] = [0; 64]
-    let _ = sys_poll(fds.view_of(), mut ready, FRAME_MS.to_i32())
+    let _ = linux.poll(fds.view_of(), mut ready, FRAME_MS.to_i32())
     let waiting = fds.len()
     // Clients first, from the last, so that dropping one leaves the others' places alone.
     let n = if waiting > 64 { 64u64 } else { waiting }
@@ -30,22 +30,22 @@ priv fn pump(mut s: Server, listener: i32, control: i32) needs { Libc } {
     }
     if ready[1] == 1 { command(mut s, control) }
     if ready[0] == 1 && s.clients.len() < 62 {
-        let fd = sys_accept(listener)
+        let fd = linux.accept(listener)
         if fd >= 0 { s.clients.push(Client.new(fd)) }
     }
 }
 
 /// One short message per connection.
-priv fn command(mut s: Server, control: i32) needs { Libc } {
-    let fd = sys_accept(control)
+priv fn command(mut s: Server, control: i32) needs { linux.Libc } {
+    let fd = linux.accept(control)
     if fd < 0 { return }
     let ready: [u8; 1] = [0]
     let one: [i32; 1] = [fd]
-    if sys_poll(one, mut ready, 100) > 0 {
+    if linux.poll(one, mut ready, 100) > 0 {
         let buf: [u8; 64] = [0; 64]
         let fds: Vec<i32> = Vec.new()
-        let n = sys_recv(fd, mut buf, mut fds)
-        for passed in fds { sys_close(passed) }
+        let n = linux.recv(fd, mut buf, mut fds)
+        for passed in fds { linux.close(passed) }
         if n > 0 {
             let text: Vec<u8> = Vec.new()
             let count: u64 = 0
@@ -56,12 +56,12 @@ priv fn command(mut s: Server, control: i32) needs { Libc } {
             s.control(std.text.from_utf8_lossy(text.view_of()))
         }
     }
-    sys_close(fd)
+    linux.close(fd)
 }
 
-priv fn read(mut s: Server, ci: u64) needs { Libc } {
+priv fn read(mut s: Server, ci: u64) needs { linux.Libc } {
     let buf: [u8; 4096] = [0; 4096]
-    let n = sys_recv(s.clients[ci].fd, mut buf, mut s.clients[ci].fds)
+    let n = linux.recv(s.clients[ci].fd, mut buf, mut s.clients[ci].fds)
     if n <= 0 {
         s.drop_client(ci)
         return
@@ -76,18 +76,18 @@ priv fn read(mut s: Server, ci: u64) needs { Libc } {
 }
 
 /// Sends what is queued, and drops clients that failed or stopped reading.
-priv fn flush(mut s: Server) needs { Libc } {
+priv fn flush(mut s: Server) needs { linux.Libc } {
     let ci = s.clients.len()
     while ci > 0 {
         ci -= 1
-        let sent = s.clients[ci].out.len() == 0 || sys_send(s.clients[ci].fd, s.clients[ci].out.view_of())
+        let sent = s.clients[ci].out.len() == 0 || linux.send(s.clients[ci].fd, s.clients[ci].out.view_of())
         s.clients[ci].out = Vec.new()
         if !sent || s.clients[ci].dead { s.drop_client(ci) }
     }
 }
 
 pub fn main() -> u8 {
-    provide { Libc, std.sys.Host } {
+    provide { linux.Libc, std.sys.Host } {
         let args = std.os.args()
         let seconds = 0u64
         let shot = ""
@@ -100,17 +100,17 @@ pub fn main() -> u8 {
             i += 1
         }
         let name = "wayland-tuna"
-        let listener = sys_listen(name)
+        let listener = linux.listen(name)
         if listener < 0 { return 10 }
-        let control = sys_listen("tuna-blood.sock")
+        let control = linux.listen("tuna-blood.sock")
         if control < 0 { return 10 }
         let s = Server.new(1280, 800)
-        if command != "" { sys_spawn(command, name) }
-        let start = sys_millis()
+        if command != "" { linux.spawn(command, name) }
+        let start = linux.millis()
         let last = start
         loop {
             pump(mut s, listener, control)
-            let now = sys_millis()
+            let now = linux.millis()
             if now - last >= FRAME_MS {
                 last = now
                 s.compose()
