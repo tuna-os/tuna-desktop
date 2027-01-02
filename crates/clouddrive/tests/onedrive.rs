@@ -520,6 +520,24 @@ fn onedrive_probe_reports_each_status() {
     assert!(!format!("{error:?}{error}").contains(TOKEN));
     assert!(server.paths().is_empty());
 
+    // A session made without a usable upload address is an error, not a case
+    // that ends early; nothing is sent to an unsafe address.
+    for body in [
+        r#"{}"#,
+        r#"{"uploadUrl":"not a url"}"#,
+        r#"{"uploadUrl":"http://graph.example/upload/1"}"#,
+    ] {
+        let server = GraphServer::with(&[]);
+        server.answer(move |seen| {
+            seen.target
+                .ends_with("createUploadSession")
+                .then(|| respond("200 OK", "", body))
+        });
+        let error = probe_of(&server).run("scratch").unwrap_err();
+        assert!(matches!(error, EngineError::Other(_)), "{body}");
+        assert!(server.downloads().is_empty(), "{body}");
+    }
+
     // Plain http only to a loopback address, as for the engine.
     let remote = Probe::new("http://graph.example/v1.0", Box::new(|| None));
     assert!(remote.is_err());

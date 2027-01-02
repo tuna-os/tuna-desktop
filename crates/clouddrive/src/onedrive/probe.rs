@@ -256,13 +256,19 @@ impl Probe {
         let address = format!("{}:/createUploadSession", self.drive.address(path, false)?);
         let headers = [("if-match", if_match), ("content-type", "application/json")];
         let reply = self.graph("POST", &address, &headers, body.to_string().as_bytes())?;
-        let upload = reply.succeeded().then(|| reply.json()).flatten();
-        let upload = upload
-            .as_ref()
-            .and_then(|answer| answer["uploadUrl"].as_str())
-            .filter(|address| Url::parse(address).is_ok_and(|url| usable_download(&url)))
-            .map(str::to_owned);
-        Ok((reply.status, upload))
+        if !reply.succeeded() {
+            return Ok((reply.status, None));
+        }
+        let upload = reply
+            .json()
+            .and_then(|answer| answer["uploadUrl"].as_str().map(str::to_owned));
+        match upload {
+            Some(upload) => Ok((reply.status, Some(upload))),
+            None => Err(other(format!(
+                "an upload session was made without an upload address (HTTP status {})",
+                reply.status
+            ))),
+        }
     }
 
     /// Sends all of `content` as the only, and so the last, fragment.

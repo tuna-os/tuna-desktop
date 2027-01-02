@@ -2597,7 +2597,7 @@ gate cited by [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md).
    answer. **Done, against a mock only**
    (`crates/clouddrive/src/onedrive/probe.rs`, the example
    `onedrive-write-probe`, `crates/clouddrive/tests/onedrive.rs` and
-   `tests/support/graph.rs`): `Probe` is a type apart from `OneDrive`, which
+   `crates/clouddrive/tests/support/graph.rs`): `Probe` is a type apart from `OneDrive`, which
    stays read-only. It writes only to `probe-*.txt` files below a scratch
    folder that it is told (never the root), reads the token from a
    `TokenSource` (the example reads it from standard input), sends it only to
