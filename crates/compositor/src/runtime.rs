@@ -14955,7 +14955,8 @@ fn rounded_band(w: i32, h: i32, b: i32, inner: i32) -> Vec<(i32, i32, i32, i32)>
     let half = f64::from(w.min(h)) / 2.0;
     let outer_radius = (f64::from(inner + b)).min(half);
     let inner_radius = f64::from(inner).min(outer_radius - f64::from(b)).max(0.0);
-    let cut = outer_radius.ceil() as i32;
+    // An odd `w` narrower than both corners would put the cuts out of order.
+    let cut = (outer_radius.ceil() as i32).min(w / 2);
     // First pixel whose centre is inside a corner arc of `radius` centred
     // `radius` from the edge at `edge`, in the row whose centre is `yc`.
     let start = |edge: i32, radius: f64, yc: f64| -> i32 {
@@ -15214,6 +15215,38 @@ mod focus_ring_tests {
             }
         }
         assert!(plain.len() < 400, "{} pieces", plain.len());
+    }
+
+    /// A narrow ring of odd width, whose corner arcs meet in the middle
+    /// column, still covers each pixel at most once, solid or gradient.
+    #[test]
+    fn focus_ring_rounded_narrow_odd_width_does_not_overlap() {
+        let gradient = Some(Gradient {
+            from: RED,
+            to: BLUE,
+            angle: 180,
+        });
+        for size in [(29, 200), (29, 29), (31, 40)] {
+            let rect = Rectangle::new((100, 50).into(), size.into());
+            for gradient in [None, gradient] {
+                let look = (RED, gradient);
+                let view = View {
+                    offset: (0, 0),
+                    scale: 1.0,
+                };
+                let drawn = rounded_ring_elements(RingOwner::Focus, rect, 4, 15, look, 1.0, view);
+                let mut seen = std::collections::HashSet::new();
+                for element in &drawn {
+                    let side = element.geometry(1.0.into());
+                    for x in side.loc.x..side.loc.x + side.size.w {
+                        for y in side.loc.y..side.loc.y + side.size.h {
+                            assert!(seen.insert((x, y)), "{size:?} {gradient:?}: {x},{y} twice");
+                        }
+                    }
+                }
+                assert!(!seen.is_empty());
+            }
+        }
     }
 
     /// Every ring pixel lies in one segment, and nothing lies elsewhere.
