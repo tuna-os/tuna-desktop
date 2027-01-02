@@ -776,6 +776,8 @@ OWNED = [
     ("scripts/tuna-mosaic-proof", ["gtk-shell"]),
     # G-AUTOBRIGHT-* (#1723): Quick Settings' Automatic Screen Brightness.
     ("scripts/tuna-auto-brightness-proof", ["gtk-shell"]),
+    # G-DARKSTYLE-* (#4183): Dark Style at sunset and sunrise.
+    ("scripts/tuna-dark-style-schedule", ["gtk-shell"]),
     # G-MAGSCROLL-* (#1727): magnifier scroll zoom and its write-back.
     ("scripts/tuna-magnifier-scroll-proof", ["gtk-shell"]),
     # G-CAPEXCL-* (#1725): windows hidden from screen sharing.

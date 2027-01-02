@@ -1,0 +1,231 @@
+#!/usr/bin/python3
+"""tuna-dark-style-schedule — automatic Dark Style at sunset and sunrise
+(#4183) in the nested compositor.
+
+Usage: just proof dark-style-schedule
+       scripts/tuna-dark-style-schedule [--bin-dir TARGET/debug] [--artifacts DIR]
+
+Runs under scripts/lib/tuna-proof-session --bus. Builds tuna-compositor
+unless --bin-dir names a build, starts a private Xvfb and the nested
+compositor on the keyfile settings backend, with a London location. The
+schedule reads its local time from TUNA_DARK_STYLE_CLOCK_FILE, so the
+proof moves the clock across sunset and sunrise at once.
+
+Gates (assertions.txt):
+  G-DARKSTYLE-OFF     with org.tuna.shell dark-style-schedule at its default
+                      (false), an evening clock leaves a manual color-scheme alone
+  G-DARKSTYLE-SUNSET  on, the day phase writes color-scheme default, and the
+                      clock passing sunset writes prefer-dark
+  G-DARKSTYLE-MANUAL  a manual Dark Style choice in either phase stands
+  G-DARKSTYLE-SUNRISE the clock passing sunrise writes default
+  G-DARKSTYLE-LOCATION a moved location that changes the phase now writes
+  G-DARKSTYLE-DISABLE turning the key off again stops all writes
+Exits nonzero on any failure.
+"""
+import argparse
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--bin-dir", type=Path)
+p.add_argument("--artifacts", type=Path)
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+art = (a.artifacts or Path(tempfile.mkdtemp(prefix="tuna-dark-style."))).resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+state.unlink(missing_ok=True)
+clock = art / "clock"
+INTERFACE = "org.gnome.desktop.interface"
+COLOR = "org.gnome.settings-daemon.plugins.color"
+SHELL = "org.tuna.shell"
+POLL_MS = 250
+LONDON = "(51.5, -0.1)"
+SYDNEY = "(-33.9, 151.2)"
+
+if a.bin_dir:
+    bin_dir = a.bin_dir.resolve()
+else:
+    subprocess.run(["cargo", "build", "--locked", "-p", "tuna-compositor", "--bin", "tuna-compositor"],
+                   cwd=root, check=True)
+    target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
+    bin_dir = target / "debug"
+
+env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"),
+           XDG_DATA_HOME=str(art / "data"), XDG_STATE_HOME=str(art / "state"),
+           GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(state), TUNA_XWAYLAND="0",
+           LIBGL_ALWAYS_SOFTWARE="1", TUNA_DARK_STYLE_CLOCK_FILE=str(clock),
+           TUNA_DARK_STYLE_POLL_MS=str(POLL_MS))
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+processes = []
+logs = []
+
+
+def spawn(args, name, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(args, env=env, stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, **kw)
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def gset(schema, key, value):
+    subprocess.run(["gsettings", "set", schema, key, value], env=env, check=True)
+
+
+def gget(schema, key):
+    out = subprocess.run(["gsettings", "get", schema, key], env=env, check=True,
+                         capture_output=True, text=True).stdout.strip()
+    return out.strip("'")
+
+
+def at(hour):
+    clock.write_text(f"{hour}\n")
+
+
+def becomes(value, label, timeout=15):
+    end = time.monotonic() + timeout
+    while gget(INTERFACE, "color-scheme") != value:
+        assert time.monotonic() < end, f"{label}: color-scheme never became {value}; see {art}"
+        time.sleep(.1)
+
+
+def stays(value, label, seconds=2):
+    """Several polls pass and color-scheme is still `value`."""
+    time.sleep(seconds)
+    assert gget(INTERFACE, "color-scheme") == value, f"{label}: color-scheme left {value}"
+
+
+success = False
+results = []
+try:
+    r, w = os.pipe()
+    spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0",
+           "1280x800x24", "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
+    os.close(w)
+    number, deadline = b"", time.monotonic() + 30
+    while not number.endswith(b"\n"):
+        assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+        chunk = os.read(r, 32)
+        assert chunk, "Xvfb exited before choosing a display"
+        number += chunk
+    os.close(r)
+    env["DISPLAY"] = ":" + number.decode().strip()
+
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    if COLOR not in subprocess.run(["gsettings", "list-schemas"], env=env, capture_output=True,
+                                   text=True).stdout.split():
+        (schemas / "org.tuna.fixture-color.gschema.xml").write_text(f"""<schemalist>
+  <schema id="{COLOR}" path="/org/gnome/settings-daemon/plugins/color/">
+    <key name="night-light-enabled" type="b"><default>false</default></key>
+    <key name="night-light-temperature" type="u"><default>2700</default></key>
+    <key name="night-light-schedule-automatic" type="b"><default>true</default></key>
+    <key name="night-light-schedule-from" type="d"><default>20.0</default></key>
+    <key name="night-light-schedule-to" type="d"><default>6.0</default></key>
+    <key name="night-light-last-coordinates" type="(dd)"><default>(91.0, 181.0)</default></key>
+  </schema>
+</schemalist>
+""")
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+
+    at(12.0)
+    gset(COLOR, "night-light-last-coordinates", LONDON)
+    gset(INTERFACE, "color-scheme", "prefer-dark")
+    spawn([str(bin_dir / "tuna-compositor"), "--socket", "dark-style-schedule",
+           "--shell-bin", "/usr/bin/true"], "compositor")
+    deadline = time.monotonic() + 60
+    while not state.exists() or json.loads(state.read_text() or "{}").get("rendered_frames", 0) < 5:
+        assert time.monotonic() < deadline, f"compositor never rendered; see {art}"
+        time.sleep(.2)
+
+    # Off by default: the schedule never writes.
+    at(23.0)
+    stays("prefer-dark", "off, evening")
+    at(12.0)
+    stays("prefer-dark", "off, daytime")
+    results.append("G-DARKSTYLE-OFF pass key default false: a manual prefer-dark survives a daytime "
+                   "and an evening clock")
+
+    # On: the day phase applies, then sunset.
+    gset(SHELL, "dark-style-schedule", "true")
+    becomes("default", "on at noon")
+    at(23.0)
+    becomes("prefer-dark", "sunset")
+    results.append("G-DARKSTYLE-SUNSET pass on at noon writes default; the clock past sunset writes prefer-dark")
+
+    # A manual choice stands within a phase.
+    gset(INTERFACE, "color-scheme", "default")
+    stays("default", "manual light at night")
+    gset(INTERFACE, "color-scheme", "prefer-dark")
+    stays("prefer-dark", "manual dark at night")
+    results.append("G-DARKSTYLE-MANUAL pass a manual choice at night stands through several polls")
+
+    at(12.0)
+    becomes("default", "sunrise")
+    results.append("G-DARKSTYLE-SUNRISE pass the clock past sunrise writes default")
+
+    # A new location that changes the phase now: the proof's clock reads
+    # local time, and noon there is night where the sun sets and rises
+    # about twelve hours apart from London's (Sydney, in the container's zone).
+    gset(COLOR, "night-light-last-coordinates", SYDNEY)
+    becomes("prefer-dark", "moved to Sydney at noon")
+    gset(COLOR, "night-light-last-coordinates", LONDON)
+    becomes("default", "moved back to London at noon")
+    results.append("G-DARKSTYLE-LOCATION pass a location where it is night now writes prefer-dark "
+                   "at once, and the former location writes default")
+
+    # Off again: the evening writes nothing.
+    gset(SHELL, "dark-style-schedule", "false")
+    time.sleep(1)
+    at(23.0)
+    stays("default", "disabled, evening")
+    results.append("G-DARKSTYLE-DISABLE pass key off again: the evening clock leaves color-scheme alone")
+
+    log = (art / "compositor.log").read_text(errors="replace")
+    assert "panicked" not in log, "compositor panicked"
+    success = True
+finally:
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"dark-style-schedule proof passed: {art}")
