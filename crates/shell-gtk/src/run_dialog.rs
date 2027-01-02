@@ -427,7 +427,7 @@ impl RunDialog {
         match internal_command(&input, (self.session_limits)()) {
             Some(InternalCommand::Restart) => {
                 self.close();
-                request_restart();
+                request_restart("restarting in place (Alt+F2 r)");
                 return;
             }
             Some(InternalCommand::Disabled) => eprintln!(
@@ -497,8 +497,8 @@ fn internal_command(input: &str, session_limits: bool) -> Option<InternalCommand
 
 /// End the shell's main loop for a restart in place
 /// ([`restart_requested`] then picks the exit status).
-pub fn request_restart() {
-    eprintln!("tuna-shell-gtk: restarting in place (Alt+F2 r)");
+pub fn request_restart(reason: &str) {
+    eprintln!("tuna-shell-gtk: {reason}");
     RESTART_REQUESTED.store(true, Ordering::SeqCst);
     if let Some(app) = gio::Application::default() {
         app.quit();
