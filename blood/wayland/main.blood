@@ -14,13 +14,13 @@ fn number(text: str) -> u64 {
 }
 
 /// Waits for input for one frame at most, and handles what arrived.
-priv fn pump(mut s: Server, listener: i32, control: i32) needs { Sys } {
+priv fn pump(mut s: Server, listener: i32, control: i32) needs { Libc } {
     let fds: Vec<i32> = Vec.new()
     fds.push(listener)
     fds.push(control)
     for c in s.clients { fds.push(c.fd) }
     let ready: [u8; 64] = [0; 64]
-    let _ = Sys.poll(fds.view_of(), mut ready, FRAME_MS.to_i32())
+    let _ = sys_poll(fds.view_of(), mut ready, FRAME_MS.to_i32())
     let waiting = fds.len()
     // Clients first, from the last, so that dropping one leaves the others' places alone.
     let n = if waiting > 64 { 64u64 } else { waiting }
@@ -30,23 +30,22 @@ priv fn pump(mut s: Server, listener: i32, control: i32) needs { Sys } {
     }
     if ready[1] == 1 { command(mut s, control) }
     if ready[0] == 1 && s.clients.len() < 62 {
-        let fd = Sys.accept(listener)
+        let fd = sys_accept(listener)
         if fd >= 0 { s.clients.push(Client.new(fd)) }
     }
 }
 
 /// One short message per connection.
-priv fn command(mut s: Server, control: i32) needs { Sys } {
-    let fd = Sys.accept(control)
+priv fn command(mut s: Server, control: i32) needs { Libc } {
+    let fd = sys_accept(control)
     if fd < 0 { return }
     let ready: [u8; 1] = [0]
     let one: [i32; 1] = [fd]
-    if Sys.poll(one, mut ready, 100) > 0 {
+    if sys_poll(one, mut ready, 100) > 0 {
         let buf: [u8; 64] = [0; 64]
-        let fds: [i32; 1] = [0]
-        let got = 0u32
-        let n = Sys.recv(fd, mut buf, mut fds, mut got)
-        if got > 0 { Sys.close(fds[0]) }
+        let fds: Vec<i32> = Vec.new()
+        let n = sys_recv(fd, mut buf, mut fds)
+        for passed in fds { sys_close(passed) }
         if n > 0 {
             let text: Vec<u8> = Vec.new()
             let count: u64 = 0
@@ -57,19 +56,16 @@ priv fn command(mut s: Server, control: i32) needs { Sys } {
             s.control(std.text.from_utf8_lossy(text.view_of()))
         }
     }
-    Sys.close(fd)
+    sys_close(fd)
 }
 
-priv fn read(mut s: Server, ci: u64) needs { Sys } {
+priv fn read(mut s: Server, ci: u64) needs { Libc } {
     let buf: [u8; 4096] = [0; 4096]
-    let fds: [i32; 28] = [0; 28]
-    let got = 0u32
-    let n = Sys.recv(s.clients[ci].fd, mut buf, mut fds, mut got)
+    let n = sys_recv(s.clients[ci].fd, mut buf, mut s.clients[ci].fds)
     if n <= 0 {
         s.drop_client(ci)
         return
     }
-    for i in 0..got.to_u64() { s.clients[ci].fds.push(fds[i]) }
     let count: u64 = 0
     let total = n.cast_unsigned()
     while count < total {
@@ -80,18 +76,18 @@ priv fn read(mut s: Server, ci: u64) needs { Sys } {
 }
 
 /// Sends what is queued, and drops clients that failed or stopped reading.
-priv fn flush(mut s: Server) needs { Sys } {
+priv fn flush(mut s: Server) needs { Libc } {
     let ci = s.clients.len()
     while ci > 0 {
         ci -= 1
-        let sent = s.clients[ci].out.len() == 0 || Sys.send(s.clients[ci].fd, s.clients[ci].out.view_of()) == 0
+        let sent = s.clients[ci].out.len() == 0 || sys_send(s.clients[ci].fd, s.clients[ci].out.view_of())
         s.clients[ci].out = Vec.new()
         if !sent || s.clients[ci].dead { s.drop_client(ci) }
     }
 }
 
 pub fn main() -> u8 {
-    provide { Sys, std.sys.Host } {
+    provide { Libc, std.sys.Host } {
         let args = std.os.args()
         let seconds = 0u64
         let shot = ""
@@ -104,17 +100,17 @@ pub fn main() -> u8 {
             i += 1
         }
         let name = "wayland-tuna"
-        let listener = Sys.listen(std.bytes.of_str(name).view_of())
+        let listener = sys_listen(name)
         if listener < 0 { return 10 }
-        let control = Sys.listen(std.bytes.of_str("tuna-blood.sock").view_of())
+        let control = sys_listen("tuna-blood.sock")
         if control < 0 { return 10 }
         let s = Server.new(1280, 800)
-        if command != "" { Sys.spawn(std.bytes.of_str(command).view_of(), std.bytes.of_str(name).view_of()) }
-        let start = Sys.millis()
+        if command != "" { sys_spawn(command, name) }
+        let start = sys_millis()
         let last = start
         loop {
             pump(mut s, listener, control)
-            let now = Sys.millis()
+            let now = sys_millis()
             if now - last >= FRAME_MS {
                 last = now
                 s.compose()
@@ -124,7 +120,13 @@ pub fn main() -> u8 {
             if seconds > 0 && now - start >= seconds * 1000 { break }
         }
         s.compose()
-        if shot != "" && Sys.write_ppm(s.screen, std.bytes.of_str(shot).view_of()) != 0 { return 11 }
+        if shot != "" {
+            let written = try {
+                std.sys.Fs.write_atomic(shot, s.screen.ppm().view_of())?
+                true
+            } catch { std.sys.IoError { .. } => false, }
+            if !written { return 11 }
+        }
         0
     }
 }

@@ -1,0 +1,102 @@
+/// A picture in memory, premultiplied ARGB as Wayland has it: a window's last committed
+/// contents, or the whole output. This is the drawing Smithay leaves to pixman.
+namespace wayland
+
+const MAX_SIDE: i32 = 16384
+
+pub struct Image {
+    w: i32 = 0
+    h: i32 = 0
+    px: Vec<u32>
+}
+
+/// No picture: what a surface holds before its first commit.
+pub fn Image.none() -> Image { Image { px: Vec.new() } }
+
+pub fn Image.new(w: i32, h: i32) -> Image {
+    let px: Vec<u32> = Vec.new()
+    if w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE {
+        for _ in 0..w.cast_unsigned().to_u64() * h.cast_unsigned().to_u64() { px.push(0) }
+        Image { w, h, px }
+    } else {
+        Image { px }
+    }
+}
+
+pub fn Image.is_none(i: Image) -> bool { i.w == 0 }
+
+pub fn Image.pixel(i: Image, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x >= i.w || y >= i.h { return 0 }
+    i.px[(y.to_i64() * i.w.to_i64() + x.to_i64()).cast_unsigned()]
+}
+
+pub fn Image.make_opaque(mut i: Image) {
+    for at in 0..i.px.len() { i.px[at] = i.px[at] | 0xff000000 }
+}
+
+/// The part of `from..from+len` that lies in `0..limit`, as offsets into it.
+priv fn clip(from: i32, len: i32, limit: i32) -> (i32, i32) {
+    let first = if from < 0 { -from } else { 0 }
+    let past = if from.to_i64() + len.to_i64() > limit.to_i64() { limit - from } else { len }
+    (first, past)
+}
+
+pub fn Image.fill(mut i: Image, x: i32, y: i32, w: i32, h: i32, argb: u32) {
+    let (left, right): (i32, i32) = clip(x, w, i.w)
+    let (top, bottom): (i32, i32) = clip(y, h, i.h)
+    let row = top
+    while row < bottom {
+        let start = (y + row).to_i64() * i.w.to_i64() + x.to_i64()
+        let col = left
+        while col < right {
+            i.px[(start + col.to_i64()).cast_unsigned()] = argb
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// One premultiplied pixel over another, channel by channel.
+priv fn over(top: u32, under: u32) -> u32 {
+    let keep = 255 - (top >> 24)
+    let out: u32 = 0
+    let shift: u32 = 0
+    while shift < 32 {
+        let c = ((top >> shift) & 255) + (((under >> shift) & 255) * keep + 127) / 255
+        out |= (if c > 255 { 255 } else { c }) << shift
+        shift += 8
+    }
+    out
+}
+
+/// Draws `top` over `i` with its top left at (x, y).
+pub fn Image.blend(mut i: Image, top: Image, x: i32, y: i32) {
+    let (left, right): (i32, i32) = clip(x, top.w, i.w)
+    let (first, last): (i32, i32) = clip(y, top.h, i.h)
+    let row = first
+    while row < last {
+        let src = row.to_i64() * top.w.to_i64()
+        let dst = (y + row).to_i64() * i.w.to_i64() + x.to_i64()
+        let col = left
+        while col < right {
+            let a = top.px[(src + col.to_i64()).cast_unsigned()]
+            let at = (dst + col.to_i64()).cast_unsigned()
+            // Most pixels are opaque or empty, and neither needs arithmetic.
+            if a >> 24 == 255 { i.px[at] = a }
+            else if a != 0 { i.px[at] = over(a, i.px[at]) }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// The picture as a PPM file, which needs no image library.
+pub fn Image.ppm(i: Image) -> Vec<u8> {
+    let out = std.bytes.of_str("P6\n${i.w} ${i.h}\n255\n")
+    for p in i.px {
+        out.push(((p >> 16) & 255).to_u8())
+        out.push(((p >> 8) & 255).to_u8())
+        out.push((p & 255).to_u8())
+    }
+    out
+}

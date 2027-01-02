@@ -68,7 +68,7 @@ pub fn Server.tick_serial(mut s: Server) -> u32 {
 }
 
 /// Takes the whole messages out of a client's input and carries them out.
-pub fn Server.drain(mut s: Server, ci: u64) needs { Sys } {
+pub fn Server.drain(mut s: Server, ci: u64) needs { Libc } {
     let at = 0u64
     while !s.clients[ci].dead {
         let .Some(h) = header(s.clients[ci].input.view_of(), at) else { break }
@@ -89,7 +89,7 @@ pub fn Server.drain(mut s: Server, ci: u64) needs { Sys } {
     }
 }
 
-pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: Args) needs { Sys } {
+pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: Args) needs { Libc } {
     let .Some(o) = s.clients[ci].find(object) else {
         s.clients[ci].fail(object, 0, "unknown object")
         return
@@ -247,10 +247,11 @@ priv fn Server.create_surface(mut s: Server, ci: u64, id: u32) {
         next_frames: Vec.new()
         frames: Vec.new()
         geometry: policy.Rect {}
+        image: Image.none()
     })
 }
 
-priv fn Server.surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args) needs { Sys } {
+priv fn Server.surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args) needs { Libc } {
     let .Some(i) = s.clients[ci].surface_at(o.link) else { return }
     if opcode == 0 {
         s.unmap(ci, o.link)
@@ -266,13 +267,13 @@ priv fn Server.surface(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args)
     if opcode == 6 { s.commit(ci, o.link) }
 }
 
-priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { Sys } {
+priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { Libc } {
     let .Some(i) = s.clients[ci].surface_at(key) else { return }
     if s.clients[ci].surfaces[i].pending is Option.Some(buffer) {
         s.clients[ci].surfaces[i].pending = .None
         if buffer == 0 {
             s.unmap(ci, key)
-            s.set_image(ci, i, 0, 0, 0)
+            s.set_image(ci, i, Image.none(), 0, 0)
             s.clients[ci].surfaces[i].configured = false
         } else {
             s.take_buffer(ci, i, buffer)
@@ -291,21 +292,21 @@ priv fn Server.commit(mut s: Server, ci: u64, key: u64) needs { Sys } {
         s.configure(ci, i, 0, 0)
         return
     }
-    if s.clients[ci].surfaces[i].image != 0 && !s.clients[ci].surfaces[i].mapped {
+    if !s.clients[ci].surfaces[i].image.is_none() && !s.clients[ci].surfaces[i].mapped {
         s.map(ci, i)
     }
 }
 
 /// Copies the attached buffer into the surface and hands the buffer straight back.
-priv fn Server.take_buffer(mut s: Server, ci: u64, i: u64, object: u32) needs { Sys } {
+priv fn Server.take_buffer(mut s: Server, ci: u64, i: u64, object: u32) needs { Libc } {
     let found: Option<Buffer> = .None
     for b in s.clients[ci].buffers { if b.object == object { found = .Some(b) } }
     let .Some(b) = found else { return }
-    let pool = 0u64
-    for p in s.clients[ci].pools { if p.key == b.pool { pool = p.handle } }
-    let opaque = if b.format == 1 { 1u32 } else { 0u32 }
-    let image = Sys.image_from_pool(pool, b.offset, b.w, b.h, b.stride, opaque)
-    if image == 0 {
+    let pixels: Option<Image> = .None
+    for p in s.clients[ci].pools {
+        if p.key == b.pool { pixels = shm_read(p.fd, p.size, b.offset, b.w, b.h, b.stride, b.format == 1) }
+    }
+    let .Some(image) = pixels else {
         s.clients[ci].fail(object, 1, "buffer does not fit its pool")
         return
     }
@@ -314,8 +315,7 @@ priv fn Server.take_buffer(mut s: Server, ci: u64, i: u64, object: u32) needs { 
     s.clients[ci].event(object, 0, none)
 }
 
-priv fn Server.set_image(mut s: Server, ci: u64, i: u64, image: u64, w: i32, h: i32) needs { Sys } {
-    if s.clients[ci].surfaces[i].image != 0 { Sys.image_free(s.clients[ci].surfaces[i].image) }
+priv fn Server.set_image(mut s: Server, ci: u64, i: u64, move image: Image, w: i32, h: i32) {
     s.clients[ci].surfaces[i].image = image
     s.clients[ci].surfaces[i].w = w
     s.clients[ci].surfaces[i].h = h
@@ -418,9 +418,9 @@ priv fn Server.end_subsurface(mut s: Server, ci: u64, o: Obj) {
     if s.clients[ci].surface_at(o.link) is Option.Some(i) { s.clients[ci].surfaces[i].parent = 0 }
 }
 
-priv fn Server.drop_surface(mut s: Server, ci: u64, key: u64) needs { Sys } {
+priv fn Server.drop_surface(mut s: Server, ci: u64, key: u64) needs { Libc } {
     let .Some(i) = s.clients[ci].surface_at(key) else { return }
-    s.set_image(ci, i, 0, 0, 0)
+    s.set_image(ci, i, Image.none(), 0, 0)
     let kept: Vec<Surface> = Vec.new()
     for surface in move std.mem.take(mut s.clients[ci].surfaces) {
         if surface.key != key { kept.push(surface) }
@@ -428,7 +428,7 @@ priv fn Server.drop_surface(mut s: Server, ci: u64, key: u64) needs { Sys } {
     s.clients[ci].surfaces = kept
 }
 
-priv fn Server.create_pool(mut s: Server, ci: u64, mut a: Args) needs { Sys } {
+priv fn Server.create_pool(mut s: Server, ci: u64, mut a: Args) needs { Libc } {
     let id = a.uint()
     let size = a.int()
     if s.clients[ci].fds.len() == 0 {
@@ -439,18 +439,18 @@ priv fn Server.create_pool(mut s: Server, ci: u64, mut a: Args) needs { Sys } {
     let rest: Vec<i32> = Vec.new()
     for n in 1..s.clients[ci].fds.len() { rest.push(s.clients[ci].fds[n]) }
     s.clients[ci].fds = rest
-    let handle = Sys.pool_map(fd, size)
-    if handle == 0 {
-        s.clients[ci].fail(id, 1, "could not map the pool")
+    if !shm_holds(fd, size) {
+        sys_close(fd)
+        s.clients[ci].fail(id, 1, "could not use the pool")
         return
     }
     let key = s.next_key
     s.next_key += 1
     s.clients[ci].add(id, .Pool, key)
-    s.clients[ci].pools.push(Pool { key, handle, buffers: 0, gone: false })
+    s.clients[ci].pools.push(Pool { key, fd, size, buffers: 0, gone: false })
 }
 
-priv fn Server.pool(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args) needs { Sys } {
+priv fn Server.pool(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args) needs { Libc } {
     if opcode == 0 {
         let id = a.uint()
         let offset = a.int()
@@ -479,13 +479,15 @@ priv fn Server.pool(mut s: Server, ci: u64, o: Obj, opcode: u32, mut a: Args) ne
     }
     if opcode == 2 {
         let size = a.int()
-        for p in s.clients[ci].pools {
-            if p.key == o.link && Sys.pool_resize(p.handle, size) != 0 { s.clients[ci].fail(o.id, 2, "bad resize") }
+        for n in 0..s.clients[ci].pools.len() {
+            if s.clients[ci].pools[n].key != o.link { continue }
+            if shm_holds(s.clients[ci].pools[n].fd, size) { s.clients[ci].pools[n].size = size }
+            else { s.clients[ci].fail(o.id, 2, "bad resize") }
         }
     }
 }
 
-priv fn Server.destroy_buffer(mut s: Server, ci: u64, o: Obj) needs { Sys } {
+priv fn Server.destroy_buffer(mut s: Server, ci: u64, o: Obj) needs { Libc } {
     let kept: Vec<Buffer> = Vec.new()
     for b in s.clients[ci].buffers {
         if b.key != o.link {
@@ -501,10 +503,10 @@ priv fn Server.destroy_buffer(mut s: Server, ci: u64, o: Obj) needs { Sys } {
     s.sweep_pools(ci)
 }
 
-priv fn Server.sweep_pools(mut s: Server, ci: u64) needs { Sys } {
+priv fn Server.sweep_pools(mut s: Server, ci: u64) needs { Libc } {
     let kept: Vec<Pool> = Vec.new()
     for p in s.clients[ci].pools {
-        if p.gone && p.buffers == 0 { Sys.pool_free(p.handle) } else { kept.push(p) }
+        if p.gone && p.buffers == 0 { sys_close(p.fd) } else { kept.push(p) }
     }
     s.clients[ci].pools = kept
 }
@@ -595,7 +597,7 @@ priv fn Server.commit_panel(mut s: Server, ci: u64, i: u64, panel: Panel) {
         s.clients[ci].surfaces[i].configured = true
         return
     }
-    if s.clients[ci].surfaces[i].image == 0 { return }
+    if s.clients[ci].surfaces[i].image.is_none() { return }
     s.clients[ci].surfaces[i].x = along(left, right, s.clients[ci].surfaces[i].w, s.width)
     s.clients[ci].surfaces[i].y = along(top, bottom, s.clients[ci].surfaces[i].h, s.height)
     if !s.clients[ci].surfaces[i].mapped {
@@ -627,7 +629,7 @@ priv fn Server.fit_area(mut s: Server) {
     s.desk.set_area(policy.Rect { x, y, w, h })
 }
 
-priv fn Server.draw_panels(s: Server, above: bool) needs { Sys } {
+priv fn Server.draw_panels(mut s: Server, above: bool) needs { Libc } {
     for layer in 0..4u32 {
         if (layer >= 2) != above { continue }
         for c in s.clients {
@@ -640,8 +642,8 @@ priv fn Server.draw_panels(s: Server, above: bool) needs { Sys } {
 }
 
 /// Draws every window, bottom to top, each with its subsurfaces.
-pub fn Server.compose(mut s: Server) needs { Sys } {
-    Sys.fill(s.screen, 0, 0, s.width, s.height, BACKGROUND)
+pub fn Server.compose(mut s: Server) needs { Libc } {
+    s.screen.fill(0, 0, s.width, s.height, BACKGROUND)
     s.draw_panels(false)
     for w in s.desk.wins {
         for c in s.clients {
@@ -653,10 +655,10 @@ pub fn Server.compose(mut s: Server) needs { Sys } {
     s.draw_panels(true)
 }
 
-priv fn Server.draw(s: Server, c: Client, key: u64, x: i32, y: i32, depth: u32) needs { Sys } {
+priv fn Server.draw(mut s: Server, c: Client, key: u64, x: i32, y: i32, depth: u32) needs { Libc } {
     if depth > 16 { return }
     for surface in c.surfaces {
-        if surface.key == key && surface.image != 0 { Sys.blend(s.screen, surface.image, x, y) }
+        if surface.key == key && !surface.image.is_none() { s.screen.blend(surface.image, x, y) }
     }
     for child in c.surfaces {
         if child.parent == key { s.draw(c, child.key, x + child.dx, y + child.dy, depth + 1) }
@@ -676,16 +678,16 @@ pub fn Server.frame_done(mut s: Server, time: u32) {
 }
 
 /// Frees everything a client that has gone away left behind.
-pub fn Server.drop_client(mut s: Server, ci: u64) needs { Sys } {
+pub fn Server.drop_client(mut s: Server, ci: u64) needs { Libc } {
     let keys: Vec<u64> = Vec.new()
     for surface in s.clients[ci].surfaces { keys.push(surface.key) }
     for key in keys {
         s.unmap(ci, key)
         s.drop_surface(ci, key)
     }
-    for p in s.clients[ci].pools { Sys.pool_free(p.handle) }
-    for fd in s.clients[ci].fds { Sys.close(fd) }
-    Sys.close(s.clients[ci].fd)
+    for p in s.clients[ci].pools { sys_close(p.fd) }
+    for fd in s.clients[ci].fds { sys_close(fd) }
+    sys_close(s.clients[ci].fd)
     let kept: Vec<Client> = Vec.new()
     let n = 0u64
     for c in move std.mem.take(mut s.clients) {

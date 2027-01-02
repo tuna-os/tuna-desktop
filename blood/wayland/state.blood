@@ -14,7 +14,7 @@ pub struct Obj { id: u32, kind: Kind, link: u64 }
 
 /// A pool stays mapped while its object or any of its buffers is alive.
 @derive(Copy)
-pub struct Pool { key: u64, handle: u64, buffers: u32, gone: bool }
+pub struct Pool { key: u64, fd: i32, size: i32, buffers: u32, gone: bool }
 
 @derive(Copy)
 pub struct Buffer { key: u64, object: u32, pool: u64, offset: i32, w: i32, h: i32, stride: i32, format: u32 }
@@ -38,8 +38,8 @@ pub struct Surface {
     object: u32
     /// The buffer attached since the last commit: 0 detaches, `.None` changes nothing.
     pending: Option<u32> = .None
-    /// The committed contents, copied out of the client's memory. 0 while there are none.
-    image: u64 = 0
+    /// The committed contents, copied out of the client's memory.
+    image: Image
     w: i32 = 0
     h: i32 = 0
     next_frames: Vec<u32>
@@ -95,7 +95,7 @@ pub struct Server {
     width: i32
     height: i32
     /// The output's pixels.
-    screen: u64
+    screen: Image
     next_key: u64 = 1
     serial: u32 = 1
     pointer_x: i32 = 0
@@ -104,10 +104,10 @@ pub struct Server {
     pointed: u64 = 0
 }
 
-pub fn Server.new(width: i32, height: i32) -> Server needs { Sys } {
+pub fn Server.new(width: i32, height: i32) -> Server {
     let desk = policy.Desk.new()
     desk.set_area(policy.Rect { x: 0, y: 0, w: width, h: height })
-    Server { clients: Vec.new(), desk, width, height, screen: Sys.image_new(width, height) }
+    Server { clients: Vec.new(), desk, width, height, screen: Image.new(width, height) }
 }
 
 pub fn Client.find(c: Client, id: u32) -> Option<Obj> {

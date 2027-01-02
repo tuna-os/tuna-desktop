@@ -5,11 +5,11 @@ Package {
     deps: [
         Dep { name: "policy" }
     ]
+    // The libc calls sys.blood declares. There is no C source.
     ffi: .Some { value: Ffi {
-        symbols: ["tbw_*"]
-        common: Link {
-            c_sources: ["c/sys.c"]
-            c_flags: ["-std=gnu11", "-Wall"]
-        }
+        symbols: [
+            "accept4", "bind", "close", "connect", "ftruncate", "listen", "lseek", "memfd_create",
+            "memset", "poll", "pread", "pwrite", "recvmsg", "send", "socket", "system", "unlink",
+        ]
     } }
 }

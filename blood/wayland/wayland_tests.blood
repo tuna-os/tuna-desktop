@@ -3,20 +3,20 @@ namespace wayland
 
 const RED: u32 = 0xffcc0000
 
-priv fn send(mut s: Server, move e: Event) needs { Sys } {
+priv fn send(mut s: Server, move e: Event) needs { Libc } {
     let bytes: Vec<u8> = Vec.new()
     e.finish(mut bytes)
     for b in bytes.view_of() { s.clients[0].input.push(b) }
     s.drain(0)
 }
 
-priv fn request(mut s: Server, object: u32, opcode: u32, words: [u32]) needs { Sys } {
+priv fn request(mut s: Server, object: u32, opcode: u32, words: [u32]) needs { Libc } {
     let e = Event.new(object, opcode)
     for w in words { e.uint(w) }
     send(mut s, move e)
 }
 
-priv fn bind(mut s: Server, name: u32, interface: str, id: u32) needs { Sys } {
+priv fn bind(mut s: Server, name: u32, interface: str, id: u32) needs { Libc } {
     let e = Event.new(2, 0)
     e.uint(name)
     e.text(interface)
@@ -42,7 +42,7 @@ priv fn has(events: Vec<u32>, object: u32, opcode: u32) -> bool {
 }
 
 /// A client that has bound the globals: registry 2, compositor 3, shm 4, xdg_wm_base 5.
-priv fn connected() -> Server needs { Sys } {
+priv fn connected() -> Server needs { Libc } {
     let s = Server.new(320, 240)
     s.clients.push(Client.new(-1))
     let registry: [u32; 1] = [2]
@@ -54,26 +54,26 @@ priv fn connected() -> Server needs { Sys } {
 }
 
 /// Surface 6 with an xdg toplevel 8, and a 40 by 30 red buffer 10 from pool 9.
-priv fn window(mut s: Server) needs { Sys } {
+priv fn window(mut s: Server) needs { Libc } {
     let surface: [u32; 1] = [6]
     request(mut s, 3, 0, surface)
     let xdg: [u32; 2] = [7, 6]
     request(mut s, 5, 2, xdg)
     let toplevel: [u32; 1] = [8]
     request(mut s, 7, 1, toplevel)
-    s.clients[0].fds.push(Sys.test_memfd(RED, 4800))
+    s.clients[0].fds.push(sys_test_memfd(RED, 4800))
     let pool: [u32; 2] = [9, 4800]
     request(mut s, 4, 0, pool)
     let buffer: [u32; 6] = [10, 0, 40, 30, 160, 0]
     request(mut s, 9, 0, buffer)
 }
 
-priv fn commit(mut s: Server) needs { Sys } {
+priv fn commit(mut s: Server) needs { Libc } {
     let none: [u32; 0] = []
     request(mut s, 6, 6, none)
 }
 
-priv fn attach(mut s: Server, buffer: u32) needs { Sys } {
+priv fn attach(mut s: Server, buffer: u32) needs { Libc } {
     let words: [u32; 3] = [buffer, 0, 0]
     request(mut s, 6, 1, words)
 }
@@ -99,7 +99,7 @@ test "half a message waits for the rest" {
 }
 
 test "the registry lists the globals" {
-    provide { Sys } {
+    provide { Libc } {
         let s = Server.new(64, 64)
         s.clients.push(Client.new(-1))
         let registry: [u32; 1] = [2]
@@ -109,7 +109,7 @@ test "the registry lists the globals" {
 }
 
 test "a window is configured, shown where the policy puts it, and its buffer released" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         window(mut s)
         commit(mut s)
@@ -120,9 +120,9 @@ test "a window is configured, shown where the policy puts it, and its buffer rel
         assert s.desk.wins.len() == 1
         s.compose()
         let at = s.desk.wins[0].at
-        assert Sys.pixel(s.screen, at.x + 1, at.y + 1) == RED
-        assert Sys.pixel(s.screen, at.x + 39, at.y + 29) == RED
-        assert Sys.pixel(s.screen, at.x + 40, at.y + 1) == BACKGROUND
+        assert s.screen.pixel(at.x + 1, at.y + 1) == RED
+        assert s.screen.pixel(at.x + 39, at.y + 29) == RED
+        assert s.screen.pixel(at.x + 40, at.y + 1) == BACKGROUND
         attach(mut s, 0)
         commit(mut s)
         assert s.desk.wins.len() == 0
@@ -130,7 +130,7 @@ test "a window is configured, shown where the policy puts it, and its buffer rel
 }
 
 test "a buffer larger than its pool drops the client" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         window(mut s)
         let big: [u32; 6] = [11, 0, 400, 300, 1600, 0]
@@ -143,7 +143,7 @@ test "a buffer larger than its pool drops the client" {
 }
 
 test "a request for an unknown object drops the client" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         let none: [u32; 0] = []
         request(mut s, 99, 0, none)
@@ -152,7 +152,7 @@ test "a request for an unknown object drops the client" {
 }
 
 test "a frame callback fires once after the next frame" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         window(mut s)
         let callback: [u32; 1] = [12]
@@ -166,7 +166,7 @@ test "a frame callback fires once after the next frame" {
 }
 
 test "a top panel is sized to the output and keeps windows below it" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         bind(mut s, 8, "zwlr_layer_shell_v1", 20)
         let surface: [u32; 1] = [21]
@@ -187,7 +187,7 @@ test "a top panel is sized to the output and keeps windows below it" {
         let none: [u32; 0] = []
         request(mut s, 21, 6, none)
         assert has(sent(s), 22, 0)
-        s.clients[0].fds.push(Sys.test_memfd(RED, 40960))
+        s.clients[0].fds.push(sys_test_memfd(RED, 40960))
         let pool: [u32; 2] = [23, 40960]
         request(mut s, 4, 0, pool)
         let buffer: [u32; 6] = [24, 0, 320, 32, 1280, 0]
@@ -201,12 +201,12 @@ test "a top panel is sized to the output and keeps windows below it" {
         commit(mut s)
         assert s.desk.wins[0].at.y >= 32
         s.compose()
-        assert Sys.pixel(s.screen, 319, 31) == RED && Sys.pixel(s.screen, 0, 32) == BACKGROUND
+        assert s.screen.pixel(319, 31) == RED && s.screen.pixel(0, 32) == BACKGROUND
     }
 }
 
 test "the pointer enters the window under it, and a click raises that window" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         bind(mut s, 6, "wl_seat", 30)
         let pointer: [u32; 1] = [31]
@@ -226,7 +226,7 @@ test "the pointer enters the window under it, and a click raises that window" {
 }
 
 test "the overview command tiles the windows" {
-    provide { Sys } {
+    provide { Libc } {
         let s = connected()
         window(mut s)
         commit(mut s)

@@ -18,7 +18,7 @@ priv fn hit_tree(c: Client, key: u64, left: i32, top: i32, x: i32, y: i32, depth
         }
     }
     let .Some(i) = c.surface_at(key) else { return .None }
-    if c.surfaces[i].image == 0 || x < left || y < top || x >= left + c.surfaces[i].w || y >= top + c.surfaces[i].h {
+    if c.surfaces[i].image.is_none() || x < left || y < top || x >= left + c.surfaces[i].w || y >= top + c.surfaces[i].h {
         return .None
     }
     .Some((key, x - left, y - top))
