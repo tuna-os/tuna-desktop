@@ -117,6 +117,8 @@ use crate::{
 };
 use accelerators::{accelerator_matches, accelerator_mods, AdmittedGrab};
 use modifiers::{builtin_opener, is_modifier};
+#[cfg(test)]
+pub(crate) use strip_keys::is_strip_key;
 pub(crate) use strip_keys::strip_keybinding_defaults;
 use strip_keys::{PressedKey, StripAction, StripKeys};
 use tuna_shell_control::features::floating_windows::{FloatingWindows, MAX_FLOATING_WINDOWS};
@@ -928,6 +930,25 @@ pub enum SessionMode {
     /// Horizontal scrollable strip; every window is a column.
     Scroll,
 }
+
+/// The keys of `org.tuna.shell.wm.actions` that `run_layout_action` runs.
+pub(crate) const LAYOUT_ACTIONS: [&str; 4] = [
+    "set-layout-windowed",
+    "set-layout-scrolling",
+    "set-layout-mosaic",
+    "toggle-scrolling",
+];
+
+/// The keys of `org.tuna.shell.keybindings` that `run_shell_binding` runs.
+pub(crate) const SHELL_WINDOW_BINDINGS: [&str; 7] = [
+    "toggle-tiled-top-left",
+    "toggle-tiled-top-right",
+    "toggle-tiled-bottom-left",
+    "toggle-tiled-bottom-right",
+    "toggle-mosaic-float",
+    "toggle-floating-layer",
+    "toggle-recent-floating-window",
+];
 
 /// Mosaic's fixed Super+Ctrl(+Shift)+arrow chords by the key name
 /// `RunAction` takes: the direction, and whether it swaps rather than
@@ -20594,6 +20615,7 @@ impl WindowManager {
             }
             _ => return None,
         };
+        debug_assert!(SHELL_WINDOW_BINDINGS.contains(&key));
         if action == WindowAction::ToggleMosaicFloat && !self.mosaic_active() {
             return Some(false);
         }
@@ -20614,6 +20636,7 @@ impl WindowManager {
             "toggle-scrolling" => self.toggle_scrolling(state),
             _ => return None,
         };
+        debug_assert!(LAYOUT_ACTIONS.contains(&key));
         if key != "toggle-scrolling" {
             self.set_layout_mode(state, mode);
         }

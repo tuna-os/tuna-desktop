@@ -342,6 +342,9 @@ package() {
     # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
     install -Dm0644 "$root/share/gnome-control-center/keybindings/50-tuna-shell.xml" \
         "$pkgdir/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"
+    # Switchblade's Root commands for Tuna's actions (#4137).
+    install -Dm0644 "$root/share/switchblade/providers.d/tuna-desktop.toml" \
+        "$pkgdir/usr/share/switchblade/providers.d/tuna-desktop.toml"
     # Normal image construction adds Tuna to the pristine vendor agent list;
     # never change live administrator policy or application consent.
     install -Dm0755 "$root/packaging/marlin/tuna-geoclue-agent-policy" \

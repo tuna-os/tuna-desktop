@@ -460,6 +460,12 @@ pub(super) fn action_named(name: &str) -> Option<StripAction> {
         .map(|(_, action, _)| *action)
 }
 
+/// Whether `name` is a key of `org.tuna.shell.strip.keybindings`.
+#[cfg(test)]
+pub(crate) fn is_strip_key(name: &str) -> bool {
+    action_named(name).is_some()
+}
+
 /// The keysyms one key press gives.
 pub(super) struct PressedKey {
     /// The unmodified ones.
