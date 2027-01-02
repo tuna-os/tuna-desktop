@@ -6,6 +6,8 @@ no C source here and no C library beyond the system's libc, which Blood programs
 experiment under [RFC 0002](../docs/rfc/0002-tuna-on-blood.md) and goes further than the RFC,
 which keeps the compositor in Rust. The Cargo build, CI and images do not use anything here.
 
+[PARITY.md](PARITY.md) lists what Runa Tuna has that this does not.
+
 ## Try it
 
 From a Wayland desktop, with Blood, `foot` and a system font with TrueType outlines
