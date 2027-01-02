@@ -5427,28 +5427,18 @@ impl Runtime {
             search: self.overview_search,
             secondary: self.swipe_over_secondary(self.manager.pointer_pos()),
         };
-        end_scroll_gestures(
+        let (consumed, pan) = overview_wheel_route(
             &mut self.overview_wheel,
             &mut self.overview_pan_wheel,
-            input,
-        );
-        if let Some((sideways, source, stop, time)) = sideways_scroll(input) {
-            if !overview_scroll_allowed(&self.manager, &mut self.state, gate) {
-                return false;
-            }
-            let steps = self.overview_pan_wheel.feed(sideways, source, stop, time);
-            if steps != 0 {
-                self.pan_overview_row(steps);
-            }
-            return true;
-        }
-        overview_wheel_step(
-            &mut self.overview_wheel,
             &mut self.manager,
             &mut self.state,
             gate,
             input,
-        )
+        );
+        if pan != 0 {
+            self.pan_overview_row(pan);
+        }
+        consumed
     }
 
     /// Pans the active card's row of previews `steps` columns, and selects
@@ -17751,6 +17741,29 @@ fn end_scroll_gestures(
     }
 }
 
+/// What the overview does with a scroll: the whole decision
+/// [`Runtime::overview_wheel_input`] makes, on the state it holds. Whether
+/// the scroll was consumed, and the columns the active card's row pans
+/// (`0` for none). A scroll that lifts the fingers first clears the
+/// distance its gesture gathered ([`end_scroll_gestures`]).
+fn overview_wheel_route(
+    wheel: &mut crate::overview::WheelSteps,
+    pan_wheel: &mut crate::overview::WheelSteps,
+    manager: &mut WindowManager,
+    state: &mut State,
+    gate: OverviewWheelGate,
+    input: &ManagerInput,
+) -> (bool, i32) {
+    end_scroll_gestures(wheel, pan_wheel, input);
+    if let Some((sideways, source, stop, time)) = sideways_scroll(input) {
+        if !overview_scroll_allowed(manager, state, gate) {
+            return (false, 0);
+        }
+        return (true, pan_wheel.feed(sideways, source, stop, time));
+    }
+    (overview_wheel_step(wheel, manager, state, gate, input), 0)
+}
+
 /// A scroll that goes more sideways than up or down: how far, from what,
 /// whether the fingers lifted, and when.
 fn sideways_scroll(input: &ManagerInput) -> Option<(f64, crate::windows::ScrollSource, bool, u32)> {
@@ -19865,79 +19878,5 @@ mod input_tick_tests {
             input_alone: true,
         };
         assert!(!input_tick_suffices(no_input, held, RECENT));
-    }
-}
-
-#[cfg(test)]
-mod scroll_gesture_end_tests {
-    use super::*;
-    use crate::overview::WheelSteps;
-    use crate::windows::{AxisStop, ScrollSource};
-
-    fn scroll(horizontal: f64, vertical: f64, stop: AxisStop, time: u32) -> ManagerInput {
-        ManagerInput::Axis {
-            horizontal,
-            vertical,
-            source: ScrollSource::Finger,
-            inverted: false,
-            stop,
-            time,
-        }
-    }
-
-    /// A touchpad ends a gesture with an axis event of no distance and
-    /// `stop` set. It has to clear the distance the gesture gathered, or
-    /// two separate 30 px gestures add up to one 60 px pan step (#4159).
-    #[test]
-    fn a_stopped_sideways_gesture_does_not_carry_into_the_next() {
-        let sideways_stop = AxisStop {
-            horizontal: true,
-            vertical: false,
-        };
-        let (mut vertical, mut pan) = (WheelSteps::default(), WheelSteps::default());
-        let feed = |pan: &mut WheelSteps, input: &ManagerInput| {
-            let (sideways, source, stop, time) = sideways_scroll(input).unwrap();
-            pan.feed(sideways, source, stop, time)
-        };
-        let half = scroll(30.0, 0.0, AxisStop::NONE, 1000);
-        assert_eq!(feed(&mut pan, &half), 0);
-        // The lift is not a sideways scroll, so it takes its own path.
-        let lift = scroll(0.0, 0.0, sideways_stop, 1010);
-        assert!(sideways_scroll(&lift).is_none());
-        end_scroll_gestures(&mut vertical, &mut pan, &lift);
-        let again = scroll(30.0, 0.0, AxisStop::NONE, 1500);
-        assert_eq!(feed(&mut pan, &again), 0, "the 30 px did not carry over");
-        // Without the lift the same two halves make a step.
-        assert_eq!(feed(&mut pan, &scroll(30.0, 0.0, AxisStop::NONE, 2000)), 1);
-    }
-
-    /// The vertical wheel ends its gestures the same way.
-    #[test]
-    fn a_stopped_vertical_gesture_does_not_carry_into_the_next() {
-        let (mut vertical, mut pan) = (WheelSteps::default(), WheelSteps::default());
-        assert_eq!(vertical.feed(30.0, ScrollSource::Finger, false, 1000), 0);
-        let lift = scroll(
-            0.0,
-            0.0,
-            AxisStop {
-                horizontal: false,
-                vertical: true,
-            },
-            1010,
-        );
-        end_scroll_gestures(&mut vertical, &mut pan, &lift);
-        assert_eq!(vertical.feed(30.0, ScrollSource::Finger, false, 1500), 0);
-        // A stop on the other axis leaves it alone.
-        let other = scroll(
-            0.0,
-            0.0,
-            AxisStop {
-                horizontal: true,
-                vertical: false,
-            },
-            1510,
-        );
-        end_scroll_gestures(&mut vertical, &mut pan, &other);
-        assert_eq!(vertical.feed(30.0, ScrollSource::Finger, false, 2000), 1);
     }
 }

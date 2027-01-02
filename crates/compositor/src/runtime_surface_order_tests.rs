@@ -2629,6 +2629,185 @@ mod overview_wheel {
     }
 }
 
+/// A touchpad ends a scroll gesture with an axis event of no distance and
+/// `stop` set (#4159). These go through [`overview_wheel_route`], the
+/// decision the runtime makes for every scroll, so they fail when the
+/// lift stops clearing the distance the gesture gathered: two separate
+/// 30 px gestures must not add up to one 60 px step.
+mod overview_gesture_end {
+    use super::*;
+    use crate::overview::WheelSteps;
+    use crate::windows::{AxisStop, ManagerInput, ScrollSource, SessionMode};
+
+    const OPEN: OverviewWheelGate = OverviewWheelGate {
+        overview_open: true,
+        app_grid: false,
+        search: false,
+        secondary: false,
+    };
+    const VERTICAL_LIFT: AxisStop = AxisStop {
+        horizontal: false,
+        vertical: true,
+    };
+    const SIDEWAYS_LIFT: AxisStop = AxisStop {
+        horizontal: true,
+        vertical: false,
+    };
+
+    fn scroll_session() -> Session {
+        let mut s = Session::new();
+        s.manager.apply_workspace_policy(
+            &mut s.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                dynamic: false,
+                fixed_count: 4,
+                ..Default::default()
+            },
+        );
+        s.manager.set_scroll(&mut s.comp.state, true);
+        assert_eq!(s.manager.session_mode(), SessionMode::Scroll);
+        s
+    }
+
+    fn finger(horizontal: f64, vertical: f64, stop: AxisStop, time: u32) -> ManagerInput {
+        ManagerInput::Axis {
+            horizontal,
+            vertical,
+            source: ScrollSource::Finger,
+            inverted: false,
+            stop,
+            time,
+        }
+    }
+
+    /// The two wheels of the runtime and what one scroll did: whether it
+    /// was consumed, and the columns it panned.
+    struct Wheels {
+        session: Session,
+        vertical: WheelSteps,
+        pan: WheelSteps,
+    }
+
+    impl Wheels {
+        fn new() -> Self {
+            Self {
+                session: scroll_session(),
+                vertical: WheelSteps::default(),
+                pan: WheelSteps::default(),
+            }
+        }
+
+        fn route(&mut self, gate: OverviewWheelGate, input: ManagerInput) -> (bool, i32) {
+            let s = &mut self.session;
+            overview_wheel_route(
+                &mut self.vertical,
+                &mut self.pan,
+                &mut s.manager,
+                &mut s.comp.state,
+                gate,
+                &input,
+            )
+        }
+
+        fn workspace(&self) -> u32 {
+            self.session.manager.workspace_popup().0
+        }
+    }
+
+    #[test]
+    fn a_sideways_lift_clears_the_partial_pan() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        // The lift carries no distance, so it is no sideways scroll.
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 0.0, SIDEWAYS_LIFT, 1010)),
+            (true, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1500)),
+            (true, 0),
+            "the first 30 px did not carry over"
+        );
+        // Without a lift in between, the same two halves make one step.
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 2000)),
+            (true, 1)
+        );
+        assert_eq!(w.workspace(), 0, "a pan is not a workspace step");
+    }
+
+    #[test]
+    fn a_vertical_lift_clears_the_partial_step_the_overview_did_not_get() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 30.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        // The fingers lift while the app grid has the scroll: the wheel
+        // does not see the lift, the runtime still clears it.
+        let grid = OverviewWheelGate {
+            app_grid: true,
+            ..OPEN
+        };
+        assert_eq!(
+            w.route(grid, finger(0.0, 0.0, VERTICAL_LIFT, 1010)),
+            (false, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 30.0, AxisStop::NONE, 1500)),
+            (true, 0),
+            "the first 30 px did not carry over"
+        );
+        assert_eq!(w.workspace(), 0);
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 30.0, AxisStop::NONE, 2000)),
+            (true, 0)
+        );
+        assert_eq!(w.workspace(), 1, "without the lift the halves make a step");
+    }
+
+    #[test]
+    fn a_sideways_lift_clears_the_partial_pan_the_overview_did_not_get() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        let search = OverviewWheelGate {
+            search: true,
+            ..OPEN
+        };
+        assert_eq!(
+            w.route(search, finger(0.0, 0.0, SIDEWAYS_LIFT, 1010)),
+            (false, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1500)),
+            (true, 0)
+        );
+    }
+
+    #[test]
+    fn a_lift_on_the_other_axis_leaves_the_partial_pan_alone() {
+        let mut w = Wheels::new();
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1000)),
+            (true, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(0.0, 0.0, VERTICAL_LIFT, 1010)),
+            (true, 0)
+        );
+        assert_eq!(
+            w.route(OPEN, finger(30.0, 0.0, AxisStop::NONE, 1500)),
+            (true, 1)
+        );
+    }
+}
+
 /// The rounded-corner proofs (`G-ROUND-CORNERS`) set
 /// `TUNA_REQUIRE_ROUND_CORNER_GL`, so a runner without surfaceless EGL
 /// cannot pass them by skipping.
