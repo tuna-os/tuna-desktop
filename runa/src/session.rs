@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::civil::Date;
-use rune::Pixels;
+use rune::{DisplayTarget, Pixels};
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::features::overview_preview_glide::PreviewGlide;
 use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, ResizePopup, Secret, WindowAction};
@@ -372,6 +372,10 @@ pub struct Session {
     pub dragging: bool,
     /// The primary monitor.
     pub screen: (f32, f32),
+    /// Where surfaces are put to be on the primary monitor, which stays that one across a replug.
+    pub primary: DisplayTarget,
+    /// The first place the primary monitor was known at, which the compositor already puts the shell on.
+    pub primary_home: Option<DisplayTarget>,
     /// `RUNA_DASH_ICON`: the size the built-in dash's icons start at, whatever the monitor.
     pub dash_icon: Option<f32>,
     /// Alt+Tab, while it is up.
@@ -593,7 +597,30 @@ impl Session {
     /// The monitor of the overview's dash, which is a dock's where there is one.
     pub fn dash_spot(&self) -> Spot {
         let first = self.dock.as_ref().and_then(|d| d.docks.first());
-        first.map_or_else(|| Spot::primary(self.screen), |d| d.on.clone())
+        first.map_or_else(
+            || Spot {
+                target: self.primary.clone(),
+                ..Spot::primary(self.screen)
+            },
+            |d| d.on.clone(),
+        )
+    }
+
+    /// Keeps `primary` on the primary monitor as the monitors come and go.
+    pub fn follow_primary(
+        &mut self,
+        outputs: &[tuna_shell_control::OutputInfo],
+        screens: &[Screen],
+    ) {
+        let target = crate::spot::primary_target(outputs, screens);
+        if target != DisplayTarget::default() {
+            // Moving the dash when it first learns where it is would restart its rise at the start.
+            let home = self.primary_home.get_or_insert_with(|| target.clone());
+            if self.primary == DisplayTarget::default() && *home == target {
+                return;
+            }
+        }
+        self.primary = target;
     }
 
     /// Pinned apps, then running ones, as GNOME's dash orders them.
@@ -1301,6 +1328,52 @@ mod tests {
                 ("text", false, vec![1, 3])
             ]
         );
+    }
+
+    #[test]
+    fn the_dash_is_on_the_primary_monitor_it_was_told() {
+        let target = DisplayTarget::Id(rune::DisplayId::from_raw(7));
+        let s = Session {
+            screen: (1280.0, 800.0),
+            primary: target.clone(),
+            ..Session::default()
+        };
+        assert_eq!(s.dash_spot().target, target);
+        assert_eq!(
+            Session::default().dash_spot().target,
+            DisplayTarget::Primary
+        );
+    }
+
+    #[test]
+    fn the_primary_monitor_is_followed_across_a_replug() {
+        let output = |name: &str, primary| tuna_shell_control::OutputInfo {
+            name: name.into(),
+            width: 1280,
+            height: 800,
+            primary,
+        };
+        let screen = |name: &str, id| Screen {
+            name: name.into(),
+            target: DisplayTarget::Id(rune::DisplayId::from_raw(id)),
+            at: [0.0, 0.0],
+        };
+        let both = [screen("HEADLESS-1", 1), screen("HEADLESS-2", 2)];
+        let mut s = Session::default();
+        s.follow_primary(
+            &[output("HEADLESS-1", true), output("HEADLESS-2", false)],
+            &both,
+        );
+        assert_eq!(s.dash_spot().target, DisplayTarget::Primary);
+        s.follow_primary(&[output("HEADLESS-2", true)], &both[1..]);
+        assert_eq!(s.dash_spot().target, both[1].target);
+        s.follow_primary(
+            &[output("HEADLESS-1", true), output("HEADLESS-2", false)],
+            &both,
+        );
+        assert_eq!(s.dash_spot().target, both[0].target);
+        s.follow_primary(&[output("HEADLESS-1", true)], &[]);
+        assert_eq!(s.dash_spot().target, DisplayTarget::Primary);
     }
 
     #[test]

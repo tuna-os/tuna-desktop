@@ -45,7 +45,7 @@ use crate::resize_popup::ResizeSurface;
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::share_prompt::{self, ShareUi};
 use crate::sheet::{self, Sheet};
-use crate::spot::{Spot, screens};
+use crate::spot::screens;
 use crate::switcher;
 use crate::words::{trs, trs_or};
 use crate::{
@@ -334,7 +334,7 @@ impl Dock {
 
     /// Shows it as this dock, or as the overview's dash without one.
     fn set(&self, s: &Arc<Session>, dock: Option<&dock::One>, open: bool) {
-        let on = dock.map_or_else(|| Spot::primary(s.screen), |d| d.on.clone());
+        let on = dock.map_or_else(|| s.dash_spot(), |d| d.on.clone());
         if self.on.replace(on.target.clone()) != on.target {
             self.dash.handle.set_display(on.target.clone());
             self.strip.handle.set_display(on.target.clone());
