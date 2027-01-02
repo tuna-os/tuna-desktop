@@ -6,6 +6,7 @@
 
 pub mod bus;
 pub mod goa;
+pub mod google;
 pub mod graph;
 pub mod https;
 pub mod shell;

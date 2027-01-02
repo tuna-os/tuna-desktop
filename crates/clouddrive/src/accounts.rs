@@ -54,12 +54,12 @@ pub use follow::{
     follow_with_trash, Following, Trash, SETTLE,
 };
 
-const BUS_NAME: &str = "org.gnome.OnlineAccounts";
-const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
-const ACCOUNT: &str = "org.gnome.OnlineAccounts.Account";
+pub(crate) const BUS_NAME: &str = "org.gnome.OnlineAccounts";
+pub(crate) const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
+pub(crate) const ACCOUNT: &str = "org.gnome.OnlineAccounts.Account";
 const FILES: &str = "org.gnome.OnlineAccounts.Files";
 const PASSWORD_BASED: &str = "org.gnome.OnlineAccounts.PasswordBased";
-const OAUTH2_BASED: &str = "org.gnome.OnlineAccounts.OAuth2Based";
+pub(crate) const OAUTH2_BASED: &str = "org.gnome.OnlineAccounts.OAuth2Based";
 /// The provider type of Nextcloud.
 const NEXTCLOUD: &str = "owncloud";
 /// The provider types of Microsoft 365: `ms365`, and `ms_graph`, which is what
@@ -653,7 +653,7 @@ async fn secret(
 
 /// A token for the next request, asked of GOA at each one. `None` after
 /// [`TOKEN_TIMEOUT`], so that a locked keyring holds up no sync for long.
-fn token_source(connection: Connection, account: OwnedObjectPath) -> TokenSource {
+pub(crate) fn token_source(connection: Connection, account: OwnedObjectPath) -> TokenSource {
     Box::new(move || {
         let token = access_token(&connection, &account);
         let late = async {

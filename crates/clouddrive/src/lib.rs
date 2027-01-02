@@ -10,6 +10,9 @@
 //!   in `tests/support`, not a real Microsoft account. [`onedrive::Probe`]
 //!   measures, in a scratch folder, what OneDrive does with a conditional
 //!   write; it too has run only against the mock.
+//! - [`gdrive::Probe`] measures the scopes of the token that GOA gives for a
+//!   Google account, and one `files.list`. There is no Google Drive engine, and
+//!   the probe has run only against the GOA stand-in and a mock.
 //! - [`drive::Drive`] keeps a local folder in step with an engine, uploads
 //!   the new files it finds there, and keeps its pins and synced versions
 //!   across a restart.
@@ -45,6 +48,7 @@ mod catalogue;
 mod conditions;
 pub mod drive;
 pub mod engine;
+pub mod gdrive;
 pub mod guard;
 pub mod mount;
 pub mod onedrive;
