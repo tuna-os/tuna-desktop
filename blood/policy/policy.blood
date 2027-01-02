@@ -6,7 +6,12 @@ namespace policy
 pub struct Rect { x: i32 = 0, y: i32 = 0, w: i32 = 0, h: i32 = 0 }
 
 @derive(Copy, Eq, Show)
-pub struct Win { id: u64, at: Rect }
+pub struct Win {
+    id: u64
+    at: Rect
+    /// Where it was before it was maximized. A width of 0 means it is not.
+    saved: Rect = Rect {}
+}
 
 @derive(Copy, Eq, Show)
 pub enum Effect {
@@ -97,6 +102,36 @@ pub fn Desk.click(mut d: Desk, id: u64, mut out: Vec<Effect>) {
 /// The part of the output that panels leave free.
 pub fn Desk.set_area(mut d: Desk, area: Rect) {
     d.area = area
+}
+
+/// Puts a window somewhere by hand, which also ends its being maximized.
+pub fn Desk.set_at(mut d: Desk, id: u64, at: Rect, mut out: Vec<Effect>) {
+    for i in 0..d.wins.len() {
+        if d.wins[i].id != id { continue }
+        d.wins[i].at = at
+        d.wins[i].saved = Rect {}
+        out.push(Effect.Place { id, at })
+    }
+}
+
+pub fn Desk.is_maximized(d: Desk, id: u64) -> bool {
+    for w in d.wins { if w.id == id { return w.saved.w > 0 } }
+    false
+}
+
+/// Fills the free area with a window, or puts it back where it was.
+pub fn Desk.maximize(mut d: Desk, id: u64, on: bool, mut out: Vec<Effect>) {
+    for i in 0..d.wins.len() {
+        if d.wins[i].id != id || (d.wins[i].saved.w > 0) == on { continue }
+        if on {
+            d.wins[i].saved = d.wins[i].at
+            d.wins[i].at = d.area
+        } else {
+            d.wins[i].at = d.wins[i].saved
+            d.wins[i].saved = Rect {}
+        }
+        out.push(Effect.Place { id, at: d.wins[i].at })
+    }
 }
 
 /// Every window side by side in a grid, without forgetting where each one was.

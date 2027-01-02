@@ -4,6 +4,7 @@ namespace wayland
 
 pub const BACKGROUND: u32 = 0xff282c34
 const STATE_ACTIVATED: u32 = 4
+const STATE_MAXIMIZED: u32 = 1
 
 struct Global { name: u32, interface: str, version: u32, kind: Kind }
 
@@ -31,7 +32,7 @@ pub fn Client.add(mut c: Client, id: u32, kind: Kind, link: u64) {
 }
 
 /// Forgets an object and tells the client its id is free again.
-priv fn Client.remove(mut c: Client, id: u32) {
+fn Client.remove(mut c: Client, id: u32) {
     let kept: Vec<Obj> = Vec.new()
     for o in c.objects { if o.id != id { kept.push(o) } }
     c.objects = kept
@@ -65,6 +66,23 @@ priv fn Client.done(mut c: Client, callback: u32, value: u32) {
 pub fn Server.tick_serial(mut s: Server) -> u32 {
     s.serial += 1
     s.serial
+}
+
+pub fn Server.accept(mut s: Server, fd: i32) {
+    let client = Client.new(fd)
+    client.uid = s.next_key
+    s.next_key += 1
+    s.clients.push(move client)
+}
+
+/// The next descriptor a client sent, in the order it sent them.
+fn Client.take_fd(mut c: Client) -> Option<i32> {
+    if c.fds.len() == 0 { return .None }
+    let fd = c.fds[0]
+    let rest: Vec<i32> = Vec.new()
+    for n in 1..c.fds.len() { rest.push(c.fds[n]) }
+    c.fds = rest
+    .Some(fd)
 }
 
 /// Takes the whole messages out of a client's input and carries them out.
@@ -137,6 +155,15 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: w
                 }
                 s.clients[ci].remove(object)
             }
+            if opcode == 5 { s.start_drag(o.link, 0) }
+            if opcode == 6 {
+                let _seat = a.uint()
+                let _serial = a.uint()
+                s.start_drag(o.link, a.uint())
+            }
+            // Fullscreen is treated as maximized: there is one screen, and the bar stays.
+            if opcode == 9 || opcode == 11 { s.set_maximized(ci, o.link, true) }
+            if opcode == 10 || opcode == 12 { s.set_maximized(ci, o.link, false) }
         }
         .Popup => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Output => { if opcode == 0 { s.clients[ci].remove(object) } }
@@ -156,13 +183,28 @@ pub fn Server.request(mut s: Server, ci: u64, object: u32, opcode: u32, mut a: w
         .Pointer => { if opcode == 1 { s.clients[ci].remove(object) } }
         .Keyboard => { if opcode == 0 { s.clients[ci].remove(object) } }
         .Touch => { if opcode == 0 { s.clients[ci].remove(object) } }
-        // No clipboard yet.
         .DataManager => {
-            if opcode == 0 { let id = a.uint(); s.clients[ci].add(id, .DataSource, 0) }
-            if opcode == 1 { let id = a.uint(); s.clients[ci].add(id, .DataDevice, 0) }
+            if opcode == 0 {
+                let id = a.uint()
+                s.clients[ci].add(id, .DataSource, 0)
+                s.clients[ci].sources.push(Source { id, mimes: Vec.new() })
+            }
+            if opcode == 1 {
+                let id = a.uint()
+                s.clients[ci].add(id, .DataDevice, 0)
+                if s.focus_client() is .Some(focused) { if focused == ci { s.offer_selection(ci) } }
+            }
         }
-        .DataSource => { if opcode == 1 { s.clients[ci].remove(object) } }
-        .DataDevice => { if opcode == 2 { s.clients[ci].remove(object) } }
+        .DataSource => s.data_source(ci, o, opcode, mut a),
+        .DataDevice => {
+            if opcode == 1 { s.set_selection(ci, a.uint()) }
+            if opcode == 2 { s.clients[ci].remove(object) }
+        }
+        .DataOffer => {
+            if opcode == 1 { s.receive(ci, a.text()) }
+            // The server made this id, so no `delete_id` is due for it.
+            if opcode == 2 { s.clients[ci].forget(object) }
+        }
         .LayerShell => { if opcode == 0 { s.get_layer_surface(ci, mut a) } }
         .LayerSurface => s.layer_surface(ci, o, opcode, mut a),
         .Callback => (),
@@ -328,14 +370,16 @@ priv fn Server.set_image(mut s: Server, ci: u64, i: u64, move image: canvas.Imag
     s.clients[ci].surfaces[i].h = h
 }
 
-priv fn Server.configure(mut s: Server, ci: u64, i: u64, w: i32, h: i32) {
+fn Server.configure(mut s: Server, ci: u64, i: u64, w: i32, h: i32) {
     let toplevel = s.clients[ci].surfaces[i].toplevel
     let xdg = s.clients[ci].surfaces[i].xdg
     let e = wire.Event.new(toplevel, 0)
     e.int(w)
     e.int(h)
-    let states: [u32; 1] = [STATE_ACTIVATED]
-    e.words(states)
+    let states: Vec<u32> = Vec.new()
+    states.push(STATE_ACTIVATED)
+    if s.desk.is_maximized(s.clients[ci].surfaces[i].key) { states.push(STATE_MAXIMIZED) }
+    e.words(states.view_of())
     e.finish(mut s.clients[ci].out)
     let serial: [u32; 1] = [s.tick_serial()]
     s.clients[ci].event(xdg, 0, serial)
@@ -441,14 +485,10 @@ priv fn Server.drop_surface(mut s: Server, ci: u64, key: u64) needs { linux.Libc
 priv fn Server.create_pool(mut s: Server, ci: u64, mut a: wire.Args) needs { linux.Libc } {
     let id = a.uint()
     let size = a.int()
-    if s.clients[ci].fds.len() == 0 {
+    let .Some(fd) = s.clients[ci].take_fd() else {
         s.clients[ci].fail(id, 1, "create_pool without a descriptor")
         return
     }
-    let fd = s.clients[ci].fds[0]
-    let rest: Vec<i32> = Vec.new()
-    for n in 1..s.clients[ci].fds.len() { rest.push(s.clients[ci].fds[n]) }
-    s.clients[ci].fds = rest
     if !linux.shm_holds(fd, size) {
         linux.close(fd)
         s.clients[ci].fail(id, 1, "could not use the pool")
@@ -694,6 +734,8 @@ pub fn Server.frame_done(mut s: Server, time: u32) {
 
 /// Frees everything a client that has gone away left behind.
 pub fn Server.drop_client(mut s: Server, ci: u64) needs { linux.Libc } {
+    let uid = s.clients[ci].uid
+    let held_clipboard = if s.selection is .Some(chosen) { chosen.client == uid } else { false }
     let keys: Vec<u64> = Vec.new()
     for surface in s.clients[ci].surfaces { keys.push(surface.key) }
     for key in keys {
@@ -710,4 +752,8 @@ pub fn Server.drop_client(mut s: Server, ci: u64) needs { linux.Libc } {
         n += 1
     }
     s.clients = kept
+    if held_clipboard {
+        s.selection = .None
+        if s.focus_client() is .Some(focused) { s.offer_selection(focused) }
+    }
 }

@@ -48,3 +48,13 @@ test "plain typing goes to the app" {
     let d = two_windows(mut out)
     assert !d.key(KEY_Q, 0, mut out)
 }
+
+test "maximizing fills the free area and restoring puts the window back" {
+    let out: Vec<Effect> = Vec.new()
+    let d = two_windows(mut out)
+    let before = d.wins[1].at
+    d.maximize(2, true, mut out)
+    assert d.is_maximized(2) && d.wins[1].at == Rect { y: 32, w: 1280, h: 768 }
+    d.maximize(2, false, mut out)
+    assert !d.is_maximized(2) && d.wins[1].at == before
+}

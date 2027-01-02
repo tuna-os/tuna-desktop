@@ -34,7 +34,7 @@ priv fn pump(mut s: Server, listener: i32, control: i32, host: i32, wait: i32) n
     if ready[1] == 1 { command(mut s, control) }
     if ready[0] == 1 && s.clients.len() < 61 {
         let fd = linux.accept(listener)
-        if fd >= 0 { s.clients.push(Client.new(fd)) }
+        if fd >= 0 { s.accept(fd) }
     }
 }
 

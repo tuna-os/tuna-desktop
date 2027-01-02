@@ -117,8 +117,13 @@ pub fn Server.refocus(mut s: Server) {
             out
         })
     }
+    let had = s.focus_client()
     s.focus = wanted
     if wanted == 0 { return }
+    // A client learns what is on the clipboard as the keyboard reaches it.
+    if s.focus_client() is .Some(ci) {
+        if !(had is .Some(_)) || had.unwrap_or(0) != ci { s.offer_selection(ci) }
+    }
     let down: Vec<u32> = Vec.new()
     for code in s.held { if !contains(s.eaten, code) { down.push(code) } }
     s.to_keyboards(wanted, 1, { surface =>

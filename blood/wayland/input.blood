@@ -81,9 +81,26 @@ priv fn words_of(a: u32, b: u32, c: u32) -> Vec<u32> {
     out
 }
 
+/// Takes the pointer away from whatever it is over.
+fn Server.leave_pointer(mut s: Server) {
+    if s.pointed == 0 { return }
+    let serial = s.tick_serial()
+    s.to_pointers(s.pointed, 1, { surface =>
+        let out: Vec<u32> = Vec.new()
+        out.push(serial)
+        out.push(surface)
+        out
+    })
+    s.pointed = 0
+}
+
 pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
     s.pointer_x = x
     s.pointer_y = y
+    if s.drag is .Some(drag) {
+        s.drag_to(drag, x, y)
+        return
+    }
     // With a button held, motion goes to where it went down, even outside it.
     if s.buttons > 0 && s.pointed != 0 {
         let time = s.time
@@ -106,14 +123,7 @@ pub fn Server.move_pointer(mut s: Server, x: i32, y: i32) {
         return
     }
     let serial = s.tick_serial()
-    if s.pointed != 0 {
-        s.to_pointers(s.pointed, 1, { surface =>
-            let out: Vec<u32> = Vec.new()
-            out.push(serial)
-            out.push(surface)
-            out
-        })
-    }
+    s.leave_pointer()
     s.pointed = key
     if key != 0 {
         s.to_pointers(key, 0, { surface =>
@@ -139,6 +149,10 @@ pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
         })
     }
     if pressed {
+        if s.buttons == 0 {
+            s.press_x = s.pointer_x
+            s.press_y = s.pointer_y
+        }
         s.buttons += 1
         if found is .Some((_, _, _, window)) {
             if window != 0 {
@@ -150,7 +164,10 @@ pub fn Server.button(mut s: Server, button: u32, pressed: bool) {
     } else if s.buttons > 0 {
         s.buttons -= 1
         // The window may have moved under the pointer while the button was down.
-        if s.buttons == 0 { s.move_pointer(s.pointer_x, s.pointer_y) }
+        if s.buttons == 0 {
+            s.drag = .None
+            s.move_pointer(s.pointer_x, s.pointer_y)
+        }
     }
 }
 

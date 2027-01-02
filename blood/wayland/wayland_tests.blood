@@ -30,7 +30,8 @@ priv fn sent(s: Server) -> Vec<u32> {
     let out: Vec<u32> = Vec.new()
     let at = 0u64
     while wire.header(s.clients[0].out.view_of(), at) is Option.Some(h) {
-        out.push(h.object * 100 + h.opcode)
+        // The ids the server makes are too large for this; they only need to be counted.
+        out.push(h.object.wrapping_mul(100).wrapping_add(h.opcode))
         at += h.size
     }
     out
@@ -246,5 +247,37 @@ test "the overview command tiles the windows" {
         assert s.clients[0].surfaces[0].x != before.x
         s.control("1")
         assert s.clients[0].surfaces[0].x == before.x
+    }
+}
+
+/// Binds the data device manager as object 20 and a data device as 21.
+priv fn clipboard(mut s: Server) needs { linux.Libc } {
+    bind(mut s, 7, "wl_data_device_manager", 20)
+    let device: [u32; 2] = [21, 22]
+    request(mut s, 20, 1, device)
+}
+
+test "a selection is offered to the client with the keyboard, under ids the server makes" {
+    provide { linux.Libc } {
+        let s = connected()
+        window(mut s)
+        commit(mut s)
+        attach(mut s, 10)
+        commit(mut s)
+        clipboard(mut s)
+        s.refocus()
+        let source: [u32; 1] = [23]
+        request(mut s, 20, 0, source)
+        let mime = wire.Event.new(23, 0)
+        mime.text("text/plain")
+        send(mut s, move mime)
+        s.clients[0].out = Vec.new()
+        let chosen: [u32; 2] = [23, 1]
+        request(mut s, 21, 1, chosen)
+        let events = sent(s)
+        // The device names a new offer, the offer lists its type, and it becomes the selection.
+        assert events.len() == 3
+        assert events[0] == 2100 && events[2] == 2105
+        assert s.clients[0].find(0xff000000) is Option.Some(_)
     }
 }

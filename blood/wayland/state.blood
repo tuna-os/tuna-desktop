@@ -5,7 +5,7 @@ namespace wayland
 pub enum Kind {
     Display, Registry, Callback, Compositor, Subcompositor, Subsurface, Surface, Region, Shm,
     Pool, Buffer, WmBase, Positioner, XdgSurface, Toplevel, Popup, Output, Seat, Pointer,
-    Keyboard, Touch, DataManager, DataSource, DataDevice, LayerShell, LayerSurface,
+    Keyboard, Touch, DataManager, DataSource, DataDevice, DataOffer, LayerShell, LayerSurface,
 }
 
 /// One protocol object. `link` is the key of the pool, buffer or surface it stands for.
@@ -62,8 +62,24 @@ pub struct Surface {
     dy: i32 = 0
 }
 
+/// Something a client can put on the clipboard, and the forms it can give it in.
+pub struct Source { id: u32, mimes: Vec<str> }
+
+/// What is on the clipboard: which client's source.
+@derive(Copy)
+pub struct Selection { client: u64, source: u32 }
+
+/// A window being moved or resized with the pointer. `edges` is 0 to move.
+@derive(Copy)
+pub struct Drag { window: u64, edges: u32, x: i32, y: i32, from: policy.Rect }
+
 pub struct Client {
     fd: i32
+    /// Stays the same while others come and go.
+    uid: u64 = 0
+    sources: Vec<Source>
+    /// Ids the server makes are in the top range, and count up from its start for each client.
+    next_offer: u32 = 0xff000000
     objects: Vec<Obj>
     pools: Vec<Pool>
     buffers: Vec<Buffer>
@@ -82,6 +98,7 @@ pub fn Client.new(fd: i32) -> Client {
     Client {
         fd
         objects
+        sources: Vec.new()
         pools: Vec.new()
         buffers: Vec.new()
         surfaces: Vec.new()
@@ -109,6 +126,9 @@ pub struct Server {
     grab_x: i32 = 0
     grab_y: i32 = 0
     buttons: u32 = 0
+    /// Where the first button went down.
+    press_x: i32 = 0
+    press_y: i32 = 0
     /// The surface with the keyboard, by key.
     focus: u64 = 0
     held: Vec<u32>
@@ -121,6 +141,8 @@ pub struct Server {
     damaged: bool = true
     /// Programs asked for, for the main loop to start.
     launch: Vec<str>
+    drag: Option<Drag> = .None
+    selection: Option<Selection> = .None
     quit: bool = false
 }
 

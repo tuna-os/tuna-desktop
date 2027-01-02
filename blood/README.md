@@ -14,7 +14,8 @@ From a Wayland desktop, with Blood, `foot` and a system font with TrueType outli
     ./start.sh
 
 The desktop opens as a window, with your mouse and keyboard. **Apps** in the top bar finds and
-starts applications; **Activities** shows every window side by side.
+starts applications; **Activities** shows every window side by side. Drag a window by its title bar,
+maximize it there, and copy and paste between applications.
 
 | Keys | What they do |
 |---|---|
@@ -32,8 +33,8 @@ The server can't drive a real screen yet, so this is not something to log in to.
 ## What is here
 
 - `wayland/` the start of a Smithay replacement: registry, shared memory, surfaces, subsurfaces,
-  xdg-shell, layer-shell, pointer, keyboard and software compositing. A control socket can drive
-  input.
+  xdg-shell, layer-shell, pointer, keyboard, clipboard, moving and resizing windows, and software
+  compositing. A control socket can drive input.
 - `client/` a Wayland client for one window or panel.
 - `wire/` the Wayland message format, shared by both.
 - `linux/` the libc calls both need: sockets that pass descriptors, shared memory, `poll`.
@@ -67,8 +68,8 @@ take `--shot FILE.ppm` to draw without a compositor.
 
 ## Not done
 
-A real screen, clipboard, popup menus (so most GTK and Qt apps will not work well), XWayland,
-more than one monitor, screen reader support and a lock screen. In the text: shaping,
+A real screen, popup menus (so most GTK and Qt apps will not work well), XWayland,
+drag and drop, middle-click paste, more than one monitor, screen reader support and a lock screen. In the text: shaping,
 right-to-left, fallback fonts and CFF fonts (so not Adwaita Sans or Cantarell). In the toolkit:
 scrolling, entry, combo, slider and expander rows, popovers, dialogs and icons. The keyboard
 layout is always US.
