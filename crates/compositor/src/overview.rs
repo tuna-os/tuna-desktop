@@ -3904,8 +3904,8 @@ pub fn window_slots_spaced(
 /// spread deals windows out to its rows by their vertical position. In
 /// scroll mode ([`WorkspaceAxis::Column`]) the windows are a strip, a
 /// single line left to right, whose columns differ in height and in the
-/// order they were opened: the rows take them by horizontal position, so
-/// the previews read in the strip's order.
+/// order they were opened: the previews keep to one row, however many
+/// there are, in the strip's order (niri's overview, #4159).
 fn window_slots_along(
     workarea: Rectangle<i32, Logical>,
     monitor_height: i32,
@@ -4020,6 +4020,10 @@ fn window_slots_along(
     let mut best: Option<(Vec<Row>, f64, f64)> = None;
     let mut last_columns = usize::MAX;
     for num_rows in 1.. {
+        // A strip is one line: scroll mode never tries a wrapped spread.
+        if axis == WorkspaceAxis::Column && num_rows > 1 {
+            break;
+        }
         let columns = windows.len().div_ceil(num_rows);
         if columns == last_columns {
             break;
@@ -7103,16 +7107,23 @@ mod tests {
             layout_directed(output(), 32, &[0, 1], 0, &windows, true, arrangement)
         };
         let column = layout(SessionMode::Scroll);
-        assert!(
-            column
-                .previews
-                .iter()
-                .filter(|p| p.active)
-                .any(|p| p.rect.loc.y != column.previews[0].rect.loc.y),
-            "the spread has more than one row"
-        );
+        // One row (#4159): the equal columns share a top.
+        let tops: Vec<_> = column
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| p.rect.loc.y)
+            .collect();
+        assert_eq!(tops.len(), 6);
+        assert!(tops.iter().all(|t| *t == tops[0]), "one row: {tops:?}");
         assert_eq!(reading_order(&column), [4, 2, 5, 3, 1, 6]);
-        // GNOME's own spread is not reordered.
+        // GNOME's own spread is not reordered, and it wraps.
+        let gnome = layout(SessionMode::Gnome);
+        assert!(gnome
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .any(|p| p.rect.loc.y != tops[0]));
         assert_ne!(
             reading_order(&layout(SessionMode::Gnome)),
             [4, 2, 5, 3, 1, 6]
@@ -8883,6 +8894,75 @@ mod tests {
             }
             assert_eq!(drawn(&motion, to), *to, "{name} settled");
         }
+    }
+
+    /// In scroll mode a workspace's previews stay in one horizontal row,
+    /// left to right in the strip's column order, however many windows the
+    /// card holds (#4159). GNOME's spread wraps the same windows.
+    #[test]
+    fn scroll_mode_lays_every_workspace_in_one_row_in_strip_order() {
+        let column = Arrangement {
+            axis: WorkspaceAxis::Column,
+            rtl: false,
+        };
+        // Ids run against the strip: the leftmost column has the highest
+        // id. Heights differ, as columns' do.
+        let windows: Vec<_> = (0..9)
+            .map(|n| {
+                let h = 300 + 40 * (n % 3);
+                win(9 - u64::from(n as u32), 0, 20 + 150 * n, 180, 140, h)
+            })
+            .chain((0..6).map(|n| win(20 + n, 1, 20 + 150 * n as i32, 180, 140, 400)))
+            .collect();
+        let order = |ws: u32| -> Vec<u64> {
+            let mut strip: Vec<_> = windows.iter().filter(|w| w.workspace == ws).collect();
+            strip.sort_by_key(|w| w.geometry.loc.x);
+            strip.iter().map(|w| w.id).collect()
+        };
+        let rows = |previews: &[&Preview]| {
+            // One row centres its previews on a line; wrapped rows do not.
+            let mut rows: Vec<i32> = previews
+                .iter()
+                .map(|p| 2 * p.rect.loc.y + p.rect.size.h)
+                .collect();
+            rows.sort_unstable();
+            rows.dedup_by(|a, b| (*a - *b).abs() <= 2);
+            rows.len()
+        };
+        // The active card spreads its windows; the others show the strip
+        // as it is, in miniature.
+        for active in [0, 1] {
+            let scene = layout_directed(output(), 32, &[0, 1], active, &windows, true, column);
+            let mut previews: Vec<&Preview> = scene.previews.iter().filter(|p| p.active).collect();
+            assert_eq!(previews.len(), order(active).len());
+            previews.sort_by_key(|p| p.rect.loc.x);
+            assert_eq!(rows(&previews), 1, "workspace {active} wrapped");
+            assert_eq!(
+                previews.iter().map(|p| p.id).collect::<Vec<_>>(),
+                order(active),
+                "workspace {active} left the strip's order"
+            );
+            let card = scene.cards.iter().find(|c| c.active).unwrap().rect;
+            for p in previews {
+                assert!(
+                    p.rect.loc.x >= card.loc.x - PICKER_PAD_X,
+                    "{p:?} in {card:?}"
+                );
+                assert!(p.rect.loc.x + p.rect.size.w <= card.loc.x + card.size.w + PICKER_PAD_X);
+            }
+        }
+        // GNOME's layout is unchanged: the same nine windows wrap.
+        let gnome = layout_directed(
+            output(),
+            32,
+            &[0, 1],
+            0,
+            &windows,
+            true,
+            Arrangement::default(),
+        );
+        let first: Vec<&Preview> = gnome.previews.iter().filter(|p| p.active).collect();
+        assert!(rows(&first) >= 2);
     }
 
     /// A window more than half off its workspace has its miniature's

@@ -945,9 +945,13 @@ sideways swipe moves nothing, where niri scrolls the hovered workspace's columns
 A vertical mouse wheel or two-finger scroll over the window picker, away from
 the dash, steps the column one workspace per wheel click, or per 60 pixels of
 touchpad scroll, no faster than every 150 ms. The windows stay where they are
-in their cards. The active card lays its previews out left to right in the
-strip's column order, then top to bottom, instead of in GNOME's order of
-opening (`G-SCROLL-OVERVIEW-ORDER`, [#3513](https://github.com/tuna-os/tuna-desktop/issues/3513)).
+in their cards. The active card lays its previews out in one row, left to
+right in the strip's column order, however many windows it holds, instead of
+GNOME's adaptive spread in the order of opening. The row is fitted to the
+card, so many windows make small previews; niri instead lets the row run
+past the card and scrolls it, which is not done yet
+(`G-SCROLL-OVERVIEW-ORDER`, [#3513](https://github.com/tuna-os/tuna-desktop/issues/3513),
+[#4159](https://github.com/tuna-os/tuna-desktop/issues/4159)).
 
 Changing the layout while the overview is open re-arranges it at once,
 without an animation, and keeps the workspaces' order and windows
