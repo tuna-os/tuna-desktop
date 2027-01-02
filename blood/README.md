@@ -16,6 +16,12 @@ compositor in Rust. The Cargo build, CI and images do not use anything here.
 - `adwaita/` an Adwaita-looking toolkit on Blood's `ui` library, after
   [rune-adwaita](https://github.com/hanthor/rune-adwaita): colours and accents, header bar,
   preference page and group, action, button and switch rows, buttons, progress bar, sidebar.
+- `dbus/` D-Bus in Blood with no C: signatures, wire format, authentication, a client, and a service
+  with introspection and read-only properties. Checked against dbus-daemon, `gdbus` and `busctl`.
+  No abstract sockets, descriptor passing or concurrent calls.
+- `varlink/` Varlink in Blood with no C: the interface language, framing, a client and a service that
+  checks calls against its definition. Checked against systemd's `varlinkctl`. The service takes
+  one client at a time.
 - `settings/` a small app built on it: dark style and accent colour, a widget page and an about page.
   Its settings change only its own window.
 
@@ -34,6 +40,8 @@ For run.sh also: foot grim wlrctl dbus python3-dbusmock.
     blood build settings.main -o out/tuna-blood-settings   # run inside the compositor
     blood build wayland.main -o out/tuna-blood-server
     out/tuna-blood-server --seconds 5 --shot out/shot.ppm foot
+    blood build dbus.main -o out/tuna-blood-dbus           # serve | call N | ping N
+    blood build varlink.main -o out/tuna-blood-varlink     # serve PATH | call PATH N
     ./run.sh    # headless: screenshots in shots/
 
 ## Not done

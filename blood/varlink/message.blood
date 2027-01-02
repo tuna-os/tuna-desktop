@@ -1,0 +1,95 @@
+/// Calls and replies. On the wire each is one JSON object followed by a NUL byte.
+namespace varlink
+
+pub const MAX_MESSAGE: u64 = 16777216
+
+pub struct Call {
+    method: str
+    parameters: std.json.Value
+    /// The caller accepts several replies.
+    more: bool = false
+    /// The caller wants no reply.
+    oneway: bool = false
+}
+
+pub struct Reply {
+    parameters: std.json.Value
+    continues: bool = false
+    /// "" for success.
+    error: str = ""
+}
+
+pub fn empty() -> std.json.Value { std.json.object().finish() }
+
+/// An object of one member.
+pub fn single(key: str, value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, value)
+    o.finish()
+}
+
+pub fn text(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+/// The string at `key`, or "".
+pub fn string_at(v: std.json.Value, key: str) -> str {
+    let found = v.get(key) catch { _ => std.json.Value.Null }
+    match found { .Str { value } => value.clone(), _ => "" }
+}
+
+priv fn flag(v: std.json.Value, key: str) -> bool {
+    let found = v.get(key) catch { _ => std.json.Value.Null }
+    match found { .Bool { value } => value, _ => false }
+}
+
+priv fn parameters_of(v: std.json.Value) -> std.json.Value {
+    let found = v.get("parameters") catch { _ => std.json.Value.Null }
+    if found is .Null { empty() } else { found }
+}
+
+priv fn frame(move v: std.json.Value) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for b in std.bytes.of_str(std.json.encode(v)).view_of() { out.push(b) }
+    out.push(0)
+    out
+}
+
+pub fn Call.encode(c: Call) -> Vec<u8> {
+    let o = std.json.object()
+    o.push("method", text(c.method))
+    o.push("parameters", c.parameters)
+    if c.more { o.push("more", std.json.Value.Bool { value: true }) }
+    if c.oneway { o.push("oneway", std.json.Value.Bool { value: true }) }
+    frame(o.finish())
+}
+
+pub fn Reply.encode(r: Reply) -> Vec<u8> {
+    let o = std.json.object()
+    if r.error != "" { o.push("error", text(r.error)) }
+    o.push("parameters", r.parameters)
+    if r.continues { o.push("continues", std.json.Value.Bool { value: true }) }
+    frame(o.finish())
+}
+
+pub fn decode_call(bytes: [u8]) -> Option<Call> {
+    let v = std.json.decode_bytes<std.json.Value>(bytes) catch { _ => { return .None } }
+    let method = string_at(v, "method")
+    if method == "" { return .None }
+    .Some(Call { method, parameters: parameters_of(v), more: flag(v, "more"), oneway: flag(v, "oneway") })
+}
+
+pub fn decode_reply(bytes: [u8]) -> Option<Reply> {
+    let v = std.json.decode_bytes<std.json.Value>(bytes) catch { _ => { return .None } }
+    .Some(Reply { parameters: parameters_of(v), continues: flag(v, "continues"), error: string_at(v, "error") })
+}
+
+/// Takes the first whole message, without its NUL, off the front of `input`.
+pub fn take_frame(mut input: std.bytes.Bytes) -> Option<Vec<u8>> {
+    let bytes = input.view_of()
+    let end = 0u64
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    if end == bytes.len() { return .None }
+    let out: Vec<u8> = Vec.with_capacity(end)
+    for i in 0..end { out.push(bytes[i]) }
+    input.consume(end + 1)
+    .Some(out)
+}

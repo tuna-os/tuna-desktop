@@ -1,0 +1,137 @@
+/// A D-Bus message: a fixed header, a list of header fields, then the body.
+namespace dbus
+
+pub const CALL: u8 = 1
+pub const RETURN: u8 = 2
+pub const ERROR: u8 = 3
+pub const SIGNAL: u8 = 4
+pub const NO_REPLY: u8 = 1
+const MAX_MESSAGE: u64 = 134217728
+
+pub struct Message {
+    kind: u8
+    flags: u8 = 0
+    serial: u32 = 0
+    reply_serial: u32 = 0
+    path: str = ""
+    interface: str = ""
+    member: str = ""
+    error: str = ""
+    destination: str = ""
+    sender: str = ""
+    body: Vec<Value>
+}
+
+pub fn Message.call(destination: str, path: str, interface: str, member: str, move body: Vec<Value>) -> Message {
+    Message { kind: CALL, destination: destination.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), body }
+}
+
+pub fn Message.signal(path: str, interface: str, member: str, move body: Vec<Value>) -> Message {
+    Message { kind: SIGNAL, path: path.clone(), interface: interface.clone(), member: member.clone(), body }
+}
+
+pub fn Message.reply(m: Message, move body: Vec<Value>) -> Message {
+    Message { kind: RETURN, reply_serial: m.serial, destination: m.sender.clone(), body }
+}
+
+pub fn Message.fail_with(m: Message, error: str, text: str) -> Message {
+    let body: Vec<Value> = Vec.new()
+    body.push(Value.Str(text.clone()))
+    Message { kind: ERROR, reply_serial: m.serial, destination: m.sender.clone(), error: error.clone(), body }
+}
+
+pub fn Message.signature(m: Message) -> str {
+    let out = ""
+    for v in m.body { v.write_signature(mut out) }
+    out
+}
+
+priv fn field(mut fields: Vec<Value>, code: u8, move value: Value) {
+    let pair: Vec<Value> = Vec.new()
+    pair.push(Value.Byte(code))
+    pair.push(Value.Variant(Box.new(value)))
+    fields.push(Value.Struct(pair))
+}
+
+/// The message as it goes on the wire.
+pub fn Message.encode(m: Message) -> Vec<u8> {
+    let body: Vec<u8> = Vec.new()
+    for v in m.body { encode(v, mut body) }
+    let fields: Vec<Value> = Vec.new()
+    if m.path != "" { field(mut fields, 1, Value.Path(m.path.clone())) }
+    if m.interface != "" { field(mut fields, 2, Value.Str(m.interface.clone())) }
+    if m.member != "" { field(mut fields, 3, Value.Str(m.member.clone())) }
+    if m.error != "" { field(mut fields, 4, Value.Str(m.error.clone())) }
+    if m.reply_serial != 0 { field(mut fields, 5, Value.Uint32(m.reply_serial)) }
+    if m.destination != "" { field(mut fields, 6, Value.Str(m.destination.clone())) }
+    if m.sender != "" { field(mut fields, 7, Value.Str(m.sender.clone())) }
+    let signature = m.signature()
+    if signature != "" { field(mut fields, 8, Value.Sig(signature)) }
+    let out: Vec<u8> = Vec.with_capacity(128 + body.len())
+    out.push('l')
+    out.push(m.kind)
+    out.push(m.flags)
+    out.push(1)
+    encode(Value.Uint32(body.len().to_u32()), mut out)
+    encode(Value.Uint32(m.serial), mut out)
+    encode(Value.Array { elem: "(yv)", items: fields }, mut out)
+    pad(mut out, 8)
+    for b in body.view_of() { out.push(b) }
+    out
+}
+
+priv fn word_at(bytes: [u8], at: u64, big: bool) -> u64 {
+    let x = 0u64
+    for i in 0..4u64 {
+        let shift = if big { (3 - i).to_u32() * 8 } else { i.to_u32() * 8 }
+        x = x | (bytes[at + i].to_u64() << shift)
+    }
+    x
+}
+
+/// How many bytes the message at the start of `bytes` takes, once 16 of them are there.
+pub fn frame_length(bytes: [u8]) -> Option<u64> fails { Bad } {
+    if bytes.len() < 16 { return .None }
+    let big = bytes[0] == 'B'
+    if !big && bytes[0] != 'l' { fail Bad { why: "bad endianness mark" } }
+    let body = word_at(bytes, 4, big)
+    let fields = word_at(bytes, 12, big)
+    if body > MAX_MESSAGE || fields > MAX_MESSAGE { fail Bad { why: "message too large" } }
+    let total = 16 + (fields + 7) / 8 * 8 + body
+    .Some(total)
+}
+
+/// Reads one whole message.
+pub fn decode(move bytes: Vec<u8>) -> Message fails { Bad } {
+    let .Some(total) = frame_length(bytes.view_of())? else { fail Bad { why: "message too short" } }
+    if total != bytes.len() { fail Bad { why: "wrong message length" } }
+    let r = Reader { big: bytes[0] == 'B', bytes, at: 1 }
+    let kind = r.byte()?
+    let flags = r.byte()?
+    if r.byte()? != 1 { fail Bad { why: "unknown protocol version" } }
+    let body_length = r.number(4)?
+    let serial = r.number(4)?.to_u32()
+    let m = Message { kind, flags, serial, body: Vec.new() }
+    let signature = ""
+    let header = r.values("a(yv)")?
+    if header[0] is Value.Array { items, .. } {
+        for item in items {
+            let .Struct(pair) = item else { continue }
+            let .Byte(code) = pair[0] else { continue }
+            let .Variant(value) = pair[1] else { continue }
+            if code == 1 { m.path = value.view().as_str() }
+            if code == 2 { m.interface = value.view().as_str() }
+            if code == 3 { m.member = value.view().as_str() }
+            if code == 4 { m.error = value.view().as_str() }
+            if code == 5 { if value.view() is Value.Uint32(x) { m.reply_serial = x } }
+            if code == 6 { m.destination = value.view().as_str() }
+            if code == 7 { m.sender = value.view().as_str() }
+            if code == 8 { signature = value.view().as_str() }
+        }
+    }
+    r.align(8)?
+    if r.at + body_length != total { fail Bad { why: "body length does not match" } }
+    m.body = r.values(signature)?
+    if r.at != total { fail Bad { why: "body does not match its signature" } }
+    m
+}

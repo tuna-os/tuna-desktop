@@ -1,0 +1,63 @@
+/// `tuna-blood-varlink serve PATH | call PATH N`. `call` times N Ping calls.
+namespace varlink
+
+pub const EXAMPLE: str = "# A test interface.\ninterface org.tuna.blood\n\ntype Mood (happy, busy)\n\nmethod Ping(ping: string) -> (pong: string)\nmethod Count(to: int) -> (n: int)\nmethod SetMood(mood: Mood, note: ?string) -> ()\nmethod Later() -> ()\n"
+
+pub fn example_service() -> Service fails { Syntax } {
+    let s = Service.new("Tuna", "Blood", "0.1", "https://github.com/tuna-os/tuna-desktop")?
+    s.add(EXAMPLE)?
+    s
+}
+
+pub fn example_answer(c: Call) -> Vec<Reply> {
+    let out: Vec<Reply> = Vec.new()
+    if c.method == "org.tuna.blood.Ping" {
+        out.push(Reply { parameters: single("pong", text(string_at(c.parameters, "ping"))) })
+    }
+    if c.method == "org.tuna.blood.SetMood" { out.push(Reply { parameters: empty() }) }
+    if c.method == "org.tuna.blood.Count" {
+        let to = c.parameters.get("to") catch { _ => std.json.Value.Null }
+        let n = match to { .Number { value } => number(value.text), _ => 0 }
+        let last = if n > 1000 { 1000u64 } else { n }
+        for i in 1..=last {
+            out.push(Reply { parameters: single("n", std.json.Value.Number { value: std.json.Number { text: "$i" } }), continues: i < last })
+        }
+    }
+    out
+}
+
+priv fn number(text: str) -> u64 {
+    let n = 0u64
+    for b in std.bytes.of_str(text).view_of() {
+        if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u64() }
+    }
+    n
+}
+
+priv fn time_calls(path: str, count: u64) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, Closed } {
+    let c = Connection.open(path)?
+    defer c.close()
+    let started = std.perf.now_ns()
+    for _ in 0..count {
+        let reply = c.call("org.tuna.blood.Ping", single("ping", text("hello from Blood")))?
+        if reply.error != "" { return 4 }
+    }
+    let ns = std.perf.now_ns() - started
+    let each = if count == 0 { 0u64 } else { ns / count }
+    std.sys.Stdio.eprintln("varlink: $count calls in ${ns / 1000000} ms, ${each / 1000} us each")
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        if args[0] == "serve" {
+            let s = example_service() catch { _ => { return 3 } }
+            serve(args[1], s, 0, { c => example_answer(c) }) catch { _ => { return 1 } }
+            return 0
+        }
+        let count = if args.len() > 2 { number(args[2]) } else { 10000 }
+        time_calls(args[1], count) catch { _ => 1u8 }
+    }
+}
