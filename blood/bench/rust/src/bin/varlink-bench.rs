@@ -2,7 +2,6 @@
 //! crate and its code generator.
 use std::time::Instant;
 
-#[allow(dead_code, non_camel_case_types, non_snake_case, unused_imports, clippy::all)]
 mod org_tuna_blood {
     include!(concat!(env!("OUT_DIR"), "/org.tuna.blood.rs"));
 }
